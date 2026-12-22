@@ -1,7 +1,7 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,14 +10,15 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use crate::audio;
 use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
-use crate::model::{Collection, Item, Track};
+use crate::library::Library;
+use crate::model::{Collection, CollectionKind, Item, Track};
 use crate::player::Player;
 use crate::spectrum::Spectrum;
 use crate::youtube::{Error, Filter, Job, Page, Reply, Request};
 
-const MAX_HISTORY: usize = 50;
 const MAX_DEPTH: usize = 16;
-const MAX_QUERY: usize = 100;
+/// Letras que admite un cuadro de texto.
+const MAX_TEXT: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -103,10 +104,12 @@ pub enum Content {
     },
     /// Filas que no vienen de la red y no cambian mientras se ven.
     Local(Vec<Item>),
+    /// Una sección de la biblioteca de este PC, que se rehace cuando cambia.
+    Library(Section, Vec<Item>),
+    /// Las canciones de una playlist creada en la aplicación.
+    Own(u32, Vec<Item>),
     /// Se lee de la cola al dibujar, sin copiarla.
     Queue,
-    /// Una sección que todavía no puede mostrar nada, y por qué.
-    Note(&'static str),
 }
 
 /// Lo que muestra el panel central. Abrir algo apila una vista; volver la quita.
@@ -145,8 +148,7 @@ impl View {
     pub fn items(&self) -> Option<&[Item]> {
         match &self.content {
             Content::Queue => None,
-            Content::Local(items) => Some(items),
-            Content::Note(_) => Some(&[]),
+            Content::Local(items) | Content::Library(_, items) | Content::Own(_, items) => Some(items),
             _ => self.list().map(|l| l.items.as_slice()),
         }
     }
@@ -170,7 +172,21 @@ pub enum Focus {
     Input,
 }
 
-/// Texto de la búsqueda; el cursor cuenta caracteres, no bytes.
+/// Un cuadro encima de todo lo demás: mientras está abierto, las teclas son suyas.
+#[derive(Debug)]
+pub enum Dialog {
+    /// Con la primera línea visible.
+    Help(Cell<usize>),
+    /// Pide el nombre de una playlist: de una nueva, que puede empezar con una canción, o el
+    /// nuevo de una que ya existe.
+    Name { input: Input, rename: Option<u32>, track: Option<Arc<Track>> },
+    /// En qué playlist guardar una canción. La fila 0 crea una nueva.
+    Pick { track: Arc<Track>, selected: usize, offset: Cell<usize> },
+    /// Pregunta antes de borrar una playlist.
+    Delete { id: u32, songs: usize },
+}
+
+/// Texto de un cuadro; el cursor cuenta caracteres, no bytes.
 #[derive(Debug, Default)]
 pub struct Input {
     pub text: String,
@@ -178,6 +194,10 @@ pub struct Input {
 }
 
 impl Input {
+    fn new(text: &str) -> Self {
+        Self { text: text.into(), cursor: text.chars().count() }
+    }
+
     fn byte(&self, at: usize) -> usize {
         self.text.char_indices().nth(at).map_or(self.text.len(), |(i, _)| i)
     }
@@ -201,7 +221,7 @@ impl Input {
                 self.text.remove(self.byte(self.cursor));
             }
             _ => match typed(ev) {
-                Some(c) if len < MAX_QUERY => {
+                Some(c) if len < MAX_TEXT => {
                     self.text.insert(self.byte(self.cursor), c);
                     self.cursor += 1;
                 }
@@ -216,17 +236,16 @@ pub struct App {
     pub config: Config,
     pub player: Player,
     pub focus: Focus,
-    /// Sección seleccionada en la barra lateral.
+    /// Fila seleccionada en la barra lateral: las secciones y, después, las playlists propias.
     pub side: usize,
     pub side_offset: Cell<usize>,
+    /// Lo mismo para el cuadro de las playlists.
+    pub lists_offset: Cell<usize>,
     pub input: Input,
     /// Nunca está vacía: la primera es la sección abierta.
     views: Vec<View>,
-    /// Solo dura lo que la aplicación: guardarla en la cuenta es de la Fase 4.
-    liked: Vec<Arc<Track>>,
-    history: VecDeque<Arc<Track>>,
-    /// Primera línea visible de la ayuda, si está abierta.
-    pub help: Option<Cell<usize>>,
+    pub library: Library,
+    pub dialog: Option<Dialog>,
     /// Aviso que se borra con la siguiente tecla.
     pub notice: Option<String>,
     /// Filas que caben en la lista; la fija el dibujo y la usa el avance por páginas.
@@ -244,7 +263,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config) -> Self {
+    pub fn new(config: Config, library: Library) -> Self {
         let mut app = Self {
             player: Player::new(&config.player),
             spectrum: config.visualizer.enabled.then(Spectrum::default),
@@ -252,11 +271,11 @@ impl App {
             focus: Focus::Sidebar,
             side: 0,
             side_offset: Cell::new(0),
+            lists_offset: Cell::new(0),
             input: Input::default(),
             views: Vec::new(),
-            liked: Vec::new(),
-            history: VecDeque::new(),
-            help: None,
+            library,
+            dialog: None,
             notice: None,
             page: Cell::new(1),
             quit: false,
@@ -277,10 +296,6 @@ impl App {
         self.views.last_mut().expect("siempre hay una vista")
     }
 
-    pub fn is_liked(&self, track: &Track) -> bool {
-        self.liked.iter().any(|t| t.id == track.id)
-    }
-
     pub fn len(&self) -> usize {
         self.view().items().map_or(self.player.queue.len(), <[Item]>::len)
     }
@@ -293,10 +308,10 @@ impl App {
     pub fn key(&mut self, ev: &KeyEvent, now: Instant) -> bool {
         let had_notice = self.notice.take().is_some();
         let action = self.config.keys.get(ev);
-        let changed = if self.focus == Focus::Input {
+        let changed = if let Some(dialog) = self.dialog.take() {
+            self.dialog_key(dialog, ev, action, now)
+        } else if self.focus == Focus::Input {
             self.input_key(ev, action)
-        } else if self.help.is_some() {
-            action.is_some_and(|a| self.help_key(a, now))
         } else {
             action.is_some_and(|a| self.act(a, now))
         };
@@ -314,19 +329,66 @@ impl App {
         true
     }
 
-    /// La ayuda se recorre con las flechas; cualquier otro atajo la cierra y hace lo suyo.
-    fn help_key(&mut self, action: Action, now: Instant) -> bool {
-        let Some(offset) = &self.help else { return false };
-        match action {
-            // El dibujo recorta el límite inferior.
-            Action::Down => offset.set(offset.get() + 1),
-            Action::Up => offset.set(offset.get().saturating_sub(1)),
-            Action::Help | Action::Back | Action::Select => self.help = None,
-            _ => {
-                self.help = None;
-                self.act(action, now);
-            }
+    /// Atiende una tecla con un cuadro abierto, que llega cerrado: aquí se decide si sigue.
+    fn dialog_key(&mut self, mut dialog: Dialog, ev: &KeyEvent, action: Option<Action>, now: Instant) -> bool {
+        // Si las letras son texto, solo mandan las teclas que no escriben nada.
+        let action = action.filter(|_| !matches!(dialog, Dialog::Name { .. }) || typed(ev).is_none());
+        if action == Some(Action::Quit) {
+            self.quit = true;
+            return true;
         }
+        match &mut dialog {
+            // La ayuda se recorre con las flechas; cualquier otro atajo la cierra y hace lo suyo.
+            Dialog::Help(offset) => match action {
+                // El dibujo recorta el límite inferior.
+                Some(Action::Down) => offset.set(offset.get() + 1),
+                Some(Action::Up) => offset.set(offset.get().saturating_sub(1)),
+                Some(Action::Help | Action::Back | Action::Select) => return true,
+                Some(action) => return self.act(action, now),
+                None => {}
+            },
+            Dialog::Name { input, rename, track } => match ev.code {
+                KeyCode::Esc => return true,
+                KeyCode::Enter => {
+                    let (name, rename, track) = (input.text.trim().to_owned(), *rename, track.take());
+                    if let Err(why) = self.name(&name, rename, track.as_deref()) {
+                        self.notice = Some(why);
+                        // Lo escrito no se pierde.
+                        let input = std::mem::take(input);
+                        self.dialog = Some(Dialog::Name { input, rename, track });
+                    }
+                    return true;
+                }
+                _ => {
+                    input.key(ev);
+                }
+            },
+            Dialog::Pick { track, selected, .. } => match action {
+                Some(Action::Up) => *selected = selected.saturating_sub(1),
+                Some(Action::Down) => *selected = (*selected + 1).min(self.library.playlists().len()),
+                Some(Action::First | Action::PageUp) => *selected = 0,
+                Some(Action::Last | Action::PageDown) => *selected = self.library.playlists().len(),
+                Some(Action::Back) => return true,
+                Some(Action::Select) => {
+                    let track = track.clone();
+                    match selected.checked_sub(1).and_then(|i| self.library.playlists().get(i)) {
+                        Some(playlist) => self.add_to(playlist.id, &track),
+                        None => self.ask_name(None, Some(track)),
+                    }
+                    return true;
+                }
+                _ => {}
+            },
+            Dialog::Delete { id, .. } => match action {
+                Some(Action::Back) => return true,
+                Some(Action::Select) => {
+                    self.delete(*id);
+                    return true;
+                }
+                _ => {}
+            },
+        }
+        self.dialog = Some(dialog);
         true
     }
 
@@ -365,11 +427,13 @@ impl App {
             }
             Action::Like => self.like(),
             Action::QueueAdd => self.queue_add(),
-            Action::QueueRemove => self.queue_remove(),
+            Action::QueueRemove => self.remove(),
             Action::QueueShow => self.show_queue(),
+            Action::Save => self.save(),
+            Action::Rename => self.rename(),
             Action::Visualizer => self.toggle_spectrum(),
             Action::Theme => self.next_theme(),
-            Action::Help => self.help = Some(Cell::new(0)),
+            Action::Help => self.dialog = Some(Dialog::Help(Cell::new(0))),
             Action::Quit => self.quit = true,
         }
         self.remember();
@@ -434,7 +498,7 @@ impl App {
     fn step(&mut self, to: impl Fn(usize, usize, usize) -> usize) -> bool {
         let page = self.page.get().max(1);
         if self.focus == Focus::Sidebar {
-            let len = Section::ALL.len();
+            let len = Section::ALL.len() + self.library.playlists().len();
             let new = to(self.side, page, len).min(len - 1);
             return std::mem::replace(&mut self.side, new) != new;
         }
@@ -494,7 +558,13 @@ impl App {
 
     fn select(&mut self) {
         if self.focus == Focus::Sidebar {
-            self.open_section(Section::ALL[self.side].0);
+            match self.side_playlist() {
+                Some(id) => {
+                    self.views.clear();
+                    self.open_own(id);
+                }
+                None => self.open_section(Section::ALL[self.side].0),
+            }
             return;
         }
         let view = self.view();
@@ -526,11 +596,16 @@ impl App {
                 let c = c.clone();
                 self.open(&c);
             }
+            Some(Item::NewPlaylist) => self.ask_name(None, None),
             Some(Item::Heading(_)) | None => {}
         }
     }
 
     fn open(&mut self, c: &Collection) {
+        if let Some(id) = own_id(c) {
+            self.open_own(id);
+            return;
+        }
         let title = format!("{}: {}", c.kind.label(), c.title);
         self.push(View::new(&title, Content::List(List::new(Request::Browse(c.id.clone())))));
         self.load();
@@ -545,16 +620,17 @@ impl App {
     }
 
     fn open_section(&mut self, section: Section) {
-        const ACCOUNT: &str = "Tu biblioteca necesita iniciar sesión, que llega en la Fase 4.";
-        let tracks = |list: &mut dyn Iterator<Item = &Arc<Track>>| {
-            Content::Local(list.map(|t| Item::Track(t.clone())).collect())
-        };
         let content = match section {
             Section::Home => Content::List(List::new(Request::home())),
             Section::Explore => Content::List(List::new(Request::explore())),
-            Section::Liked => tracks(&mut self.liked.iter().rev()),
-            Section::Recent => tracks(&mut self.history.iter()),
-            Section::Library | Section::Playlists | Section::Albums | Section::Artists => Content::Note(ACCOUNT),
+            Section::Liked => {
+                let songs = self.library.liked();
+                Content::Local(self.song_rows(songs))
+            }
+            Section::Recent => Content::Local(self.library.history().into_iter().map(Item::Track).collect()),
+            Section::Library | Section::Playlists | Section::Albums | Section::Artists => {
+                Content::Library(section, self.library_rows(section))
+            }
             Section::Search => {
                 // La búsqueda anterior sigue ahí al volver a ella.
                 if !matches!(self.views.first(), Some(View { content: Content::Search { .. }, .. })) {
@@ -576,9 +652,85 @@ impl App {
         let focus = if self.views.is_empty() { Focus::Sidebar } else { Focus::Content };
         self.views.clear();
         self.views.push(View::new(title, content));
+        self.view_mut().skip_headings(true);
         self.side = index;
         self.focus = focus;
         self.load();
+    }
+
+    /// Lo que hay en una sección de la biblioteca de este PC.
+    fn library_rows(&self, section: Section) -> Vec<Item> {
+        let saved = |kind| self.library.saved_of(kind).into_iter().map(Item::Collection);
+        let playlists = || {
+            let own = self.library.playlists().iter().map(|p| {
+                let (id, title) = (p.id.to_string().into(), p.name.clone());
+                Item::Collection(Arc::new(Collection {
+                    kind: CollectionKind::Own,
+                    id,
+                    title,
+                    detail: "En este PC".into(),
+                }))
+            });
+            std::iter::once(Item::NewPlaylist).chain(own).chain(saved(CollectionKind::Playlist))
+        };
+        let group = |title: &str, rows: Vec<Item>| {
+            let title = (!rows.is_empty()).then(|| Item::Heading(title.into()));
+            title.into_iter().chain(rows)
+        };
+        match section {
+            Section::Playlists => playlists().collect(),
+            Section::Albums => saved(CollectionKind::Album).collect(),
+            Section::Artists => saved(CollectionKind::Artist).collect(),
+            _ => group("Playlists", playlists().collect())
+                .chain(group("Álbumes", saved(CollectionKind::Album).collect()))
+                .chain(group("Artistas", saved(CollectionKind::Artist).collect()))
+                .collect(),
+        }
+    }
+
+    /// Pone al día las vistas abiertas de la biblioteca cuando cambia lo que muestran.
+    fn refresh(&mut self) {
+        let mut views = std::mem::take(&mut self.views);
+        views.retain(|v| !matches!(v.content, Content::Own(id, _) if self.library.playlist(id).is_none()));
+        for view in &mut views {
+            match &mut view.content {
+                Content::Library(section, items) => *items = self.library_rows(*section),
+                Content::Own(id, items) => {
+                    if let Some(playlist) = self.library.playlist(*id) {
+                        view.title = own_title(&playlist.name);
+                    }
+                    *items = self.own_rows(*id);
+                }
+                _ => continue,
+            }
+            view.selected = view.selected.min(view.items().map_or(0, <[Item]>::len).saturating_sub(1));
+            view.skip_headings(true);
+        }
+        self.views = views;
+        self.side = self.side.min(Section::ALL.len() + self.library.playlists().len() - 1);
+        if self.views.is_empty() {
+            self.open_section(Section::Playlists);
+        }
+    }
+
+    fn own_rows(&mut self, id: u32) -> Vec<Item> {
+        let songs = self.library.songs(id);
+        self.song_rows(songs)
+    }
+
+    fn song_rows(&mut self, songs: io::Result<Vec<Arc<Track>>>) -> Vec<Item> {
+        let songs = songs.unwrap_or_else(|e| {
+            self.notice = Some(format!("No se han podido leer las canciones: {e}"));
+            Vec::new()
+        });
+        songs.into_iter().map(Item::Track).collect()
+    }
+
+    fn open_own(&mut self, id: u32) {
+        let Some(playlist) = self.library.playlist(id) else { return };
+        let title = own_title(&playlist.name);
+        let items = self.own_rows(id);
+        self.push(View::new(&title, Content::Own(id, items)));
     }
 
     fn show_search(&mut self, query: &str) {
@@ -651,13 +803,18 @@ impl App {
             self.notice = Some("Elige una canción en el panel central para marcarla".into());
             return;
         };
-        if self.is_liked(&track) {
-            self.liked.retain(|t| t.id != track.id);
-            self.notice = Some(format!("Ya no te gusta: {}", track.title));
-        } else {
-            self.notice = Some(format!("♥ {} (hasta cerrar la aplicación)", track.title));
-            self.liked.push(track);
-        }
+        let on = !self.library.is_liked(&track.id);
+        let done = self.library.like(&track, on);
+        let text = if on { "♥" } else { "Ya no te gusta:" };
+        self.report(done, format!("{text} {}", track.title));
+    }
+
+    /// Muestra `text` o, si no se ha podido guardar, por qué.
+    fn report(&mut self, done: io::Result<()>, text: String) {
+        self.notice = Some(match done {
+            Ok(()) => text,
+            Err(e) => format!("No se ha podido guardar: {e}"),
+        });
     }
 
     fn queue_add(&mut self) {
@@ -669,15 +826,135 @@ impl App {
         self.player.queue.push(track);
     }
 
-    fn queue_remove(&mut self) {
-        if self.focus != Focus::Content || !matches!(self.view().content, Content::Queue) {
-            self.notice = Some("Abre la cola para quitar canciones".into());
+    /// La playlist propia seleccionada en la barra lateral.
+    pub fn side_playlist(&self) -> Option<u32> {
+        let at = self.side.checked_sub(Section::ALL.len())?;
+        self.library.playlists().get(at).map(|p| p.id)
+    }
+
+    /// El álbum, artista o playlist seleccionado en el panel central.
+    fn selected_collection(&self) -> Option<&Arc<Collection>> {
+        let view = self.view();
+        match view.items()?.get(view.selected) {
+            Some(Item::Collection(c)) if self.focus == Focus::Content => Some(c),
+            _ => None,
+        }
+    }
+
+    /// La playlist propia a la que se refiere un atajo: la seleccionada o la que está abierta.
+    fn own_playlist(&self) -> Option<u32> {
+        if self.focus == Focus::Sidebar {
+            return self.side_playlist();
+        }
+        match self.view().content {
+            Content::Own(id, _) => Some(id),
+            _ => self.selected_collection().and_then(|c| own_id(c)),
+        }
+    }
+
+    /// Quita lo seleccionado de donde está: la cola, una playlist propia o lo guardado.
+    fn remove(&mut self) {
+        let at = self.view().selected;
+        match self.view().content {
+            Content::Queue if self.focus == Focus::Content => {
+                self.player.remove(at);
+                let last = self.player.queue.len().saturating_sub(1);
+                self.view_mut().selected = at.min(last);
+            }
+            // Si ya no quedan canciones, lo que se quita es la playlist.
+            Content::Own(id, _) if self.selected_track().is_some() => {
+                let Some(track) = self.selected_track().cloned() else { return };
+                let done = self.library.remove(id, &track);
+                self.report(done, format!("Quitada de la playlist: {}", track.title));
+                self.refresh();
+            }
+            _ if self.own_playlist().is_some() => {
+                let Some(id) = self.own_playlist() else { return };
+                let songs = self.library.songs(id).map_or(0, |s| s.len());
+                self.dialog = Some(Dialog::Delete { id, songs });
+            }
+            Content::Library(..) if self.selected_collection().is_some() => self.save(),
+            _ => {
+                self.notice =
+                    Some("Aquí no hay nada que quitar: abre la cola, una playlist tuya o la biblioteca".into())
+            }
+        }
+    }
+
+    fn delete(&mut self, id: u32) {
+        let name = self.library.playlist(id).map(|p| p.name.clone()).unwrap_or_default();
+        let done = self.library.delete(id);
+        self.report(done, format!("Playlist borrada: {name}"));
+        self.refresh();
+    }
+
+    /// Guarda la canción seleccionada, o la que suena, en una playlist; un álbum, artista o
+    /// playlist, en la biblioteca.
+    fn save(&mut self) {
+        if let Some(collection) = self.selected_collection().cloned() {
+            if collection.kind == CollectionKind::Own {
+                self.notice = Some("Esta playlist ya está en tu biblioteca".into());
+                return;
+            }
+            let done = self.library.toggle_saved(&collection);
+            let text =
+                if matches!(done, Ok(true)) { "Guardado en tu biblioteca:" } else { "Quitado de tu biblioteca:" };
+            self.report(done.map(|_| ()), format!("{text} {}", collection.title));
+            self.refresh();
             return;
         }
-        let at = self.view().selected;
-        self.player.remove(at);
-        let last = self.player.queue.len().saturating_sub(1);
-        self.view_mut().selected = at.min(last);
+        let Some(track) = self.selected_track().or(self.player.track()).cloned() else {
+            self.notice = Some("Elige una canción, un álbum, un artista o una playlist para guardarlo".into());
+            return;
+        };
+        self.dialog = Some(Dialog::Pick { track, selected: 0, offset: Cell::new(0) });
+    }
+
+    fn add_to(&mut self, id: u32, track: &Track) {
+        let name = self.library.playlist(id).map(|p| p.name.clone()).unwrap_or_default();
+        let done = self.library.add(id, track);
+        let text = if matches!(done, Ok(false)) { "Ya estaba en" } else { "Añadida a" };
+        self.report(done.map(|_| ()), format!("{text} {name}: {}", track.title));
+        self.refresh();
+    }
+
+    fn rename(&mut self) {
+        match self.own_playlist() {
+            Some(id) => self.ask_name(Some(id), None),
+            None => self.notice = Some("Elige una de tus playlists para cambiarle el nombre".into()),
+        }
+    }
+
+    fn ask_name(&mut self, rename: Option<u32>, track: Option<Arc<Track>>) {
+        let old = rename.and_then(|id| self.library.playlist(id));
+        let input = Input::new(old.map_or("", |p| &p.name));
+        self.dialog = Some(Dialog::Name { input, rename, track });
+    }
+
+    /// Crea una playlist, con una canción si se da, o cambia el nombre de otra.
+    fn name(&mut self, name: &str, rename: Option<u32>, track: Option<&Track>) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("Escribe un nombre para la playlist".into());
+        }
+        if self.library.playlists().iter().any(|p| &*p.name == name && Some(p.id) != rename) {
+            return Err(format!("Ya tienes una playlist que se llama {name}"));
+        }
+        let fail = |e: io::Error| format!("No se ha podido guardar: {e}");
+        let Some(id) = rename else {
+            let id = self.library.create(name).map_err(fail)?;
+            match track {
+                Some(track) => self.add_to(id, track),
+                None => {
+                    self.notice = Some(format!("Playlist creada: {name}"));
+                    self.refresh();
+                }
+            }
+            return Ok(());
+        };
+        self.library.rename(id, name).map_err(fail)?;
+        self.notice = Some(format!("La playlist se llama ahora {name}"));
+        self.refresh();
+        Ok(())
     }
 
     fn show_queue(&mut self) {
@@ -692,13 +969,18 @@ impl App {
 
     /// Apunta en el historial la canción que acaba de empezar.
     fn remember(&mut self) {
-        let Some(track) = self.player.track() else { return };
-        if self.history.front().is_some_and(|t| t.id == track.id) {
-            return;
+        let Some(track) = self.player.track().cloned() else { return };
+        if let Err(e) = self.library.played(&track) {
+            self.notice = Some(format!("No se ha podido guardar el historial: {e}"));
         }
-        let track = track.clone();
-        self.history.retain(|t| t.id != track.id);
-        self.history.push_front(track);
-        self.history.truncate(MAX_HISTORY);
     }
+}
+
+fn own_title(name: &str) -> Box<str> {
+    format!("Tu playlist: {name}").into()
+}
+
+/// El número de una playlist propia, si lo es.
+fn own_id(c: &Collection) -> Option<u32> {
+    (c.kind == CollectionKind::Own).then(|| c.id.parse().ok())?
 }

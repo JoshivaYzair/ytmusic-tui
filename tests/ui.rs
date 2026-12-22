@@ -2,7 +2,9 @@
 //! respuestas de YouTube Music y del motor de audio son de mentira y llegan cuando la prueba lo
 //! dice.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
@@ -12,6 +14,7 @@ use ratatui::style::Color;
 use ytmusic_tui::app::{App, Focus};
 use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::Config;
+use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::ui;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
@@ -47,7 +50,25 @@ fn home() -> Page {
     Page { items, more: None }
 }
 
+/// Una carpeta para la biblioteca, que se borra al acabar la prueba.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("ytmusic-tui-ui-{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed));
+        Self(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Screen {
+    folder: Folder,
     app: App,
     terminal: Terminal<TestBackend>,
     now: Instant,
@@ -61,12 +82,30 @@ impl Screen {
     }
 
     fn with(width: u16, height: u16, config: &str) -> Self {
+        let folder = Folder::new();
         Self {
-            app: App::new(Config::parse(config).unwrap()),
+            app: App::new(Config::parse(config).unwrap(), Library::open(Some(folder.0.clone()))),
+            folder,
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             now: Instant::now(),
             audio: 0,
         }
+    }
+
+    /// Cierra la aplicación y la vuelve a abrir con lo que haya guardado.
+    fn restart(&mut self) -> &mut Self {
+        self.app = App::new(Config::parse("").unwrap(), Library::open(Some(self.folder.0.clone())));
+        self
+    }
+
+    /// Abre la fila `row` de la barra lateral.
+    fn go(&mut self, row: usize) -> &mut Self {
+        self.app.focus = Focus::Sidebar;
+        self.press(KeyCode::Home);
+        (0..row).for_each(|_| {
+            self.press(KeyCode::Down);
+        });
+        self.press(KeyCode::Enter)
     }
 
     /// Con las canciones de `songs` en Home y el foco en ellas.
@@ -192,7 +231,11 @@ fn every_size_draws_without_panicking() {
             s.press(KeyCode::Enter).text();
             s.reply(Err(Error::Timeout));
             s.write("?").text();
-            s.write("v").text();
+            s.press(KeyCode::Esc).write("g").text();
+            s.press(KeyCode::Esc).go(PLAYLISTS).press(KeyCode::Enter).write("una").text();
+            s.press(KeyCode::Enter).text();
+            s.press(KeyCode::Down).write("d").text();
+            s.press(KeyCode::Esc).write("v").text();
             s.app.animate(s.now, noise);
             s.text();
         }
@@ -432,29 +475,82 @@ fn queue_can_be_filled_and_emptied() {
     s.write("d").shows(&["Cola (0)", "Detenido"]);
 }
 
+const LIKED: usize = 4;
+const RECENT: usize = 5;
+const PLAYLISTS: usize = 6;
+const ALBUMS: usize = 7;
+const ARTISTS: usize = 8;
+
 #[test]
-fn library_sections() {
+fn likes_and_history_are_still_there_after_a_restart() {
     let mut s = Screen::with_songs(120, 34);
-    let go = |s: &mut Screen, row: usize| {
-        s.app.focus = Focus::Sidebar;
-        s.press(KeyCode::Home);
-        (0..row).for_each(|_| {
-            s.press(KeyCode::Down);
-        });
-        s.press(KeyCode::Enter);
-    };
     s.press(KeyCode::Down).write("l");
-    go(&mut s, 5);
-    s.shows(&["Todavía no has reproducido nada"]);
-    go(&mut s, 4);
-    s.shows(&["♥ Faro"]).press(KeyCode::Enter);
-    go(&mut s, 5);
-    s.shows(&["♥ Faro", "Recently Played"]);
-    for row in [3, 6, 7, 8] {
-        go(&mut s, row);
-        s.shows(&["necesita iniciar sesión"]);
+    s.go(RECENT).shows(&["Todavía no has reproducido nada"]);
+    s.go(LIKED).shows(&["♥ Faro"]).press(KeyCode::Enter);
+    s.go(RECENT).shows(&["♥ Faro", "Recently Played"]);
+    s.restart().go(RECENT).shows(&["♥ Faro"]);
+    s.go(LIKED).shows(&["♥ Faro", "Marea Alta", "3:07"]).write("l").shows(&["Ya no te gusta: Faro"]);
+    s.restart().go(LIKED).hides("Faro");
+}
+
+#[test]
+fn a_playlist_from_beginning_to_end() {
+    let mut s = Screen::with_songs(120, 34);
+    // Se crea al guardar la primera canción, con un nombre lleno de atajos.
+    s.write("g").shows(&["Guardar «Luz» en", "+ Nueva playlist"]).press(KeyCode::Enter);
+    s.shows(&["Nueva playlist", "Enter: guardar"]).press(KeyCode::Enter).shows(&["Escribe un nombre"]);
+    s.write("quédate n").press(KeyCode::Enter).shows(&["Añadida a quédate n: Luz"]);
+    assert!(!s.app.quit);
+    s.press(KeyCode::Down).write("g").press(KeyCode::Down).press(KeyCode::Enter).shows(&["Añadida a quédate n: Faro"]);
+    s.write("g").press(KeyCode::Down).press(KeyCode::Enter).shows(&["Ya estaba en quédate n: Faro"]);
+    // Está en la barra lateral, y suena entera.
+    s.go(9).shows(&["Tu playlist: quédate n", "Luz", "Faro"]).hides("Corriente").press(KeyCode::Enter);
+    assert_eq!(s.app.player.queue.len(), 2);
+    s.write("d").shows(&["Quitada de la playlist: Luz"]);
+    s.write("e").shows(&["Cambiar el nombre"]).write("oche").press(KeyCode::Enter);
+    s.shows(&["Tu playlist: quédate noche", "La playlist se llama ahora"]);
+    s.restart().go(PLAYLISTS).shows(&["+ Nueva playlist", "quédate noche", "En este PC"]);
+    // Otra, desde la sección, que no puede llamarse igual.
+    s.press(KeyCode::Enter).write("quédate noche").press(KeyCode::Enter).shows(&["Ya tienes una playlist"]);
+    s.write(" 2").press(KeyCode::Enter).shows(&["Playlist creada: quédate noche 2"]);
+    s.press(KeyCode::Down).write("d").shows(&["¿Borrar «quédate noche»?", "Tiene 1 canción."]);
+    s.press(KeyCode::Esc).write("d").press(KeyCode::Enter).shows(&["Playlist borrada: quédate noche"]);
+    assert_eq!(s.app.library.playlists().iter().map(|p| &*p.name).collect::<Vec<_>>(), ["quédate noche 2"]);
+    // Desde la barra lateral también, aunque sea la que está abierta.
+    s.go(9).shows(&["Esta playlist está vacía"]);
+    s.app.focus = Focus::Sidebar;
+    s.write("d").press(KeyCode::Enter).shows(&["Playlist borrada: quédate noche 2", "+ Nueva playlist"]);
+    assert!(s.app.library.playlists().is_empty() && s.app.side < 9);
+}
+
+#[test]
+fn albums_and_artists_can_be_saved() {
+    let mut s = Screen::new(120, 34);
+    s.reply(Ok(home()));
+    s.go(ALBUMS).shows(&["Todavía no has guardado álbumes"]);
+    s.go(ARTISTS).shows(&["Todavía no has guardado artistas"]);
+    s.go(0);
+    s.reply(Ok(home()));
+    s.press(KeyCode::End).write("g").shows(&["Guardado en tu biblioteca: Última estación"]);
+    s.restart().go(3).shows(&["Playlists", "+ Nueva playlist", "Álbumes", "Última estación"]);
+    s.go(ALBUMS).shows(&["Última estación"]).press(KeyCode::Enter);
+    s.app.outbox.drain(..1);
+    assert_eq!(s.reply(Ok(songs())), Request::Browse("Última estación".into()));
+    s.shows(&["Corriente"]).press(KeyCode::Esc).write("d").shows(&["Quitado de tu biblioteca", "Todavía no has"]);
+    s.write("d").shows(&["Aquí no hay nada que quitar"]);
+}
+
+#[test]
+fn the_sidebar_reaches_the_playlists_in_any_window() {
+    for height in [14, 20, 34] {
+        let mut s = Screen::new(100, height);
+        for i in 0..30 {
+            s.app.library.create(&format!("Lista {i}")).unwrap();
+        }
+        s.press(KeyCode::End).shows(&["▸ Lista 29"]).press(KeyCode::Enter).shows(&["Tu playlist: Lista 29"]);
+        s.app.focus = Focus::Sidebar;
+        s.press(KeyCode::Home).shows(&["▸ Home"]);
     }
-    assert!(s.app.outbox.is_empty());
 }
 
 #[test]

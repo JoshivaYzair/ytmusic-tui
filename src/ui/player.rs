@@ -36,7 +36,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
         put(buf, x, inner.y, width, "Nada en reproducción", dim);
         return;
     };
-    let heart = if app.is_liked(track) { "♥ " } else { "" };
+    let heart = if app.library.is_liked(&track.id) { "♥ " } else { "" };
     put(buf, x, inner.y, width, &format!("{heart}{}", track.title), theme.strong());
     let by = match &player.error {
         Some(why) => why.clone(),

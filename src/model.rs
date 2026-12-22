@@ -5,21 +5,35 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug, PartialEq, Eq)]
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Track {
     pub id: Box<str>,
     pub title: Box<str>,
     pub artist: Box<str>,
     pub album: Box<str>,
     /// Algunas páginas (inicio, artistas) no la dan.
+    #[serde(rename = "seconds", serialize_with = "to_seconds", deserialize_with = "from_seconds")]
     pub duration: Option<Duration>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn to_seconds<S: Serializer>(duration: &Option<Duration>, s: S) -> Result<S::Ok, S::Error> {
+    duration.map(|d| d.as_secs()).serialize(s)
+}
+
+fn from_seconds<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Duration>, D::Error> {
+    Ok(Option::deserialize(d)?.map(Duration::from_secs))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CollectionKind {
     Album,
     Artist,
     Playlist,
+    /// Una playlist creada en la aplicación; su identificador es un número.
+    Own,
 }
 
 impl CollectionKind {
@@ -27,13 +41,13 @@ impl CollectionKind {
         match self {
             Self::Album => "Álbum",
             Self::Artist => "Artista",
-            Self::Playlist => "Playlist",
+            Self::Playlist | Self::Own => "Playlist",
         }
     }
 }
 
 /// Un álbum, un artista o una playlist, sin su contenido: se pide al abrirlo.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
     pub kind: CollectionKind,
     pub id: Box<str>,
@@ -48,6 +62,8 @@ pub enum Item {
     Heading(Box<str>),
     Track(Arc<Track>),
     Collection(Arc<Collection>),
+    /// Abre el cuadro para crear una playlist.
+    NewPlaylist,
 }
 
 /// `3:07`, `1:02:45`.

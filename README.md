@@ -4,9 +4,9 @@ Cliente de YouTube Music para la terminal, en Rust, ligero y sin navegador.
 
 ![Pantalla principal](docs/captura.png)
 
-**Estado: Fase 3.** Busca, muestra y reproduce canciones de YouTube Music sin iniciar sesión.
-La biblioteca personal llega en la Fase 4; hasta entonces, los «me gusta» y el historial se
-olvidan al cerrar.
+**Estado: Fase 4, primera parte.** Busca, muestra y reproduce canciones de YouTube Music sin
+iniciar sesión, y guarda en tu PC tus playlists, tus «me gusta», el historial y los álbumes,
+artistas y playlists que elijas. Falta la segunda parte: entrar en tu cuenta de YouTube Music.
 
 ## Antes de usarlo
 
@@ -37,7 +37,10 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | ← → | Retroceder, avanzar |
 | + - | Volumen |
 | s, r, l | Aleatorio, repetir, me gusta |
-| a, d, c | Añadir a la cola, quitar de ella, verla |
+| a, c | Añadir a la cola, verla |
+| g | Guardar una canción en una playlist, o un álbum, artista o playlist en la biblioteca |
+| d | Quitar lo seleccionado de la cola, de tu playlist o de la biblioteca; borrar una playlist |
+| e | Cambiar el nombre de una playlist |
 | v | Mostrar u ocultar el visualizador |
 | t | Cambiar de tema de color |
 | ? / q | Ayuda / salir |
@@ -46,7 +49,20 @@ Mientras se escribe en la búsqueda, las letras son texto: Esc sale de ella y lo
 funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
 abierta también se pueden usar.
 
-`l` marca la canción seleccionada en el panel central o, desde la barra lateral, la que suena.
+`l` y `g` se refieren a la canción seleccionada en el panel central o, desde la barra lateral, a la
+que suena.
+
+### Tu biblioteca
+
+![Your Library](docs/biblioteca.png)
+
+Para crear una playlist, pulsa `g` sobre una canción y elige «+ Nueva playlist», o hazlo desde la
+sección Playlists. Las tuyas aparecen en la barra lateral. No se guarda el audio, solo qué canciones
+son: para escucharlas hace falta Internet.
+
+Todo está en la carpeta `library`, junto al archivo de configuración: un archivo de texto por
+lista, con una línea JSON por elemento. Para hacer una copia de seguridad, copia la carpeta. Cada
+lista admite 5000 canciones, y el historial muestra las 200 últimas.
 
 ## Configuración
 
@@ -107,6 +123,8 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
   (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
   gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
+- `library.rs`: la biblioteca del PC. Lee cada lista al abrirla; en memoria solo quedan los nombres
+  de las playlists y qué canciones tienen «me gusta».
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
   memoria, con la FFT de Symphonia.
 - `keys.rs`, `theme.rs`, `config.rs`: teclas, temas y archivo TOML.
@@ -117,16 +135,19 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | Objetivo |
-|---|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | |
-| CPU con el visualizador (30 fotogramas/s) | | | 3,2 % de un núcleo | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.4.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 16,9 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | |
+| CPU con el visualizador (30 fotogramas/s) | | | 3,2 % de un núcleo | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 3,8 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 394 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2144 / 1969 KB | |
+
+Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
+abrir una lista de 5000 canciones, unos 4 ms.
 
 La reproducción se midió con un servidor local que imita a YouTube y PulseAudio, no con canciones
 reales: YouTube rechaza las peticiones de audio desde el servidor donde se desarrolla. En Windows

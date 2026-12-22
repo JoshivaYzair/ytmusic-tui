@@ -10,6 +10,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ytmusic_tui::app::App;
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
+use ytmusic_tui::library::Library;
 use ytmusic_tui::ui::{self, margin};
 use ytmusic_tui::youtube::{self, Client, Reply};
 
@@ -56,11 +57,13 @@ fn start() -> Result<(), String> {
         Some(path) => Config::load(path)?,
         None => Config::parse("")?,
     };
+    // Todo lo que guarda la aplicación está en la misma carpeta.
+    let library = Library::open(path.as_ref().map(|p| p.with_file_name("library")));
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
         .and_then(|terminal| {
-            let result =
-                margin::set(config.theme.background).and_then(|()| run(terminal, App::new(config), path.as_deref()));
+            let result = margin::set(config.theme.background)
+                .and_then(|()| run(terminal, App::new(config, library), path.as_deref()));
             let _ = margin::reset();
             ratatui::restore();
             result

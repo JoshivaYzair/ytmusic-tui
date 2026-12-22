@@ -2,8 +2,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
+use super::dialog::NEW;
 use super::{panel, put, row_style, scroll};
-use crate::app::{App, Content, Focus, List, Load, TABS};
+use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::model::{Item, Track, clock};
 use crate::theme::Theme;
@@ -106,7 +107,13 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
             if selected && active {
                 buf.set_style(Rect { y, height: 1, ..list }, style);
             }
-            let number = if playing { "▶".to_owned() } else { number.to_string() };
+            let number = if playing {
+                "▶".to_owned()
+            } else if number > 0 {
+                number.to_string()
+            } else {
+                String::new()
+            };
             row(buf, y, inner.x, &cols, &number, cells, style);
         };
         let Some(items) = items else {
@@ -116,10 +123,12 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
             continue;
         };
         // Cada grupo empieza a contar en 1.
-        let number = items[..=i].iter().rev().take_while(|i| !matches!(i, Item::Heading(_))).count();
+        let number = items[..=i].iter().rev().take_while(|i| !matches!(i, Item::Heading(_)));
+        let number = number.filter(|i| !matches!(i, Item::NewPlaylist)).count();
         match &items[i] {
             Item::Heading(title) => put(buf, inner.x + 1, y, inner.width - 1, title, style),
             Item::Collection(c) => line(number, false, [&c.title, &c.detail, "", c.kind.label()]),
+            Item::NewPlaylist => line(0, false, [NEW, "", "", ""]),
             Item::Track(t) => {
                 let playing = app.player.track().is_some_and(|p| p.id == t.id);
                 track(app, t, |cells| line(number, playing, cells));
@@ -138,7 +147,7 @@ fn status(app: &App, list: &List) -> Option<String> {
 }
 
 /// Parte un texto por espacios en líneas de `width` caracteres.
-fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
+pub fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -154,7 +163,7 @@ fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
 
 fn track(app: &App, t: &Track, line: impl FnOnce([&str; 4])) {
     let time = t.duration.map_or(String::new(), clock);
-    if app.is_liked(t) {
+    if app.library.is_liked(&t.id) {
         line([&format!("♥ {}", t.title), &t.artist, &t.album, &time]);
     } else {
         line([&t.title, &t.artist, &t.album, &time]);
@@ -202,9 +211,15 @@ fn empty_text(app: &App) -> String {
         Content::Queue => format!("La cola está vacía. Añade canciones con {}.", keys.label(Action::QueueAdd)),
         Content::Search { query, .. } if query.is_empty() => "Escribe lo que buscas y pulsa Enter.".into(),
         Content::Search { .. } => "Sin resultados en esta categoría.".into(),
-        Content::Note(text) => (*text).into(),
+        Content::Own(..) => {
+            format!("Esta playlist está vacía. Elige una canción y guárdala aquí con {}.", keys.label(Action::Save))
+        }
+        Content::Library(section, _) => {
+            let what = if *section == Section::Artists { "artistas" } else { "álbumes" };
+            format!("Todavía no has guardado {what}. Elige uno en la búsqueda y pulsa {}.", keys.label(Action::Save))
+        }
         Content::Local(_) if app.view().title.as_ref() == "Liked Songs" => {
-            format!("Marca canciones con {}. Se guardarán en tu cuenta en la Fase 4.", keys.label(Action::Like))
+            format!("Todavía no has marcado canciones. Se marcan con {}.", keys.label(Action::Like))
         }
         Content::Local(_) => "Todavía no has reproducido nada.".into(),
         Content::List(_) => "No hay nada aquí.".into(),

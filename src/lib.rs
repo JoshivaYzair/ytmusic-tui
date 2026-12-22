@@ -7,6 +7,7 @@ pub mod app;
 pub mod audio;
 pub mod config;
 pub mod keys;
+pub mod library;
 pub mod model;
 pub mod player;
 pub mod spectrum;

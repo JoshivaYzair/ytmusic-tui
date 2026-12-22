@@ -4,7 +4,7 @@
 //! la terminal solo las celdas que cambian. De cada lista solo se recorren las filas visibles.
 
 mod content;
-mod help;
+mod dialog;
 pub mod margin;
 mod player;
 mod sidebar;
@@ -21,7 +21,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{Block, BorderType, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, Input};
 use crate::keys::Action;
 use crate::theme::Theme;
 
@@ -75,9 +75,8 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         spectrum::draw(Rect { x: bars.x + 1, width: bars.width - 2, ..bars }, buf, app);
     }
     player::draw(bottom, buf, app, now);
-    if let Some(offset) = &app.help {
-        help::draw(area, buf, app, offset);
-    } else if let Some(at) = cursor {
+    let cursor = app.dialog.as_ref().map_or(cursor, |d| dialog::draw(area, buf, app, d));
+    if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
 }
@@ -109,15 +108,7 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
     let inner = Rect { x: inner.x + 1, width: inner.width - 2, ..inner };
     let mut cursor = None;
     if typing {
-        // Si el texto no cabe, se ve la parte que termina en el cursor.
-        let mut before = app.input.before_cursor();
-        while before.width() as u16 >= inner.width {
-            let first = before.chars().next().map_or(0, char::len_utf8);
-            before = &before[first..];
-        }
-        let start = app.input.before_cursor().len() - before.len();
-        put(buf, inner.x, inner.y, inner.width, &app.input.text[start..], Style::new().fg(theme.text));
-        cursor = Some(Position::new(inner.x + before.width() as u16, inner.y));
+        cursor = Some(field(inner, buf, theme, &app.input));
     } else if app.input.text.is_empty() {
         let text = format!("Pulsa {} para buscar", app.config.keys.label(Action::Search));
         put(buf, inner.x, inner.y, inner.width, &text, theme.dim());
@@ -128,6 +119,19 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
     let inner = panel(right, buf, theme, "", false);
     put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &hint, theme.dim());
     cursor
+}
+
+/// Escribe el texto de un cuadro y devuelve dónde va el cursor. Si no cabe, se ve la parte que
+/// termina en él.
+fn field(area: Rect, buf: &mut Buffer, theme: &Theme, input: &Input) -> Position {
+    let mut before = input.before_cursor();
+    while before.width() as u16 >= area.width {
+        let first = before.chars().next().map_or(0, char::len_utf8);
+        before = &before[first..];
+    }
+    let start = input.before_cursor().len() - before.len();
+    put(buf, area.x, area.y, area.width, &input.text[start..], Style::new().fg(theme.text));
+    Position::new(area.x + before.width() as u16, area.y)
 }
 
 /// Dibuja el marco de un panel, resaltado si está activo, y devuelve el interior.
