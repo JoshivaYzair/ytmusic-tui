@@ -20,11 +20,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, offset: &Cell<usize>) {
     let inner = panel(area, buf, theme, "Ayuda", true);
     let hidden = Action::ALL.len().saturating_sub(inner.height as usize);
     offset.set(offset.get().min(hidden));
-    if hidden > 0 {
-        put(buf, area.x + 2, area.bottom() - 1, area.width - 4, " ↑↓ para ver más ", Style::new().fg(theme.accent));
-    }
+    let close = format!("{}: cerrar", app.config.keys.label(Action::Back));
+    let hint = if hidden > 0 { format!(" ↑↓: ver más · {close} ") } else { format!(" {close} ") };
+    put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &hint, theme.accent());
     for (y, (action, _, text)) in (inner.y..inner.bottom()).zip(&Action::ALL[offset.get()..]) {
-        put(buf, inner.x + 1, y, 14, &app.config.keys.label(*action), Style::new().fg(theme.accent));
+        put(buf, inner.x + 1, y, 14, &app.config.keys.label(*action), theme.accent());
         put(buf, inner.x + 16, y, inner.width.saturating_sub(16), text, Style::new().fg(theme.text));
     }
 }

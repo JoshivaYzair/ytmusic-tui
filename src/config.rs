@@ -10,6 +10,7 @@ use toml::{Table, Value};
 
 use crate::keys::{Action, Key, KeyMap};
 use crate::player::Repeat;
+use crate::theme::{Colors, Theme};
 
 pub const DEFAULT: &str = include_str!("../config/default.toml");
 
@@ -27,18 +28,11 @@ struct Raw {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawTheme {
-    background: String,
-    text: String,
-    dim: String,
-    accent: String,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Theme {
-    pub background: Color,
-    pub text: Color,
-    pub dim: Color,
-    pub accent: Color,
+    name: String,
+    background: Option<String>,
+    text: Option<String>,
+    dim: Option<String>,
+    accent: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +75,7 @@ pub struct Cache {
 #[derive(Debug)]
 pub struct Config {
     pub theme: Theme,
+    pub colors: Colors,
     pub ui: Ui,
     pub player: Player,
     pub audio: Audio,
@@ -100,15 +95,21 @@ impl Config {
         merge(&mut table, user);
         let raw: Raw = table.try_into().map_err(|e: toml::de::Error| e.to_string())?;
 
-        let color = |name: &str, text: &str| {
-            text.parse::<Color>().map_err(|_| format!("theme.{name}: color desconocido: \"{text}\""))
+        let color = |name: &str, text: &Option<String>| {
+            let parse =
+                |t: &String| t.parse::<Color>().map_err(|_| format!("theme.{name}: color desconocido: \"{t}\""));
+            text.as_ref().map(parse).transpose()
         };
-        let theme = Theme {
+        let colors = Colors {
             background: color("background", &raw.theme.background)?,
             text: color("text", &raw.theme.text)?,
             dim: color("dim", &raw.theme.dim)?,
             accent: color("accent", &raw.theme.accent)?,
         };
+        let theme = Theme::find(&raw.theme.name).ok_or_else(|| {
+            let names = Theme::ALL.map(|t| t.name).join(", ");
+            format!("theme.name: tema desconocido: \"{}\". Hay: {names}", raw.theme.name)
+        })?;
         let p = &raw.player;
         for (name, ok, range) in [
             ("initial_volume", p.initial_volume <= 100, "0-100"),
@@ -124,7 +125,8 @@ impl Config {
             return Err("cache.pages: debe estar entre 0-200".into());
         }
         Ok(Self {
-            theme,
+            theme: theme.with(&colors),
+            colors,
             keys: key_map(&raw.keys)?,
             ui: raw.ui,
             player: raw.player,
@@ -136,19 +138,64 @@ impl Config {
     /// Lee el archivo; si no existe, lo crea con los valores por defecto. No poder
     /// crearlo (carpeta de solo lectura) no impide arrancar.
     pub fn load(path: &Path) -> Result<Self, String> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
+        let text = match read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if let Some(dir) = path.parent() {
                     let _ = fs::create_dir_all(dir).and_then(|()| fs::write(path, template()));
                 }
                 String::new()
             }
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+            text => text.map_err(|e| format!("{}: {e}", path.display()))?,
         };
-        // El Bloc de notas de Windows puede guardar con BOM.
-        Self::parse(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display()))
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
+
+    pub fn next_theme(&mut self) {
+        self.theme = self.theme.next().with(&self.colors);
+    }
+}
+
+/// Guarda el tema elegido en el archivo sin tocar las demás líneas.
+pub fn save_theme(path: &Path, name: &str) -> Result<(), String> {
+    // Se lee otra vez: puede haber cambiado desde que se abrió la aplicación.
+    let text = match read(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => template(),
+        text => text.map_err(|e| e.to_string())?,
+    };
+    let text = with_theme(&text, name);
+    if Config::parse(&text)?.theme.name != name {
+        return Err("[theme] está escrito de otra forma en el archivo".into());
+    }
+    fs::write(path, text).map_err(|e| e.to_string())
+}
+
+fn with_theme(text: &str, name: &str) -> String {
+    let value = format!("name = \"{name}\"");
+    let end_of_line = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<&str> = text.lines().collect();
+    if let Some(header) = lines.iter().position(|l| l.trim_start().starts_with("[theme]")) {
+        let start = header + 1;
+        let is_header = |l: &&str| l.trim_start().starts_with('[');
+        let end = lines[start..].iter().position(is_header).map_or(lines.len(), |n| start + n);
+        let find = |prefix: &[char]| {
+            let is_name =
+                |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim_start_matches(prefix).trim() == "name");
+            lines[start..end].iter().position(is_name).map(|n| start + n)
+        };
+        // Si la opción sigue comentada, como en el archivo recién creado, se activa.
+        match find(&[]).or_else(|| find(&['#', ' '])) {
+            Some(at) => lines[at] = &value,
+            None => lines.insert(start, &value),
+        }
+    } else {
+        lines.extend(["", "[theme]", &value]);
+    }
+    lines.iter().flat_map(|l| [*l, end_of_line]).collect()
+}
+
+/// El Bloc de notas de Windows puede guardar con una marca (BOM) al principio.
+fn read(path: &Path) -> io::Result<String> {
+    fs::read_to_string(path).map(|text| text.trim_start_matches('\u{feff}').to_owned())
 }
 
 /// Los valores por defecto, comentados: así una versión nueva puede cambiarlos.
@@ -220,10 +267,56 @@ mod tests {
     #[test]
     fn user_values_override_only_what_they_name() {
         let c = Config::parse("[theme]\naccent = \"red\"\n[keys]\nnext = [\"j\", \"f5\"]").unwrap();
-        assert_eq!(c.theme.accent, Color::Red);
+        assert_eq!(c.theme.accent().fg, Some(Color::Red));
         assert_eq!(c.keys.get(&KeyEvent::from(KeyCode::Char('j'))), Some(Action::Next));
         assert_eq!(c.keys.get(&KeyEvent::from(KeyCode::Char('n'))), None);
         assert_eq!(c.keys.get(&KeyEvent::from(KeyCode::Char('p'))), Some(Action::Previous));
+    }
+
+    #[test]
+    fn the_file_lists_every_theme() {
+        assert!(Theme::ALL.iter().all(|t| DEFAULT.contains(&format!("\"{}\"", t.name))));
+        assert_eq!(Config::parse("").unwrap().theme.name, Theme::ALL[0].name);
+    }
+
+    #[test]
+    fn single_colors_survive_a_change_of_theme() {
+        let mut c = Config::parse("[theme]\nname = \"nord\"\naccent = \"red\"").unwrap();
+        let nord = c.theme;
+        c.next_theme();
+        assert_eq!((nord.accent().fg, c.theme.accent().fg), (Some(Color::Red), Some(Color::Red)));
+        assert_ne!(nord.background, c.theme.background);
+    }
+
+    #[test]
+    fn the_theme_is_saved_without_touching_anything_else() {
+        for (before, after) in [
+            ("", "\n[theme]\nname = \"nord\"\n"),
+            ("[keys]\nnext = \"j\"", "[keys]\nnext = \"j\"\n\n[theme]\nname = \"nord\"\n"),
+            // El archivo de la versión 0.3.0, que no tenía temas.
+            ("[theme]\n# text = \"red\"\n\n[ui]\n", "[theme]\nname = \"nord\"\n# text = \"red\"\n\n[ui]\n"),
+            ("[theme]\r\n# hola\r\n#name = \"x\"\r\n", "[theme]\r\n# hola\r\nname = \"nord\"\r\n"),
+            ("[theme]\n# name = \"a\"\nname=\"claro\"\n", "[theme]\n# name = \"a\"\nname = \"nord\"\n"),
+        ] {
+            assert_eq!(with_theme(before, "nord"), after);
+        }
+        let saved = with_theme(&template(), "nord");
+        assert_eq!(Config::parse(&saved).unwrap().theme.name, "nord");
+        assert_eq!(saved.lines().zip(template().lines()).filter(|(a, b)| a != b).count(), 1);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_changed_safely_is_left_alone() {
+        let path = env::temp_dir().join(format!("ytmusic-tui-theme-{}.toml", std::process::id()));
+        for text in ["theme = { name = \"claro\" }\n", "[theme]\nname = \"nord\"\n[theme\n"] {
+            fs::write(&path, text).unwrap();
+            assert!(save_theme(&path, "verde").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+        fs::write(&path, "\u{feff}[theme]\nname = \"claro\"\n").unwrap();
+        save_theme(&path, "verde").unwrap();
+        assert_eq!(Config::load(&path).unwrap().theme.name, "verde");
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -239,6 +332,7 @@ mod tests {
             ("[player]\ninitial_volume = 101", "initial_volume"),
             ("[player]\nrefresh_ms = 10", "refresh_ms"),
             ("[theme]\naccent = \"verde\"", "theme.accent"),
+            ("[theme]\nname = \"azul\"", "tokyo-night"),
             ("[keys]\nbailar = \"b\"", "bailar"),
             ("[keys]\nnext = \"p\"", "previous"),
             ("[keys", "TOML"),

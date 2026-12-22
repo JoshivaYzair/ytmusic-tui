@@ -15,14 +15,14 @@ use std::time::Instant;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, BorderType, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus};
-use crate::config::Theme;
 use crate::keys::Action;
+use crate::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 14;
@@ -43,15 +43,20 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
 
     let cursor = search_box(top, frame.buffer_mut(), app);
     let buf = frame.buffer_mut();
+    let mut main = middle;
     if area.width >= TWO_PANELS {
         let side = (area.width / 5).clamp(20, 30);
         let [left, right] = Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(middle);
         sidebar::draw(left, buf, app);
         content::draw(right, buf, app);
+        main = right;
     } else if app.focus == Focus::Sidebar {
         sidebar::draw(middle, buf, app);
     } else {
         content::draw(middle, buf, app);
+    }
+    if let Some(notice) = &app.notice {
+        put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), theme.accent());
     }
     player::draw(bottom, buf, app, now);
     if let Some(offset) = &app.help {
@@ -70,6 +75,11 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
 
     let typing = app.focus == Focus::Input;
     let inner = panel(left, buf, theme, "Search", typing);
+    if typing {
+        // Aquí las letras escriben: los atajos vuelven al salir.
+        let hint = " Enter: buscar · Esc: salir y usar los atajos ";
+        put(buf, left.x + 2, left.bottom() - 1, left.width - 4, hint, theme.accent());
+    }
     let inner = Rect { x: inner.x + 1, width: inner.width - 2, ..inner };
     let mut cursor = None;
     if typing {
@@ -84,24 +94,21 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
         cursor = Some(Position::new(inner.x + before.width() as u16, inner.y));
     } else if app.input.text.is_empty() {
         let text = format!("Pulsa {} para buscar", app.config.keys.label(Action::Search));
-        put(buf, inner.x, inner.y, inner.width, &text, Style::new().fg(theme.dim));
+        put(buf, inner.x, inner.y, inner.width, &text, theme.dim());
     } else {
         put(buf, inner.x, inner.y, inner.width, &app.input.text, Style::new().fg(theme.text));
     }
 
     let inner = panel(right, buf, theme, "", false);
-    put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &hint, Style::new().fg(theme.dim));
+    put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &hint, theme.dim());
     cursor
 }
 
-/// Dibuja el marco de un panel, verde si está activo, y devuelve el interior.
+/// Dibuja el marco de un panel, resaltado si está activo, y devuelve el interior.
 fn panel(area: Rect, buf: &mut Buffer, theme: &Theme, title: &str, active: bool) -> Rect {
-    let color = if active { theme.accent } else { theme.dim };
-    let mut style = Style::new().fg(theme.accent);
-    if active {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(Style::new().fg(color));
+    let accent = theme.accent();
+    let (border, style) = if active { (accent, theme.strong()) } else { (theme.dim(), accent) };
+    let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(border);
     if !title.is_empty() {
         block = block.title(Span::styled(format!(" {title} "), style));
     }
@@ -126,9 +133,9 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
 /// Estilo de una fila de lista. La seleccionada resalta entera solo en el panel activo.
 fn row_style(theme: &Theme, selected: bool, active: bool, playing: bool) -> Style {
     match (selected, active) {
-        (true, true) => Style::new().fg(theme.background).bg(theme.accent).add_modifier(Modifier::BOLD),
-        (true, false) => Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
-        _ if playing => Style::new().fg(theme.accent),
+        (true, true) => theme.selected(),
+        (true, false) => theme.strong(),
+        _ if playing => theme.accent(),
         _ => Style::new().fg(theme.text),
     }
 }

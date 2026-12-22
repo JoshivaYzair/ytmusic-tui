@@ -5,6 +5,8 @@
 use std::fmt;
 use std::io::{self, stdout};
 use std::panic;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use ratatui::crossterm::{Command, execute};
 use ratatui::style::Color;
@@ -36,23 +38,28 @@ impl Command for Reset {
     }
 }
 
-/// Pinta el margen. Solo con colores "#rrggbb": los que llevan nombre dependen de la paleta de
-/// la terminal, y "reset" ya coincide con su fondo. Devuelve si después hay que restaurarlo;
-/// si hay un pánico, se restaura solo.
-pub fn set(color: Color) -> io::Result<bool> {
-    let Color::Rgb(r, g, b) = color else { return Ok(false) };
-    let hook = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        let _ = reset();
-        hook(info);
-    }));
-    execute!(stdout(), Set(r, g, b))?;
-    Ok(true)
+/// El margen tiene un color del tema y hay que devolverle el suyo.
+static PAINTED: AtomicBool = AtomicBool::new(false);
+
+/// Pinta el margen, o lo restaura si el color no es exacto ("#rrggbb"): los que llevan nombre
+/// dependen de la paleta de la terminal, y "reset" ya coincide con su fondo.
+pub fn set(color: Color) -> io::Result<()> {
+    static HOOK: Once = Once::new();
+    let Color::Rgb(r, g, b) = color else { return reset() };
+    HOOK.call_once(|| {
+        let hook = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            let _ = reset();
+            hook(info);
+        }));
+    });
+    PAINTED.store(true, Relaxed);
+    execute!(stdout(), Set(r, g, b))
 }
 
-/// Devuelve a la terminal su color de fondo.
+/// Devuelve a la terminal su color de fondo, si se había cambiado.
 pub fn reset() -> io::Result<()> {
-    execute!(stdout(), Reset)
+    if PAINTED.swap(false, Relaxed) { execute!(stdout(), Reset) } else { Ok(()) }
 }
 
 #[cfg(test)]
@@ -69,7 +76,9 @@ mod tests {
 
     #[test]
     fn only_exact_colors() {
-        assert!(!set(Color::Reset).unwrap());
-        assert!(!set(Color::Black).unwrap());
+        for color in [Color::Reset, Color::Black] {
+            set(color).unwrap();
+            assert!(!PAINTED.load(Relaxed));
+        }
     }
 }

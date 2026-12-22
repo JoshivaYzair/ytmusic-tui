@@ -39,6 +39,7 @@ actions! {
     QueueAdd "queue_add" "Añadir a la cola"
     QueueRemove "queue_remove" "Quitar de la cola"
     QueueShow "queue_show" "Ver la cola"
+    Theme "theme" "Cambiar de tema de color"
     Help "help" "Mostrar esta ayuda"
     Quit "quit" "Salir"
 }
@@ -62,6 +63,13 @@ impl Key {
             }
         }
         Self { code, mods }
+    }
+
+    /// La misma letra en mayúscula si está en minúscula, y al revés.
+    fn other_case(self) -> Option<Self> {
+        let KeyCode::Char(c) = self.code else { return None };
+        let other = if c.is_uppercase() { c.to_lowercase().next() } else { c.to_uppercase().next() };
+        other.map(|c| Self { code: KeyCode::Char(c), ..self })
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -164,8 +172,10 @@ impl KeyMap {
         self.0.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
     }
 
+    /// Con Bloq Mayús activado, `r` llega como `R`: una letra sin acción propia vale por la otra.
     pub fn get(&self, ev: &KeyEvent) -> Option<Action> {
-        self.action(Key::new(ev.code, ev.modifiers))
+        let key = Key::new(ev.code, ev.modifiers);
+        self.action(key).or_else(|| self.action(key.other_case()?))
     }
 
     /// Las teclas de una acción, para mostrarlas: `q  Ctrl+c`.
@@ -202,6 +212,24 @@ mod tests {
         let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
         assert_eq!(typed(&KeyEvent::new(KeyCode::Char('@'), altgr)), Some('@'));
         assert_eq!(typed(&KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)), None);
+    }
+
+    #[test]
+    fn caps_lock_does_not_disable_the_letters() {
+        let mut map = KeyMap::default();
+        for (key, action) in
+            [("n", Action::Next), ("N", Action::Previous), ("r", Action::Repeat), ("ctrl+c", Action::Quit)]
+        {
+            map.bind(Key::parse(key).unwrap(), action).unwrap();
+        }
+        let get = |c, mods| map.get(&KeyEvent::new(KeyCode::Char(c), mods));
+        assert_eq!(get('R', KeyModifiers::NONE), Some(Action::Repeat));
+        assert_eq!(get('C', KeyModifiers::CONTROL), Some(Action::Quit));
+        // Quien asigna las dos por separado las sigue distinguiendo.
+        assert_eq!(
+            (get('n', KeyModifiers::NONE), get('N', KeyModifiers::SHIFT)),
+            (Some(Action::Next), Some(Action::Previous))
+        );
     }
 
     #[test]

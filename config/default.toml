@@ -2,12 +2,17 @@
 # Para cambiar una opción, quita el "#" del principio de su línea. Lo demás usa estos valores.
 
 [theme]
-# Nombre ("black") o "#rrggbb". Con "#rrggbb" también se pinta el margen de la terminal, que
-# recupera su color al salir; "reset" deja todo con el fondo de la terminal.
-background = "#0a0a0a"
-text = "#d0d0d0"
-dim = "#6c6c6c"             # texto secundario y bordes inactivos
-accent = "#1db954"          # bordes activos, selección y progreso
+# "terminal", "terminal-azul" y "terminal-magenta" usan el fondo, el texto y la paleta de tu terminal.
+# Con sus propios colores: "rojo", "nord", "dracula", "gruvbox", "catppuccin", "tokyo-night", "claro"
+# y "verde". Al cambiar de tema con el teclado, la elección se guarda aquí.
+name = "terminal"
+# Para cambiar solo algunos colores de cualquier tema: un nombre ("cyan"), "#rrggbb" o "reset", que
+# es el color de la terminal. Con un fondo "#rrggbb" se pinta también el margen de la terminal, que
+# recupera su color al salir.
+# background = "#0a0a0a"
+# text = "#d0d0d0"
+# dim = "#6c6c6c"           # texto secundario y bordes inactivos
+# accent = "#ff8800"        # bordes activos, selección y progreso
 
 [ui]
 show_covers = false         # portadas: sin efecto todavía (llega después de la Fase 4)
@@ -51,5 +56,6 @@ like = "l"
 queue_add = "a"
 queue_remove = "d"
 queue_show = "c"
+theme = "t"
 help = "?"
 quit = ["q", "ctrl+c"]

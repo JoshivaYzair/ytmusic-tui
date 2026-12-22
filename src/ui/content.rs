@@ -4,9 +4,9 @@ use ratatui::style::{Modifier, Style};
 
 use super::{panel, put, row_style, scroll};
 use crate::app::{App, Content, Focus, List, Load, TABS};
-use crate::config::Theme;
 use crate::keys::Action;
 use crate::model::{Item, Track, clock};
+use crate::theme::Theme;
 
 /// Ancho desde el que cabe la columna de álbum.
 const WITH_ALBUM: u16 = 62;
@@ -55,9 +55,6 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         _ => view.title.to_string(),
     };
     let mut inner = panel(area, buf, theme, &title, active);
-    if let Some(notice) = &app.notice {
-        put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {notice} "), Style::new().fg(theme.accent));
-    }
     if let Content::Search { query, tab, lists } = &view.content
         && !query.is_empty()
     {
@@ -72,14 +69,14 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         let text = status.unwrap_or_else(|| empty_text(app));
         let width = inner.width.saturating_sub(2);
         for (y, line) in (inner.y..inner.bottom()).zip(wrap(&text, width as usize)) {
-            put(buf, inner.x + 1, y, width, line, Style::new().fg(theme.dim));
+            put(buf, inner.x + 1, y, width, line, theme.dim());
         }
         return;
     }
     if app.notice.is_none()
         && let Some(status) = status
     {
-        let style = Style::new().fg(theme.accent);
+        let style = theme.accent();
         put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {status} "), style);
     }
 
@@ -89,7 +86,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         Some(items) if !items.iter().any(|i| matches!(i, Item::Track(_))) => ["Nombre", "Detalle", "", "Tipo"],
         _ => ["Título", "Artista", "Álbum", "Duración"],
     };
-    let style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
+    let style = theme.strong();
     row(buf, inner.y, inner.x, &cols, "#", head, style);
 
     let list = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
@@ -187,11 +184,7 @@ fn row(buf: &mut Buffer, y: u16, x: u16, cols: &Columns, number: &str, cells: [&
 fn tabs(area: Rect, buf: &mut Buffer, theme: &Theme, current: usize, lists: &[List; 4]) {
     let mut x = area.x + 1;
     for (i, (name, list)) in TABS.iter().zip(lists).enumerate() {
-        let style = if i == current {
-            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
-        } else {
-            Style::new().fg(theme.dim)
-        };
+        let style = if i == current { theme.strong().add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
         // El total no se sabe: con «+» hay más de las cargadas.
         let text = match list.load {
             Load::Waiting => (*name).to_owned(),

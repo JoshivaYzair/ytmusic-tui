@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
-use std::{env, io, thread};
+use std::{env, io, mem, thread};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -52,20 +52,16 @@ fn start() -> Result<(), String> {
             _ => return Err(format!("argumento desconocido: {}\n\n{USAGE}", arg.display())),
         }
     }
-    let config = match path {
-        Some(path) => Config::load(&path)?,
+    let config = match &path {
+        Some(path) => Config::load(path)?,
         None => Config::parse("")?,
     };
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
         .and_then(|terminal| {
-            let result = margin::set(config.theme.background).and_then(|painted| {
-                let result = run(terminal, App::new(config));
-                if painted {
-                    let _ = margin::reset();
-                }
-                result
-            });
+            let result =
+                margin::set(config.theme.background).and_then(|()| run(terminal, App::new(config), path.as_deref()));
+            let _ = margin::reset();
             ratatui::restore();
             result
         })
@@ -80,7 +76,7 @@ enum Message {
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado.
 /// Parado o en pausa no despierta nunca por su cuenta.
-fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
+fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io::Result<()> {
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
     let (jobs, inbox) = mpsc::channel();
@@ -106,6 +102,13 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
 
     let mut redraw = true;
     while !app.quit {
+        if mem::take(&mut app.theme_changed) {
+            let theme = &app.config.theme;
+            margin::set(theme.background)?;
+            if let Some(Err(e)) = config.map(|path| config::save_theme(path, theme.name)) {
+                app.notice = Some(format!("Tema: {}, sin guardar: {e}", theme.name));
+            }
+        }
         let now = Instant::now();
         if redraw {
             terminal.draw(|frame| ui::draw(frame, &app, now))?;

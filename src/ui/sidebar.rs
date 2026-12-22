@@ -1,6 +1,5 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
 
 use super::{panel, put, row_style, scroll};
 use crate::app::{App, Focus, Section};
@@ -13,7 +12,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         top.height = split;
         let bottom = Rect { y: area.y + split, height: area.height - split, ..area };
         let inner = panel(bottom, buf, theme, "Playlists", false);
-        put(buf, inner.x + 2, inner.y, inner.width - 2, "Sin sesión", Style::new().fg(theme.dim));
+        put(buf, inner.x + 2, inner.y, inner.width - 2, "Sin sesión", theme.dim());
     }
     let active = app.focus == Focus::Sidebar;
     let inner = panel(top, buf, theme, "Library", active);

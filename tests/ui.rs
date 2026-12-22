@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::style::Color;
 use ytmusic_tui::app::{App, Focus};
 use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::Config;
@@ -248,6 +249,57 @@ fn modes_volume_and_likes() {
     s.write("---").shows(&["Vol: 55%"]);
     s.press(KeyCode::Down).write("l").shows(&["♥ Faro"]);
     s.write("l").shows(&["Ya no te gusta: Faro"]).press(KeyCode::Down).hides("♥ Faro");
+}
+
+#[test]
+fn every_shortcut_says_what_it_did() {
+    let mut s = Screen::new(60, 20);
+    s.reply(Ok(songs()));
+    // El foco está en la barra lateral y no hay ninguna canción: aun así se ve la respuesta.
+    for (key, notice) in [
+        ("r", "Repetir: todo"),
+        ("R", "Repetir: una"),
+        ("s", "Aleatorio: sí"),
+        ("+", "Volumen: 75%"),
+        (" ", "No hay nada que reproducir"),
+        ("n", "No hay nada que reproducir"),
+        ("l", "Elige una canción"),
+        ("a", "Elige una canción"),
+        ("t", "Tema: terminal-azul"),
+    ] {
+        s.write(key).shows(&[notice]);
+    }
+    s.press(KeyCode::Right).shows(&["No hay nada que reproducir"]);
+    s.press(KeyCode::Down).hides("No hay nada que reproducir");
+}
+
+#[test]
+fn shortcuts_work_from_the_help_and_after_leaving_the_search() {
+    let mut s = Screen::with_songs(120, 34);
+    s.write("?").shows(&["Canción siguiente"]).write("r").hides("Canción siguiente").shows(&["Repeat: todo"]);
+    for leave in [KeyCode::Esc, KeyCode::Tab, KeyCode::Down] {
+        s.write("/r").shows(&["Esc: salir y usar los atajos"]);
+        let repeat = s.app.player.repeat;
+        s.press(leave).hides("usar los atajos").write("r");
+        assert_ne!(s.app.player.repeat, repeat);
+    }
+    assert_eq!(s.app.input.text, "rrr");
+}
+
+#[test]
+fn the_terminal_theme_leaves_its_colors_alone() {
+    let mut s = Screen::with_songs(120, 34);
+    let backgrounds = |s: &mut Screen| {
+        s.press(KeyCode::Enter).sound().wait(20).write("?").text();
+        let mut seen: Vec<_> = s.terminal.backend().buffer().content.iter().map(|c| c.bg).collect();
+        seen.dedup();
+        s.press(KeyCode::Esc);
+        seen
+    };
+    assert_eq!(backgrounds(&mut s), [Color::Reset]);
+    s.write("ttt").shows(&["Tema: rojo"]);
+    assert!(s.app.theme_changed);
+    assert_eq!(backgrounds(&mut s), [Color::Rgb(0x0f, 0x0f, 0x0f)]);
 }
 
 #[test]

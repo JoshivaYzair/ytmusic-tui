@@ -24,6 +24,16 @@ pub enum Repeat {
     One,
 }
 
+impl Repeat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Repeat::Off => "no",
+            Repeat::All => "todo",
+            Repeat::One => "una",
+        }
+    }
+}
+
 /// Pasado este punto, "anterior" vuelve al principio de la canción.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
 

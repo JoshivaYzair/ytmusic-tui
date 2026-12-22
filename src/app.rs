@@ -231,6 +231,8 @@ pub struct App {
     /// Filas que caben en la lista; la fija el dibujo y la usa el avance por páginas.
     pub page: Cell<usize>,
     pub quit: bool,
+    /// Hay un tema nuevo que guardar.
+    pub theme_changed: bool,
     /// Peticiones que el bucle principal manda al hilo de red.
     pub outbox: Vec<Job>,
     last_id: u32,
@@ -252,6 +254,7 @@ impl App {
             notice: None,
             page: Cell::new(1),
             quit: false,
+            theme_changed: false,
             outbox: Vec::new(),
             last_id: 0,
         };
@@ -286,7 +289,7 @@ impl App {
         let changed = if self.focus == Focus::Input {
             self.input_key(ev, action)
         } else if self.help.is_some() {
-            self.help_key(action)
+            action.is_some_and(|a| self.help_key(a, now))
         } else {
             action.is_some_and(|a| self.act(a, now))
         };
@@ -296,7 +299,7 @@ impl App {
     /// Al escribir, las letras son texto; solo mandan las teclas que no escriben nada.
     fn input_key(&mut self, ev: &KeyEvent, action: Option<Action>) -> bool {
         match (ev.code, action) {
-            (KeyCode::Esc, _) => self.focus = Focus::Content,
+            (KeyCode::Esc | KeyCode::Tab | KeyCode::Down, _) => self.focus = Focus::Content,
             (KeyCode::Enter, _) => self.search(),
             (_, Some(Action::Quit)) if typed(ev).is_none() => self.quit = true,
             _ => return self.input.key(ev),
@@ -304,15 +307,18 @@ impl App {
         true
     }
 
-    fn help_key(&mut self, action: Option<Action>) -> bool {
+    /// La ayuda se recorre con las flechas; cualquier otro atajo la cierra y hace lo suyo.
+    fn help_key(&mut self, action: Action, now: Instant) -> bool {
         let Some(offset) = &self.help else { return false };
         match action {
             // El dibujo recorta el límite inferior.
-            Some(Action::Down) => offset.set(offset.get() + 1),
-            Some(Action::Up) => offset.set(offset.get().saturating_sub(1)),
-            Some(Action::Quit) => self.quit = true,
-            Some(Action::Help | Action::Back | Action::Select) => self.help = None,
-            _ => return false,
+            Action::Down => offset.set(offset.get() + 1),
+            Action::Up => offset.set(offset.get().saturating_sub(1)),
+            Action::Help | Action::Back | Action::Select => self.help = None,
+            _ => {
+                self.help = None;
+                self.act(action, now);
+            }
         }
         true
     }
@@ -329,27 +335,49 @@ impl App {
             Action::Back => self.back(),
             Action::SwitchPanel => self.switch_panel(),
             Action::Search => self.open_section(Section::Search),
+            // Sin esto, el atajo parecería no funcionar.
+            Action::PlayPause | Action::Next | Action::Previous if self.player.queue.is_empty() => self.nothing_plays(),
+            Action::SeekBack | Action::SeekForward if self.player.track().is_none() => self.nothing_plays(),
             Action::PlayPause => self.player.toggle(now),
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(now),
             Action::SeekBack => self.player.seek(false, now),
             Action::SeekForward => self.player.seek(true, now),
-            Action::VolumeUp => self.player.change_volume(true),
-            Action::VolumeDown => self.player.change_volume(false),
+            Action::VolumeUp | Action::VolumeDown => {
+                self.player.change_volume(action == Action::VolumeUp);
+                self.notice = Some(format!("Volumen: {}%", self.player.volume));
+            }
             Action::Shuffle => {
                 let on = !self.player.queue.is_shuffled();
                 self.player.queue.set_shuffled(on);
+                self.notice = Some(format!("Aleatorio: {}", if on { "sí" } else { "no" }));
             }
-            Action::Repeat => self.player.cycle_repeat(),
+            Action::Repeat => {
+                self.player.cycle_repeat();
+                self.notice = Some(format!("Repetir: {}", self.player.repeat.label()));
+            }
             Action::Like => self.like(),
             Action::QueueAdd => self.queue_add(),
             Action::QueueRemove => self.queue_remove(),
             Action::QueueShow => self.show_queue(),
+            Action::Theme => self.next_theme(),
             Action::Help => self.help = Some(Cell::new(0)),
             Action::Quit => self.quit = true,
         }
         self.remember();
         true
+    }
+
+    fn nothing_plays(&mut self) {
+        let select = self.config.keys.label(Action::Select);
+        self.notice = Some(format!("No hay nada que reproducir: elige una canción y pulsa {select}"));
+    }
+
+    fn next_theme(&mut self) {
+        self.config.next_theme();
+        self.theme_changed = true;
+        let own = if self.config.colors.is_empty() { "" } else { " (con los colores de tu configuración)" };
+        self.notice = Some(format!("Tema: {}{own}", self.config.theme.name));
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
@@ -576,7 +604,10 @@ impl App {
 
     /// Marca la canción seleccionada o, si no hay ninguna, la que suena.
     fn like(&mut self) {
-        let Some(track) = self.selected_track().or(self.player.track()).cloned() else { return };
+        let Some(track) = self.selected_track().or(self.player.track()).cloned() else {
+            self.notice = Some("Elige una canción en el panel central para marcarla".into());
+            return;
+        };
         if self.is_liked(&track) {
             self.liked.retain(|t| t.id != track.id);
             self.notice = Some(format!("Ya no te gusta: {}", track.title));
@@ -587,7 +618,10 @@ impl App {
     }
 
     fn queue_add(&mut self) {
-        let Some(track) = self.selected_track().cloned() else { return };
+        let Some(track) = self.selected_track().cloned() else {
+            self.notice = Some("Elige una canción en el panel central para añadirla a la cola".into());
+            return;
+        };
         self.notice = Some(format!("Añadida a la cola: {}", track.title));
         self.player.queue.push(track);
     }

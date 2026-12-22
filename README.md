@@ -38,7 +38,12 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | + - | Volumen |
 | s, r, l | Aleatorio, repetir, me gusta |
 | a, d, c | Añadir a la cola, quitar de ella, verla |
+| t | Cambiar de tema de color |
 | ? / q | Ayuda / salir |
+
+Mientras se escribe en la búsqueda, las letras son texto: Esc sale de ella y los atajos vuelven a
+funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
+abierta también se pueden usar.
 
 `l` marca la canción seleccionada en el panel central o, desde la barra lateral, la que suena.
 
@@ -49,8 +54,20 @@ Se crea la primera vez que se abre la aplicación, en `%APPDATA%\ytmusic-tui\con
 [config/default.toml](config/default.toml) explica cada opción y señala las que todavía no
 tienen efecto.
 
-Al abrirse, pide a la terminal que pinte su margen con el fondo del tema (OSC 11) y al salir se lo
-devuelve (OSC 111). Si tu terminal no recupera su color, pon `background = "reset"`.
+### Temas
+
+Por defecto usa los colores de la terminal: su fondo, su texto y el cian de su paleta. Con `t` se
+recorren los temas, y el elegido se guarda en la configuración:
+
+![Temas con colores propios](docs/temas.png)
+
+- `terminal`, `terminal-azul`, `terminal-magenta`: los colores de la terminal.
+- `rojo`, `nord`, `dracula`, `gruvbox`, `catppuccin`, `tokyo-night`, `claro`, `verde`.
+
+En `[theme]` se puede cambiar además cualquier color suelto, por ejemplo `accent = "#ff8800"`.
+
+Los temas con fondo propio piden a la terminal que pinte también su margen (OSC 11) y se lo devuelven
+al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos.
 
 ## Compilar
 
@@ -82,7 +99,7 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
   (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
   gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
-- `keys.rs`, `config.rs`: teclas y archivo TOML.
+- `keys.rs`, `theme.rs`, `config.rs`: teclas, temas y archivo TOML.
 - `youtube/`: el cliente, en su propio hilo. Atiende una petición cada vez y guarda en memoria las
   últimas páginas. `parse.rs` convierte las respuestas en filas.
 
@@ -98,7 +115,7 @@ Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 | CPU durante la reproducción | | | 1,9 % de un núcleo | |
 | Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | lo mínimo |
 | Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1868 KB | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2057 / 1882 KB | |
 
 La reproducción se midió con un servidor local que imita a YouTube y PulseAudio, no con canciones
 reales: YouTube rechaza las peticiones de audio desde el servidor donde se desarrolla. En Windows
