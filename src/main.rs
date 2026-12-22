@@ -8,7 +8,7 @@ use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ytmusic_tui::app::App;
 use ytmusic_tui::config::{self, Config};
-use ytmusic_tui::ui;
+use ytmusic_tui::ui::{self, margin};
 use ytmusic_tui::youtube::{self, Reply};
 
 const USAGE: &str = "\
@@ -57,7 +57,13 @@ fn start() -> Result<(), String> {
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
         .and_then(|terminal| {
-            let result = run(terminal, App::new(config));
+            let result = margin::set(config.theme.background).and_then(|painted| {
+                let result = run(terminal, App::new(config));
+                if painted {
+                    let _ = margin::reset();
+                }
+                result
+            });
             ratatui::restore();
             result
         })

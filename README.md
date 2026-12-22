@@ -46,6 +46,9 @@ Se crea la primera vez que se abre la aplicación, en `%APPDATA%\ytmusic-tui\con
 [config/default.toml](config/default.toml) explica cada opción y señala las que todavía no
 tienen efecto.
 
+Al abrirse, pide a la terminal que pinte su margen con el fondo del tema (OSC 11) y al salir se lo
+devuelve (OSC 111). Si tu terminal no recupera su color, pon `background = "reset"`.
+
 ## Compilar
 
 Hace falta Rust 1.88 o posterior y, en Linux, las cabeceras de OpenSSL (`libssl-dev`).
@@ -86,7 +89,7 @@ Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 | CPU en reposo | 0,00 % | 0,00 % | cerca de 0 % |
 | Hasta la primera pantalla | 3,4 ms | 4,3 ms | lo mínimo |
 | Búsqueda, de Enter a los resultados | | 413 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1375 KB | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | |
 
 La Fase 2 suma TLS, la conexión y la lectura de las respuestas. Falta el audio. En Windows
 faltan por medir: con la aplicación abierta, ejecuta `scripts\medir.ps1` en otra ventana.

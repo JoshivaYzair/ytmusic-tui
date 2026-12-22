@@ -2,7 +2,9 @@
 # Para cambiar una opción, quita el "#" del principio de su línea. Lo demás usa estos valores.
 
 [theme]
-background = "#0a0a0a"      # nombre ("black") o "#rrggbb"; "reset" usa el fondo de la terminal
+# Nombre ("black") o "#rrggbb". Con "#rrggbb" también se pinta el margen de la terminal, que
+# recupera su color al salir; "reset" deja todo con el fondo de la terminal.
+background = "#0a0a0a"
 text = "#d0d0d0"
 dim = "#6c6c6c"             # texto secundario y bordes inactivos
 accent = "#1db954"          # bordes activos, selección y progreso

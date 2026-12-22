@@ -5,6 +5,7 @@
 
 mod content;
 mod help;
+pub mod margin;
 mod player;
 mod sidebar;
 
