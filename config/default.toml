@@ -21,7 +21,7 @@ shuffle = false
 repeat = "off"              # "off", "all" u "one"
 
 [audio]
-quality = "normal"          # "low", "normal" o "high": sin efecto hasta la Fase 3
+quality = "normal"          # sin efecto: sin Premium solo hay una calidad compatible (AAC, 128 kbps)
 
 [cache]
 pages = 20                  # páginas recientes que se guardan en memoria (0-200); 0 la desactiva

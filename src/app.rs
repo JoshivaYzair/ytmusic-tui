@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use crate::audio;
 use crate::config::Config;
 use crate::keys::{Action, typed};
 use crate::model::{Collection, Item, Track};
@@ -324,12 +325,12 @@ impl App {
             Action::PageDown => return self.step(|at, page, _| at + page),
             Action::First => return self.step(|_, _, _| 0),
             Action::Last => return self.step(|_, _, len| len),
-            Action::Select => self.select(now),
+            Action::Select => self.select(),
             Action::Back => self.back(),
             Action::SwitchPanel => self.switch_panel(),
             Action::Search => self.open_section(Section::Search),
             Action::PlayPause => self.player.toggle(now),
-            Action::Next => self.player.next(now),
+            Action::Next => self.player.next(),
             Action::Previous => self.player.previous(now),
             Action::SeekBack => self.player.seek(false, now),
             Action::SeekForward => self.player.seek(true, now),
@@ -342,7 +343,7 @@ impl App {
             Action::Repeat => self.player.cycle_repeat(),
             Action::Like => self.like(),
             Action::QueueAdd => self.queue_add(),
-            Action::QueueRemove => self.queue_remove(now),
+            Action::QueueRemove => self.queue_remove(),
             Action::QueueShow => self.show_queue(),
             Action::Help => self.help = Some(Cell::new(0)),
             Action::Quit => self.quit = true,
@@ -351,10 +352,11 @@ impl App {
         true
     }
 
-    /// Avanza el tiempo: pasa de canción si la actual ha terminado.
-    pub fn tick(&mut self, now: Instant) {
-        self.player.tick(now);
+    /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
+    pub fn hear(&mut self, reply: audio::Reply, now: Instant) -> bool {
+        let changed = self.player.receive(reply, now);
         self.remember();
+        changed
     }
 
     /// Mueve la selección del panel activo con `to(actual, filas por página, total)`.
@@ -419,7 +421,7 @@ impl App {
         false
     }
 
-    fn select(&mut self, now: Instant) {
+    fn select(&mut self) {
         if self.focus == Focus::Sidebar {
             self.open_section(Section::ALL[self.side].0);
             return;
@@ -434,7 +436,7 @@ impl App {
             }
         }
         let Some(items) = view.items() else {
-            self.player.jump(at, now);
+            self.player.jump(at);
             return;
         };
         match items.get(at) {
@@ -447,7 +449,7 @@ impl App {
                     _ => None,
                 });
                 let tracks = tracks.collect();
-                self.player.play(tracks, at - start, now);
+                self.player.play(tracks, at - start);
             }
             Some(Item::Collection(c)) => {
                 let c = c.clone();
@@ -590,13 +592,13 @@ impl App {
         self.player.queue.push(track);
     }
 
-    fn queue_remove(&mut self, now: Instant) {
+    fn queue_remove(&mut self) {
         if self.focus != Focus::Content || !matches!(self.view().content, Content::Queue) {
             self.notice = Some("Abre la cola para quitar canciones".into());
             return;
         }
         let at = self.view().selected;
-        self.player.remove(at, now);
+        self.player.remove(at);
         let last = self.player.queue.len().saturating_sub(1);
         self.view_mut().selected = at.min(last);
     }

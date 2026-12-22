@@ -1,6 +1,6 @@
 [package]
 name = "ytmusic-tui"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -16,6 +16,10 @@ unicode-width = "0.2.2"
 serde_json = "1.0"
 # TLS del sistema (Schannel en Windows): ni código criptográfico ni certificados propios en el ejecutable.
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no-default", "gzip"] }
+# Solo lo que usa el audio de YouTube Music sin Premium: AAC dentro de MP4.
+symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "aac"] }
+# Salida de sonido del sistema. En Windows, el propio sistema adapta la frecuencia de muestreo.
+cpal = "0.18.2"
 
 [profile.release]
 opt-level = 3

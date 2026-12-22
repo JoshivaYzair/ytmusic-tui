@@ -4,6 +4,7 @@
 //! (salvo el desplazamiento de las listas); `main` espera eventos y decide cuándo dibujar.
 
 pub mod app;
+pub mod audio;
 pub mod config;
 pub mod keys;
 pub mod model;

@@ -5,13 +5,15 @@
 
 mod client;
 mod parse;
+mod stream;
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::mpsc::Receiver;
 
 use crate::model::Item;
-use client::Client;
+pub use client::Client;
+pub use stream::Stream;
 
 /// Lo que se busca, en el orden de las pestañas de resultados.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,12 @@ pub enum Error {
     NotFound,
     /// Respondió algo que no se entiende: seguramente ha cambiado la API.
     Unexpected,
+    /// YouTube no deja reproducir la canción, con el motivo que da.
+    Refused(String),
+    /// La canción no tiene un formato que se pueda reproducir.
+    NoAudio,
+    /// El servidor de audio rechazó una parte de la canción.
+    Cut(u16),
 }
 
 impl fmt::Display for Error {
@@ -81,6 +89,9 @@ impl fmt::Display for Error {
             Self::Status(code) => write!(f, "YouTube Music respondió con el error {code}"),
             Self::NotFound => f.write_str("YouTube Music no encuentra esta página"),
             Self::Unexpected => f.write_str("Respuesta desconocida: puede que YouTube Music haya cambiado"),
+            Self::Refused(why) => write!(f, "YouTube no permite reproducirla: {why}"),
+            Self::NoAudio => f.write_str("YouTube no ofrece esta canción en un formato compatible"),
+            Self::Cut(code) => write!(f, "YouTube dejó de enviar el audio (error {code})"),
         }
     }
 }
@@ -97,8 +108,7 @@ pub struct Reply {
 
 /// Atiende peticiones de una en una hasta que se cierra el canal. Las más recientes van
 /// primero: son las que el usuario está mirando.
-pub fn serve(jobs: &Receiver<Job>, cache_size: usize, reply: impl Fn(Reply) -> bool) {
-    let client = Client::new();
+pub fn serve(client: &Client, jobs: &Receiver<Job>, cache_size: usize, reply: impl Fn(Reply) -> bool) {
     let mut cache = Cache { pages: VecDeque::new(), size: cache_size };
     let mut pending = Vec::new();
     while let Some(job) = pending.pop().or_else(|| jobs.recv().ok()) {

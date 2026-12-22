@@ -195,7 +195,7 @@ fn text(v: &Value) -> String {
 
 /// Sin espacios duros, caracteres de control ni marcas invisibles de dirección, que
 /// descolocarían la terminal.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')

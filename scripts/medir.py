@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mide el ejecutable en Linux: arranque, búsqueda, RAM, CPU, despertares y bytes escritos.
 
-Uso: scripts/medir.py [ruta del ejecutable]    (tarda unos 60 s y usa Internet)
+Uso: scripts/medir.py [ruta del ejecutable]    (tarda unos 45 s y usa Internet)
 """
 import fcntl, os, pty, re, select, statistics, struct, sys, tempfile, termios, time
 
@@ -86,9 +86,5 @@ times = [search(fd, q) for q in ("rosalia", "daft punk", "bach", "queen", "soda 
 print(f"búsqueda       {statistics.median(times) * 1000:.0f} ms (mediana de {len(times)}, máx {max(times) * 1000:.0f})")
 drain(fd, 8)
 sample(pid, fd, "tras buscar", 15)
-os.write(fd, b"\r")
-drain(fd, 1)
-sample(pid, fd, "reproduciendo*", 15)
-print("* reloj sin audio: llega en la Fase 3")
 os.write(fd, b"q")
 os.waitpid(pid, 0)

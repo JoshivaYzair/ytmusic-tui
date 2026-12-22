@@ -1,5 +1,6 @@
 //! La interfaz completa contra una terminal en memoria, manejada solo con teclas. Las
-//! respuestas de YouTube Music son de mentira y llegan cuando la prueba lo dice.
+//! respuestas de YouTube Music y del motor de audio son de mentira y llegan cuando la prueba lo
+//! dice.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -8,6 +9,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ytmusic_tui::app::{App, Focus};
+use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::Config;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::ui;
@@ -48,6 +50,8 @@ struct Screen {
     app: App,
     terminal: Terminal<TestBackend>,
     now: Instant,
+    /// La última orden que recibió el motor de audio.
+    audio: u32,
 }
 
 impl Screen {
@@ -60,6 +64,7 @@ impl Screen {
             app: App::new(Config::parse(config).unwrap()),
             terminal: Terminal::new(TestBackend::new(width, height)).unwrap(),
             now: Instant::now(),
+            audio: 0,
         }
     }
 
@@ -85,7 +90,28 @@ impl Screen {
 
     fn wait(&mut self, secs: u64) -> &mut Self {
         self.now += Duration::from_secs(secs);
-        self.app.tick(self.now);
+        self
+    }
+
+    /// El motor cumple lo que se le ha pedido y empieza a sonar.
+    fn sound(&mut self) -> &mut Self {
+        let mut at = None;
+        for command in std::mem::take(&mut self.app.player.outbox) {
+            match command {
+                Command::Play { id, at: start, .. } | Command::Seek { id, at: start } => {
+                    (self.audio, at) = (id, Some(start));
+                }
+                Command::Resume => at = Some(self.app.player.position(self.now)),
+                Command::Pause | Command::Stop => at = None,
+                Command::Volume(_) => {}
+            }
+        }
+        let at = at.expect("no se ha pedido que suene nada");
+        self.tell(Event::Playing { at, length: None })
+    }
+
+    fn tell(&mut self, event: Event) -> &mut Self {
+        self.app.hear(audio::Reply { id: self.audio, event }, self.now);
         self
     }
 
@@ -147,7 +173,6 @@ fn first_screen_has_the_three_areas() {
         "Repeat: no",
         "Vol: 70%",
         "Nada en reproducción",
-        "SIN AUDIO",
     ]);
 }
 
@@ -174,12 +199,26 @@ fn every_size_draws_without_panicking() {
 fn plays_from_a_list_and_time_advances() {
     let mut s = Screen::with_songs(120, 34);
     s.press(KeyCode::Down).press(KeyCode::Enter);
-    s.shows(&["Reproduciendo", "Marea Alta · Costa Norte", "0:00", "3:07"]);
+    s.shows(&["Cargando", "Marea Alta · Costa Norte", "0:00", "3:07"]);
+    s.wait(9).shows(&["Cargando", "0:00"]).sound().shows(&["Reproduciendo", "0:00"]);
     s.wait(65).shows(&["1:05"]);
     s.press(KeyCode::Right).shows(&["1:15"]).press(KeyCode::Left).press(KeyCode::Left).shows(&["0:55"]);
-    s.press(KeyCode::Char(' ')).wait(30).shows(&["En pausa", "0:55"]);
+    s.sound().press(KeyCode::Char(' ')).wait(30).shows(&["En pausa", "0:55"]);
     s.write("n").shows(&["En pausa", "0:00"]);
-    s.press(KeyCode::Char(' ')).wait(246).shows(&["Reproduciendo", "Corriente", "0:00"]);
+    s.press(KeyCode::Char(' ')).sound().wait(246).shows(&["Reproduciendo", "4:06"]);
+    s.tell(Event::Ended).shows(&["Cargando", "Corriente", "0:00"]);
+    s.sound().tell(Event::Buffering).shows(&["Cargando"]);
+    s.tell(Event::Ended).shows(&["Detenido"]);
+}
+
+#[test]
+fn a_song_that_cannot_play_says_why() {
+    let mut s = Screen::with_songs(120, 34);
+    s.press(KeyCode::Enter).sound().wait(20);
+    s.tell(Event::Failed("YouTube no permite reproducirla: motivo".into()));
+    s.shows(&["No suena", "Luz", "YouTube no permite reproducirla: motivo", "0:20"]);
+    s.press(KeyCode::Char(' ')).shows(&["Cargando", "0:20"]).hides("motivo");
+    s.sound().shows(&["Reproduciendo", "0:20"]);
 }
 
 #[test]
@@ -187,7 +226,7 @@ fn groups_are_titled_and_play_on_their_own() {
     let mut s = Screen::new(120, 34);
     s.reply(Ok(home()));
     s.press(KeyCode::Tab).shows(&["Selección rápida", "Álbumes nuevos", "Última estación"]);
-    s.press(KeyCode::Enter).wait(1000).shows(&["16:40", "?:??"]);
+    s.press(KeyCode::Enter).sound().wait(1000).shows(&["16:40", "?:??"]);
     assert_eq!(s.app.player.queue.len(), 2);
     // La selección salta los títulos en los dos sentidos.
     s.press(KeyCode::Down).press(KeyCode::Down);
@@ -285,7 +324,7 @@ fn queue_can_be_filled_and_emptied() {
     assert_eq!(s.app.focus, Focus::Content);
     s.write("a").press(KeyCode::Down).write("a").shows(&["Añadida a la cola: Faro"]);
     s.write("c").shows(&["Cola (2)"]);
-    s.press(KeyCode::Char(' ')).shows(&["Reproduciendo"]);
+    s.press(KeyCode::Char(' ')).sound().shows(&["Reproduciendo"]);
     s.write("d").shows(&["Cola (1)", "Marea Alta · Costa Norte"]);
     s.write("d").shows(&["Cola (0)", "Detenido"]);
 }
@@ -338,9 +377,9 @@ fn narrow_terminals_show_one_panel() {
 }
 
 #[test]
-fn a_tick_only_changes_the_player_bar() {
+fn a_second_only_changes_the_player_bar() {
     let mut s = Screen::with_songs(120, 34);
-    s.press(KeyCode::Enter).text();
+    s.press(KeyCode::Enter).sound().text();
     let before = s.terminal.backend().buffer().clone();
     s.wait(1).text();
     let changed = before.diff(s.terminal.backend().buffer());

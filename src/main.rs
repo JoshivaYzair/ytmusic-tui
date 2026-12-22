@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
 use std::{env, io, thread};
@@ -7,9 +8,10 @@ use std::{env, io, thread};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ytmusic_tui::app::App;
+use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::ui::{self, margin};
-use ytmusic_tui::youtube::{self, Reply};
+use ytmusic_tui::youtube::{self, Client, Reply};
 
 const USAGE: &str = "\
 Uso: ytmusic-tui [--config ARCHIVO]
@@ -73,6 +75,7 @@ fn start() -> Result<(), String> {
 enum Message {
     Terminal(io::Result<Event>),
     Network(Reply),
+    Audio(audio::Reply),
 }
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado.
@@ -81,11 +84,15 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
     let (jobs, inbox) = mpsc::channel();
+    let client = Arc::new(Client::default());
+    // La salida de sonido no puede esperar: si el canal está lleno, lo intenta más tarde.
+    let news = tx.clone();
+    let engine = Engine::new(client.clone(), app.player.volume, move |r| news.try_send(Message::Audio(r)).is_ok())?;
     let (pages, replies) = (app.config.cache.pages, tx.clone());
     thread::Builder::new()
         .name("red".into())
         .stack_size(512 * 1024)
-        .spawn(move || youtube::serve(&inbox, pages, |r| replies.send(Message::Network(r)).is_ok()))?;
+        .spawn(move || youtube::serve(&client, &inbox, pages, |r| replies.send(Message::Network(r)).is_ok()))?;
     thread::Builder::new().name("teclado".into()).stack_size(128 * 1024).spawn(move || {
         // El bucle acaba con el proceso o cuando nadie escucha.
         loop {
@@ -100,7 +107,6 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     let mut redraw = true;
     while !app.quit {
         let now = Instant::now();
-        app.tick(now);
         if redraw {
             terminal.draw(|frame| ui::draw(frame, &app, now))?;
         }
@@ -108,6 +114,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         for job in app.outbox.drain(..) {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
+        app.player.outbox.drain(..).for_each(|command| engine.run(command));
         let wait = app.player.next_update(now);
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,
@@ -124,6 +131,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         for ev in std::iter::once(first).chain(rx.try_iter()) {
             redraw |= match ev {
                 Message::Network(reply) => app.receive(reply),
+                Message::Audio(reply) => app.hear(reply, Instant::now()),
                 // Windows también avisa al soltar la tecla.
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),

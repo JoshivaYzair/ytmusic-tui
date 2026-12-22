@@ -1,11 +1,12 @@
-use std::io;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::io::{self, Read};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-use super::{Error, Filter, Page, Request, parse};
+use super::{Error, Filter, Page, Request, Stream, parse, stream};
 
 /// El servidor de Google para la misma API que usa music.youtube.com.
 const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
@@ -15,38 +16,94 @@ const MAX_BODY: u64 = 8 * 1024 * 1024;
 
 pub struct Client {
     agent: Agent,
+    api: String,
+    /// Identificador anónimo que YouTube da con la primera respuesta y espera en las siguientes.
+    visitor: OnceLock<String>,
+}
+
+impl Default for Client {
+    fn default() -> Self {
+        Self::at(API)
+    }
 }
 
 impl Client {
-    pub fn new() -> Self {
+    /// Usa otra dirección en vez de la de YouTube. Es para las pruebas.
+    pub fn at(api: &str) -> Self {
         let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
         let config = Agent::config_builder()
             .tls_config(tls)
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
-            .https_only(true)
-            .max_idle_connections(1)
+            .https_only(api.starts_with("https:"))
+            // Una con la API y otra con el servidor de audio.
+            .max_idle_connections(2)
+            .max_idle_connections_per_host(1)
             .build();
-        Self { agent: config.into() }
+        Self { agent: config.into(), api: api.into(), visitor: OnceLock::new() }
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
         let (endpoint, body) = body(request, &version(SystemTime::now()));
-        let mut response = self
+        let value = self.post(endpoint, &body, &[("Origin", "https://music.youtube.com")])?;
+        if let Some(visitor) = value["responseContext"]["visitorData"].as_str() {
+            let _ = self.visitor.set(visitor.into());
+        }
+        parse::page(&value)
+    }
+
+    /// Pregunta de dónde se puede leer el audio de una canción.
+    pub fn stream(&self, video: &str) -> Result<Stream, Error> {
+        let visitor = self.visitor.get().map_or("", String::as_str);
+        let headers = [
+            ("User-Agent", stream::USER_AGENT),
+            ("X-Youtube-Client-Name", stream::CLIENT_ID),
+            ("X-Youtube-Client-Version", stream::CLIENT_VERSION),
+            ("X-Goog-Visitor-Id", visitor),
+        ];
+        let asked = Instant::now();
+        let value = self.post("player", &stream::body(video, visitor), &headers)?;
+        stream::parse(&value, asked)
+    }
+
+    fn post(&self, endpoint: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value, Error> {
+        let mut request = self
             .agent
-            .post(format!("{API}{endpoint}?prettyPrint=false&alt=json"))
-            .header("Content-Type", "application/json")
-            .header("Origin", "https://music.youtube.com")
-            .send(body.to_string())
-            .map_err(error)?;
+            .post(format!("{}{endpoint}?prettyPrint=false&alt=json", self.api))
+            .header("Content-Type", "application/json");
+        for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
+            request = request.header(*name, *value);
+        }
+        let mut response = request.send(body.to_string()).map_err(error)?;
         match response.status().as_u16() {
             200 => {}
             400 | 404 => return Err(Error::NotFound),
             code => return Err(Error::Status(code)),
         }
         let bytes = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(error)?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unexpected)?;
-        parse::page(&value)
+        serde_json::from_slice(&bytes).map_err(|_| Error::Unexpected)
+    }
+
+    /// Lee los bytes `from..from + len` del audio en `out`, que reutiliza su memoria.
+    pub fn read_audio(&self, url: &str, from: u64, len: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+        out.clear();
+        let mut response = self
+            .agent
+            .get(url)
+            .header("User-Agent", stream::USER_AGENT)
+            // Las posiciones cuentan bytes sin comprimir.
+            .header("Accept-Encoding", "identity")
+            .header("Range", format!("bytes={from}-{}", from + len as u64 - 1))
+            .call()
+            .map_err(error)?;
+        match response.status().as_u16() {
+            206 => {}
+            code @ (429 | 500..) => return Err(Error::Status(code)),
+            code => return Err(Error::Cut(code)),
+        }
+        let body = response.body_mut().as_reader();
+        body.take(len as u64).read_to_end(out).map_err(|e| error(ureq::Error::Io(e)))?;
+        if out.len() == len { Ok(()) } else { Err(Error::Connection("respuesta incompleta".into())) }
     }
 }
 
@@ -122,7 +179,7 @@ mod tests {
     fn live() {
         use crate::model::{CollectionKind, Item};
         use std::time::Instant;
-        let client = Client::new();
+        let client = Client::default();
         let get = |r: Request| {
             let t = Instant::now();
             let page = client.fetch(&r).unwrap_or_else(|e| panic!("{r:?}: {e}"));

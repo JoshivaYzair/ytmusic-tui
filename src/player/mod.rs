@@ -1,6 +1,7 @@
-//! Estado de reproducción: cola, reloj, volumen y modos.
+//! Estado de reproducción: cola, posición, volumen y modos.
 //!
-//! Todavía no hay audio (Fase 3). La posición sale de un reloj y no de un contador que
+//! Lo que suena de verdad lo lleva `audio`. Aquí se le dan órdenes y, con sus avisos, se sabe
+//! la posición: sale de un reloj que solo corre mientras hay sonido y no de un contador que
 //! haya que ir sumando, así que en pausa no hay nada que actualizar.
 
 mod queue;
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::audio::{Command, Event, Reply};
 use crate::config;
 use crate::model::Track;
 pub use queue::Queue;
@@ -33,11 +35,22 @@ pub struct Player {
     volume_step: u8,
     seek_step: Duration,
     refresh: Duration,
-    /// Hay una canción cargada, sonando o en pausa.
+    /// Órdenes que el bucle principal pasa al motor de audio.
+    pub outbox: Vec<Command>,
+    /// Por qué no se puede reproducir la canción actual.
+    pub error: Option<String>,
+    /// Hay una canción cargada, sonando o no.
     loaded: bool,
-    /// Posición al empezar a contar desde `since`; con `since` vacío, en pausa.
+    paused: bool,
+    /// El motor ya tiene la canción actual. En pausa se espera a reanudar para pedirla.
+    asked: bool,
+    /// Última orden que tiene respuesta: los avisos de las anteriores ya no valen.
+    id: u32,
+    /// Posición al empezar a contar desde `since`, que está vacío cuando no suena nada.
     base: Duration,
     since: Option<Instant>,
+    /// Lo que dura el audio, que no siempre coincide con lo que anuncia la lista.
+    length: Option<Duration>,
 }
 
 impl Player {
@@ -49,9 +62,15 @@ impl Player {
             volume_step: c.volume_step,
             seek_step: Duration::from_secs(c.seek_seconds.into()),
             refresh: Duration::from_millis(c.refresh_ms.into()),
+            outbox: Vec::new(),
+            error: None,
             loaded: false,
+            paused: false,
+            asked: false,
+            id: 0,
             base: Duration::ZERO,
             since: None,
+            length: None,
         }
     }
 
@@ -59,87 +78,134 @@ impl Player {
         self.queue.current().filter(|_| self.loaded)
     }
 
+    /// Se está oyendo.
     pub fn is_playing(&self) -> bool {
         self.since.is_some()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.loaded && self.paused
+    }
+
+    pub fn length(&self) -> Option<Duration> {
+        self.length.or(self.track()?.duration)
     }
 
     pub fn position(&self, now: Instant) -> Duration {
         let played = self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
         let at = self.base + played;
-        self.track().map_or(Duration::ZERO, |t| t.duration.map_or(at, |d| at.min(d)))
+        self.length().map_or(at, |d| at.min(d))
     }
 
-    pub fn play(&mut self, tracks: Vec<Arc<Track>>, start: usize, now: Instant) {
+    pub fn play(&mut self, tracks: Vec<Arc<Track>>, start: usize) {
         self.queue.replace(tracks, start);
-        self.start(now);
+        self.start();
     }
 
-    pub fn jump(&mut self, at: usize, now: Instant) {
+    pub fn jump(&mut self, at: usize) {
         self.queue.jump(at);
-        self.start(now);
+        self.start();
     }
 
-    fn start(&mut self, now: Instant) {
-        self.loaded = !self.queue.is_empty();
+    fn reset(&mut self) {
         self.base = Duration::ZERO;
-        self.since = self.loaded.then_some(now);
+        self.since = None;
+        self.length = None;
+        self.error = None;
+        self.asked = false;
+        self.paused = false;
+    }
+
+    fn start(&mut self) {
+        self.reset();
+        self.loaded = !self.queue.is_empty();
+        self.ask();
     }
 
     fn stop(&mut self) {
+        self.reset();
         self.loaded = false;
-        self.base = Duration::ZERO;
-        self.since = None;
+        self.outbox.push(Command::Stop);
+    }
+
+    /// Pide al motor la canción actual desde `base`.
+    fn ask(&mut self) {
+        let Some(track) = self.track() else { return };
+        let video = track.id.clone();
+        self.id = self.id.wrapping_add(1);
+        self.asked = true;
+        self.outbox.push(Command::Play { id: self.id, video, at: self.base });
     }
 
     pub fn toggle(&mut self, now: Instant) {
-        if self.is_playing() {
+        if !self.loaded {
+            self.start();
+        } else if self.error.take().is_some() || (self.paused && !self.asked) {
+            self.paused = false;
+            self.ask();
+        } else if self.paused {
+            self.paused = false;
+            self.outbox.push(Command::Resume);
+        } else {
             self.base = self.position(now);
             self.since = None;
-        } else if self.loaded {
-            self.since = Some(now);
-        } else {
-            self.start(now);
+            self.paused = true;
+            self.outbox.push(Command::Pause);
         }
     }
 
     /// Cambia de canción sin salir de la pausa.
-    fn changed(&mut self, now: Instant) {
-        let paused = self.loaded && !self.is_playing();
-        self.start(now);
-        if paused {
-            self.since = None;
+    fn changed(&mut self) {
+        if self.is_paused() {
+            self.stop();
+            (self.loaded, self.paused) = (true, true);
+        } else {
+            self.start();
         }
     }
 
-    pub fn next(&mut self, now: Instant) {
+    pub fn next(&mut self) {
         if self.queue.advance(self.repeat != Repeat::Off) {
-            self.changed(now);
+            self.changed();
         } else {
             self.stop();
         }
     }
 
     pub fn previous(&mut self, now: Instant) {
-        if self.position(now) < RESTART_AFTER {
+        if self.position(now) >= RESTART_AFTER {
+            self.seek_to(Duration::ZERO);
+        } else {
             self.queue.go_back(self.repeat != Repeat::Off);
+            self.changed();
         }
-        self.changed(now);
     }
 
     pub fn seek(&mut self, forward: bool, now: Instant) {
-        let Some(track) = self.track() else { return };
-        let (at, end) = (self.position(now), track.duration);
-        self.base = if forward {
+        if self.track().is_none() {
+            return;
+        }
+        let (at, end) = (self.position(now), self.length());
+        self.seek_to(if forward {
             end.map_or(at + self.seek_step, |end| end.min(at + self.seek_step))
         } else {
             at.saturating_sub(self.seek_step)
-        };
-        self.since = self.since.map(|_| now);
+        });
+    }
+
+    fn seek_to(&mut self, at: Duration) {
+        self.base = at;
+        self.since = None;
+        if self.asked {
+            self.id = self.id.wrapping_add(1);
+            self.outbox.push(Command::Seek { id: self.id, at });
+        }
     }
 
     pub fn change_volume(&mut self, up: bool) {
         self.volume =
             if up { (self.volume + self.volume_step).min(100) } else { self.volume.saturating_sub(self.volume_step) };
+        self.outbox.push(Command::Volume(self.volume));
     }
 
     pub fn cycle_repeat(&mut self) {
@@ -150,33 +216,58 @@ impl Player {
         };
     }
 
-    pub fn remove(&mut self, at: usize, now: Instant) {
+    pub fn remove(&mut self, at: usize) {
         if self.queue.remove(at) && self.loaded {
-            if self.queue.is_empty() { self.stop() } else { self.changed(now) }
+            if self.queue.is_empty() { self.stop() } else { self.changed() }
         }
     }
 
-    /// Pasa de canción si la actual ha terminado.
-    pub fn tick(&mut self, now: Instant) {
-        let ended = self.is_playing() && self.track().and_then(|t| t.duration).is_some_and(|d| self.position(now) >= d);
-        if !ended {
-            return;
+    /// Atiende un aviso del motor. Devuelve si cambia algo en pantalla.
+    pub fn receive(&mut self, reply: Reply, now: Instant) -> bool {
+        if reply.id != self.id || !self.asked {
+            return false;
         }
-        if self.repeat == Repeat::One || self.queue.advance(self.repeat == Repeat::All) {
-            self.start(now);
-        } else {
-            self.stop();
+        match reply.event {
+            Event::Playing { at, length } => {
+                self.length = length;
+                // En pausa ya está puesta la posición en la que se pulsó.
+                if !self.paused {
+                    self.base = at;
+                    self.since = Some(now);
+                }
+            }
+            Event::Buffering => {
+                self.base = self.position(now);
+                self.since = None;
+            }
+            Event::Ended if self.repeat == Repeat::One => self.seek_to(Duration::ZERO),
+            Event::Ended if self.queue.advance(self.repeat == Repeat::All) => self.start(),
+            Event::Ended => self.stop(),
+            // No se pasa a la siguiente: si falla por la red o porque YouTube no quiere,
+            // fallarían todas, una petición detrás de otra.
+            Event::Failed(why) => {
+                self.base = self.position(now);
+                self.since = None;
+                self.asked = false;
+                self.error = Some(why);
+                self.outbox.push(Command::Stop);
+            }
         }
+        true
     }
 
-    /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada. `None` en
-    /// pausa o parado: la aplicación duerme hasta el próximo evento.
+    /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada. `None` si no
+    /// suena nada: la aplicación duerme hasta el próximo evento.
     pub fn next_update(&self, now: Instant) -> Option<Duration> {
-        let track = self.track().filter(|_| self.is_playing())?;
+        let _ = self.since?;
         let at = self.position(now);
         let step = self.refresh.as_nanos() as u64;
         let to_step = Duration::from_nanos(step - at.as_nanos() as u64 % step);
-        Some(track.duration.map_or(to_step, |d| to_step.min(d - at)))
+        match self.length() {
+            None => Some(to_step),
+            // En el final solo queda esperar el aviso de que ha terminado.
+            Some(end) => Some(to_step.min(end.checked_sub(at)?)).filter(|w| !w.is_zero()),
+        }
     }
 }
 
@@ -203,82 +294,143 @@ mod tests {
                 })
             })
             .collect();
-        p.play(tracks, 0, now);
+        p.play(tracks, 0);
         (p, now)
+    }
+
+    /// Un aviso del motor sobre la última orden.
+    fn tell(p: &mut Player, event: Event, now: Instant) {
+        assert!(p.receive(Reply { id: p.id, event }, now));
+    }
+
+    fn sounds(p: &mut Player, at: Duration, now: Instant) {
+        tell(p, Event::Playing { at, length: p.length() }, now);
+        p.outbox.clear();
+    }
+
+    fn plays(id: u32, video: &str, at: Duration) -> Command {
+        Command::Play { id, video: video.into(), at }
+    }
+
+    #[test]
+    fn the_clock_runs_only_while_there_is_sound() {
+        let (mut p, t) = player(&[100]);
+        assert_eq!(p.outbox, [plays(1, "0", Duration::ZERO)]);
+        assert_eq!((p.position(t + 9 * S), p.next_update(t + 9 * S)), (Duration::ZERO, None));
+        sounds(&mut p, Duration::ZERO, t);
+        tell(&mut p, Event::Buffering, t + 5 * S);
+        assert_eq!((p.position(t + 60 * S), p.next_update(t + 60 * S)), (5 * S, None));
+        sounds(&mut p, 5 * S, t + 60 * S);
+        assert_eq!(p.position(t + 61 * S), 6 * S);
     }
 
     #[test]
     fn pausing_stops_the_clock_and_the_updates() {
         let (mut p, t) = player(&[100]);
+        sounds(&mut p, Duration::ZERO, t);
         p.toggle(t + 5 * S);
-        assert_eq!(p.position(t + 60 * S), 5 * S);
-        assert_eq!(p.next_update(t + 60 * S), None);
+        // Un aviso que ya venía de camino no pone el reloj en marcha.
+        tell(&mut p, Event::Playing { at: 4 * S, length: None }, t + 6 * S);
+        assert_eq!((p.position(t + 60 * S), p.next_update(t + 60 * S)), (5 * S, None));
         p.toggle(t + 60 * S);
+        assert_eq!(p.outbox, [Command::Pause, Command::Resume]);
+        sounds(&mut p, 5 * S, t + 60 * S);
         assert_eq!(p.position(t + 61 * S), 6 * S);
     }
 
     #[test]
-    fn updates_fall_on_whole_steps_and_on_the_end() {
-        let (p, t) = player(&[2]);
+    fn updates_fall_on_whole_steps_and_end_with_the_song() {
+        let (mut p, t) = player(&[2]);
+        sounds(&mut p, Duration::ZERO, t);
         assert_eq!(p.next_update(t), Some(S));
         assert_eq!(p.next_update(t + S / 4), Some(S * 3 / 4));
-        assert_eq!(p.next_update(t + 2 * S), Some(Duration::ZERO));
+        assert_eq!((p.next_update(t + 2 * S), p.next_update(t + 3 * S)), (None, None));
     }
 
     #[test]
     fn songs_follow_each_other_until_the_queue_ends() {
         let (mut p, t) = player(&[10, 10]);
-        p.tick(t + 9 * S);
-        assert_eq!(p.queue.position(), 0);
-        p.tick(t + 10 * S);
+        sounds(&mut p, Duration::ZERO, t);
+        tell(&mut p, Event::Ended, t + 10 * S);
         assert_eq!((p.queue.position(), p.position(t + 10 * S)), (1, Duration::ZERO));
-        p.tick(t + 20 * S);
+        assert_eq!(p.outbox, [plays(2, "1", Duration::ZERO)]);
+        p.outbox.clear();
+        tell(&mut p, Event::Ended, t + 20 * S);
         assert!(p.track().is_none() && p.next_update(t + 20 * S).is_none());
+        assert_eq!(p.outbox, [Command::Stop]);
     }
 
     #[test]
-    fn a_song_of_unknown_length_keeps_counting() {
-        let (mut p, t) = player(&[0, 10]);
-        p.tick(t + 500 * S);
-        p.seek(true, t + 500 * S);
-        assert_eq!((p.queue.position(), p.position(t + 500 * S)), (0, 510 * S));
-        assert_eq!(p.next_update(t + 500 * S), Some(S));
+    fn the_real_length_wins_over_the_listed_one() {
+        let (mut p, t) = player(&[0]);
+        sounds(&mut p, Duration::ZERO, t);
+        assert_eq!((p.length(), p.next_update(t + 500 * S)), (None, Some(S)));
+        tell(&mut p, Event::Playing { at: S, length: Some(3 * S) }, t);
+        p.seek(true, t);
+        assert_eq!((p.length(), p.position(t)), (Some(3 * S), 3 * S));
     }
 
     #[test]
     fn repeat_modes() {
         let (mut p, t) = player(&[10, 10]);
         p.repeat = Repeat::One;
-        p.tick(t + 10 * S);
-        assert_eq!(p.queue.position(), 0);
-        p.next(t + 11 * S);
+        p.outbox.clear();
+        tell(&mut p, Event::Ended, t);
+        // La canción ya está en el motor: basta con volver al principio.
+        assert_eq!(p.outbox, [Command::Seek { id: 2, at: Duration::ZERO }]);
+        p.next();
         assert_eq!(p.queue.position(), 1);
         p.repeat = Repeat::All;
-        p.tick(t + 21 * S);
+        tell(&mut p, Event::Ended, t);
         assert_eq!(p.queue.position(), 0);
-        assert!(p.is_playing());
     }
 
     #[test]
-    fn seek_stays_inside_the_song() {
+    fn seek_stays_inside_the_song_and_ignores_older_news() {
         let (mut p, t) = player(&[15]);
+        sounds(&mut p, Duration::ZERO, t);
         p.seek(false, t + S);
         assert_eq!(p.position(t + S), Duration::ZERO);
         p.seek(true, t + S);
         p.seek(true, t + S);
-        assert_eq!(p.position(t + S), 15 * S);
+        assert_eq!(p.position(t + 9 * S), 15 * S);
+        assert_eq!(p.outbox.last(), Some(&Command::Seek { id: 4, at: 15 * S }));
+        assert!(!p.receive(Reply { id: 3, event: Event::Ended }, t + S));
+        assert!(p.track().is_some());
     }
 
     #[test]
     fn previous_restarts_first_and_pause_survives_a_change() {
         let (mut p, t) = player(&[60, 60]);
-        p.next(t);
+        p.next();
+        sounds(&mut p, Duration::ZERO, t);
         p.previous(t + 10 * S);
         assert_eq!((p.queue.position(), p.position(t + 10 * S)), (1, Duration::ZERO));
         p.toggle(t + 10 * S);
+        p.outbox.clear();
         p.previous(t + 10 * S);
         assert_eq!(p.queue.position(), 0);
-        assert!(!p.is_playing() && p.track().is_some());
+        assert!(p.is_paused() && p.track().is_some());
+        // Nada se pide a la red hasta que se reanuda.
+        p.seek(true, t);
+        assert_eq!(p.outbox, [Command::Stop]);
+        p.toggle(t);
+        assert_eq!(p.outbox[1..], [plays(4, "0", 10 * S)]);
+    }
+
+    #[test]
+    fn a_failure_waits_for_the_user() {
+        let (mut p, t) = player(&[60, 60]);
+        sounds(&mut p, Duration::ZERO, t);
+        tell(&mut p, Event::Failed("no".into()), t + 7 * S);
+        assert_eq!((p.queue.position(), p.error.as_deref(), p.next_update(t)), (0, Some("no"), None));
+        assert_eq!(p.outbox, [Command::Stop]);
+        p.toggle(t + 9 * S);
+        assert!(p.error.is_none());
+        assert_eq!(p.outbox[1..], [plays(2, "0", 7 * S)]);
+        tell(&mut p, Event::Failed("no".into()), t);
+        p.next();
+        assert!(p.error.is_none() && !p.is_paused());
     }
 
     #[test]

@@ -4,10 +4,9 @@ Cliente de YouTube Music para la terminal, en Rust, ligero y sin navegador.
 
 ![Pantalla principal](docs/captura.png)
 
-**Estado: Fase 2.** Busca y muestra canciones, artistas, álbumes y playlists reales de
-YouTube Music sin iniciar sesión. Todavía **no reproduce audio** (Fase 3): la barra avanza,
-pero no suena nada. La biblioteca personal llega en la Fase 4; hasta entonces, los «me gusta»
-y el historial se olvidan al cerrar.
+**Estado: Fase 3.** Busca, muestra y reproduce canciones de YouTube Music sin iniciar sesión.
+La biblioteca personal llega en la Fase 4; hasta entonces, los «me gusta» y el historial se
+olvidan al cerrar.
 
 ## Antes de usarlo
 
@@ -17,7 +16,11 @@ pública para clientes como este, así que usa la interna de su web:
 - Puede dejar de funcionar en cualquier momento, sin aviso.
 - Los [términos de YouTube](https://www.youtube.com/static?template=terms) no permiten el
   acceso automatizado sin autorización. Es para uso personal y bajo tu responsabilidad.
-- No intenta saltarse DRM, Premium ni restricciones de edad o región.
+- Para pedir el audio se identifica como la aplicación de YouTube para visionOS, como hacen
+  [ytm-rs](https://github.com/grapedjuice/ytm-rs) y [yt-dlp](https://github.com/yt-dlp/yt-dlp):
+  la web no da direcciones que se puedan leer sin su propio reproductor. Es la parte más frágil.
+- Si YouTube rechaza una canción, muestra su motivo y no prueba con otra identidad. No intenta
+  saltarse DRM, Premium ni restricciones de edad o región, y no guarda canciones en el disco.
 
 ## Uso
 
@@ -51,11 +54,12 @@ devuelve (OSC 111). Si tu terminal no recupera su color, pon `background = "rese
 
 ## Compilar
 
-Hace falta Rust 1.88 o posterior y, en Linux, las cabeceras de OpenSSL (`libssl-dev`).
+Hace falta Rust 1.88 o posterior y, en Linux, las cabeceras de OpenSSL y ALSA (`libssl-dev` y
+`libasound2-dev`).
 
 ```sh
 cargo test                    # sin Internet
-cargo test -- --ignored       # contra YouTube Music
+cargo test --lib -- --ignored # contra YouTube Music
 cargo build --release
 ```
 
@@ -74,7 +78,10 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   o, si algo suena, hasta que cambia el tiempo mostrado. En pausa no despierta.
 - `app.rs`: el estado y lo que hace cada acción.
 - `ui/`: dibuja el estado. ratatui envía a la terminal solo las celdas que cambian.
-- `player/`: cola, reloj, volumen y modos. En la Fase 3 el reloj lo dará el audio.
+- `player/`: cola, posición, volumen y modos. Da órdenes al motor de audio y atiende sus avisos.
+- `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
+  (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
+  gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
 - `keys.rs`, `config.rs`: teclas y archivo TOML.
 - `youtube/`: el cliente, en su propio hilo. Atiende una petición cada vez y guarda en memoria las
   últimas páginas. `parse.rs` convierte las respuestas en filas.
@@ -83,15 +90,18 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Objetivo |
-|---|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 20-40 MB |
-| CPU en reposo | 0,00 % | 0,00 % | cerca de 0 % |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | Objetivo |
+|---|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 20-40 MB |
+| RAM durante la reproducción | | | 21,2 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,9 % de un núcleo | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1868 KB | |
 
-La Fase 2 suma TLS, la conexión y la lectura de las respuestas. Falta el audio. En Windows
+La reproducción se midió con un servidor local que imita a YouTube y PulseAudio, no con canciones
+reales: YouTube rechaza las peticiones de audio desde el servidor donde se desarrolla. En Windows
 faltan por medir: con la aplicación abierta, ejecuta `scripts\medir.ps1` en otra ventana.
 
 ## Licencia
