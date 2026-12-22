@@ -1,0 +1,53 @@
+# Configuración de ytmusic-tui.
+# Basta con dejar aquí lo que quieras cambiar: lo que falte usa estos valores.
+
+[theme]
+background = "#0a0a0a"      # nombre ("black") o "#rrggbb"; "reset" usa el fondo de la terminal
+text = "#d0d0d0"
+dim = "#6c6c6c"             # texto secundario y bordes inactivos
+accent = "#1db954"          # bordes activos, selección y progreso
+
+[ui]
+show_covers = false         # portadas: sin efecto todavía (llega después de la Fase 4)
+
+[player]
+initial_volume = 70         # 0-100
+volume_step = 5
+seek_seconds = 10
+refresh_ms = 1000           # cada cuánto avanza la barra de progreso (250-5000)
+shuffle = false
+repeat = "off"              # "off", "all" u "one"
+
+[audio]
+quality = "normal"          # "low", "normal" o "high": sin efecto hasta la Fase 3
+
+[cache]
+max_mb = 32                 # límite de la caché en disco: sin efecto hasta la Fase 2
+
+# Cada acción acepta una tecla o una lista: "n", "space", "ctrl+c", ["up", "k"]
+[keys]
+up = "up"
+down = "down"
+page_up = "pageup"
+page_down = "pagedown"
+first = "home"
+last = "end"
+select = "enter"
+back = "esc"
+switch_panel = "tab"
+search = "/"
+play_pause = "space"
+next = "n"
+previous = "p"
+seek_back = "left"
+seek_forward = "right"
+volume_up = ["+", "="]
+volume_down = "-"
+shuffle = "s"
+repeat = "r"
+like = "l"
+queue_add = "a"
+queue_remove = "d"
+queue_show = "c"
+help = "?"
+quit = ["q", "ctrl+c"]

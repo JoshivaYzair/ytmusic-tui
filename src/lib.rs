@@ -1,0 +1,12 @@
+//! Cliente de YouTube Music para la terminal.
+//!
+//! `App` guarda el estado y solo cambia con acciones; `ui` lo dibuja sin modificarlo
+//! (salvo el desplazamiento de las listas); `main` espera eventos y decide cuándo dibujar.
+
+pub mod app;
+pub mod config;
+pub mod demo;
+pub mod keys;
+pub mod model;
+pub mod player;
+pub mod ui;
