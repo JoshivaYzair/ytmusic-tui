@@ -28,6 +28,11 @@ repeat = "off"              # "off", "all" u "one"
 [audio]
 quality = "normal"          # sin efecto: sin Premium solo hay una calidad compatible (AAC, 128 kbps)
 
+[visualizer]
+enabled = false             # barras de frecuencias; la tecla del visualizador lo cambia y lo guarda
+height = 6                  # filas que ocupa (2-20)
+fps = 30                    # fotogramas por segundo (5-60): con más, gasta más CPU
+
 [cache]
 pages = 20                  # páginas recientes que se guardan en memoria (0-200); 0 la desactiva
 
@@ -56,6 +61,7 @@ like = "l"
 queue_add = "a"
 queue_remove = "d"
 queue_show = "c"
+visualizer = "v"
 theme = "t"
 help = "?"
 quit = ["q", "ctrl+c"]

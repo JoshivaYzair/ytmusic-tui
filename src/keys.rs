@@ -39,6 +39,7 @@ actions! {
     QueueAdd "queue_add" "Añadir a la cola"
     QueueRemove "queue_remove" "Quitar de la cola"
     QueueShow "queue_show" "Ver la cola"
+    Visualizer "visualizer" "Mostrar / ocultar el visualizador"
     Theme "theme" "Cambiar de tema de color"
     Help "help" "Mostrar esta ayuda"
     Quit "quit" "Salir"

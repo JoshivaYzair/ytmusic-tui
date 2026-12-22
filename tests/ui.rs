@@ -192,8 +192,59 @@ fn every_size_draws_without_panicking() {
             s.press(KeyCode::Enter).text();
             s.reply(Err(Error::Timeout));
             s.write("?").text();
+            s.write("v").text();
+            s.app.animate(s.now, noise);
+            s.text();
         }
     }
+}
+
+/// Un sonido con todas las frecuencias.
+fn noise(out: &mut [f32]) -> u32 {
+    out.fill(0.0);
+    out[out.len() / 2] = 1.0;
+    44_100
+}
+
+#[test]
+fn the_visualizer_only_works_while_there_is_sound() {
+    let mut s = Screen::with_songs(120, 34);
+    let silence = |out: &mut [f32]| {
+        out.fill(0.0);
+        44_100
+    };
+    let frame = Duration::from_millis(34);
+    s.press(KeyCode::Enter).sound().hides("▁");
+    // Apagado, solo se despierta para el reloj.
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
+    assert!(!s.app.animate(s.now, noise));
+    s.write("v").shows(&["Visualizador: sí", "▁▁ ▁▁"]).hides("██ ██");
+    for _ in 0..20 {
+        assert!(s.app.animate(s.now, noise));
+        assert!(!s.app.animate(s.now, noise));
+        assert!(s.app.next_update(s.now).unwrap() < frame);
+        s.now += frame;
+    }
+    s.shows(&["██ ██"]);
+    // En pausa las barras bajan y después no despierta.
+    s.press(KeyCode::Char(' '));
+    let mut frames = 0;
+    while s.app.next_update(s.now).is_some() {
+        assert!(s.app.animate(s.now, silence));
+        s.now += frame;
+        frames += 1;
+    }
+    assert!((5..40).contains(&frames), "{frames} fotogramas");
+    s.shows(&["En pausa", "▁▁ ▁▁"]).hides("██");
+    s.write("v").shows(&["Visualizador: no"]).hides("▁");
+    let saved: Vec<_> = s.app.unsaved.iter().map(|s| (s.section, s.key, s.value.as_str())).collect();
+    assert_eq!(saved, [("visualizer", "enabled", "true"), ("visualizer", "enabled", "false")]);
+    // Donde no cabe, lo dice y tampoco despierta.
+    let mut s = Screen::with(100, 17, "[visualizer]\nenabled = true");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().hides("▁");
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
+    s.write("vv").shows(&["hace falta una ventana más alta"]);
 }
 
 #[test]
@@ -298,7 +349,7 @@ fn the_terminal_theme_leaves_its_colors_alone() {
     };
     assert_eq!(backgrounds(&mut s), [Color::Reset]);
     s.write("ttt").shows(&["Tema: rojo"]);
-    assert!(s.app.theme_changed);
+    assert_eq!(s.app.unsaved.last().unwrap().value, "\"rojo\"");
     assert_eq!(backgrounds(&mut s), [Color::Rgb(0x0f, 0x0f, 0x0f)]);
 }
 

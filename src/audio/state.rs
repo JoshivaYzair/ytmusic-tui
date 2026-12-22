@@ -127,6 +127,21 @@ impl State {
         }
     }
 
+    /// Copia en `out` lo que está a punto de sonar, en mono y sin aplicar el volumen. Si no suena
+    /// nada, silencio. Lo que ya ha sonado no se guarda.
+    pub fn peek(&self, out: &mut [f32]) {
+        out.fill(0.0);
+        if self.paused || self.sound != Sound::Playing {
+            return;
+        }
+        let channels = usize::from(self.format.channels.max(1));
+        let scale = 1.0 / (32768.0 * channels as f32);
+        let mut samples = self.ring.iter();
+        for to in out {
+            *to = samples.by_ref().take(channels).map(|s| f32::from(*s)).sum::<f32>() * scale;
+        }
+    }
+
     /// El aviso que falta por dar, si ha cambiado lo que se oye.
     fn news(&self) -> Option<Event> {
         (self.sound != self.told).then(|| match self.sound {

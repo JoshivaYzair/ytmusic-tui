@@ -3,15 +3,16 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::audio;
-use crate::config::Config;
+use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
 use crate::model::{Collection, Item, Track};
 use crate::player::Player;
+use crate::spectrum::Spectrum;
 use crate::youtube::{Error, Filter, Job, Page, Reply, Request};
 
 const MAX_HISTORY: usize = 50;
@@ -231,8 +232,12 @@ pub struct App {
     /// Filas que caben en la lista; la fija el dibujo y la usa el avance por páginas.
     pub page: Cell<usize>,
     pub quit: bool,
-    /// Hay un tema nuevo que guardar.
-    pub theme_changed: bool,
+    /// Opciones cambiadas con el teclado que el bucle principal guarda en el archivo.
+    pub unsaved: Vec<Setting>,
+    /// El visualizador. Apagado no existe: ni memoria ni cálculos.
+    pub spectrum: Option<Spectrum>,
+    /// Barras del visualizador que caben en pantalla; las fija el dibujo.
+    pub room: Cell<usize>,
     /// Peticiones que el bucle principal manda al hilo de red.
     pub outbox: Vec<Job>,
     last_id: u32,
@@ -242,6 +247,7 @@ impl App {
     pub fn new(config: Config) -> Self {
         let mut app = Self {
             player: Player::new(&config.player),
+            spectrum: config.visualizer.enabled.then(Spectrum::default),
             config,
             focus: Focus::Sidebar,
             side: 0,
@@ -254,7 +260,8 @@ impl App {
             notice: None,
             page: Cell::new(1),
             quit: false,
-            theme_changed: false,
+            unsaved: Vec::new(),
+            room: Cell::new(0),
             outbox: Vec::new(),
             last_id: 0,
         };
@@ -360,6 +367,7 @@ impl App {
             Action::QueueAdd => self.queue_add(),
             Action::QueueRemove => self.queue_remove(),
             Action::QueueShow => self.show_queue(),
+            Action::Visualizer => self.toggle_spectrum(),
             Action::Theme => self.next_theme(),
             Action::Help => self.help = Some(Cell::new(0)),
             Action::Quit => self.quit = true,
@@ -375,9 +383,44 @@ impl App {
 
     fn next_theme(&mut self) {
         self.config.next_theme();
-        self.theme_changed = true;
+        let name = self.config.theme.name;
         let own = if self.config.colors.is_empty() { "" } else { " (con los colores de tu configuración)" };
-        self.notice = Some(format!("Tema: {}{own}", self.config.theme.name));
+        self.notice = Some(format!("Tema: {name}{own}"));
+        self.unsaved.push(Setting { section: "theme", key: "name", value: format!("\"{name}\"") });
+    }
+
+    fn toggle_spectrum(&mut self) {
+        let on = self.spectrum.is_none();
+        self.spectrum = on.then(Spectrum::default);
+        let state = match (on, self.room.get()) {
+            (false, _) => "no",
+            (true, 0) => "sí, pero hace falta una ventana más alta para verlo",
+            (true, _) => "sí",
+        };
+        self.notice = Some(format!("Visualizador: {state}"));
+        self.unsaved.push(Setting { section: "visualizer", key: "enabled", value: on.to_string() });
+    }
+
+    /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada; `None`, nunca.
+    pub fn next_update(&self, now: Instant) -> Option<Duration> {
+        [self.player.next_update(now), self.next_frame(now)].into_iter().flatten().min()
+    }
+
+    /// Las barras se mueven mientras suena algo y, después, hasta que han bajado.
+    fn next_frame(&self, now: Instant) -> Option<Duration> {
+        let spectrum = self.spectrum.as_ref().filter(|_| self.room.get() > 0)?;
+        let moving = self.player.is_playing() || !spectrum.is_flat();
+        moving.then(|| spectrum.next_frame(Duration::from_secs(1) / self.config.visualizer.fps, now))
+    }
+
+    /// Calcula el fotograma del visualizador si ya toca. `listen` da el sonido y sus muestras
+    /// por segundo. Devuelve si hay algo que volver a dibujar.
+    pub fn animate(&mut self, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) -> bool {
+        let due = self.next_frame(now).is_some_and(|wait| wait.is_zero());
+        if let Some(spectrum) = self.spectrum.as_mut().filter(|_| due) {
+            spectrum.update(self.room.get(), now, listen);
+        }
+        due
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.

@@ -21,6 +21,7 @@ struct Raw {
     ui: Ui,
     player: Player,
     audio: Audio,
+    visualizer: Visualizer,
     cache: Cache,
     keys: Table,
 }
@@ -68,6 +69,14 @@ pub struct Audio {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Visualizer {
+    pub enabled: bool,
+    pub height: u16,
+    pub fps: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Cache {
     pub pages: usize,
 }
@@ -79,6 +88,7 @@ pub struct Config {
     pub ui: Ui,
     pub player: Player,
     pub audio: Audio,
+    pub visualizer: Visualizer,
     pub cache: Cache,
     pub keys: KeyMap,
 }
@@ -110,19 +120,19 @@ impl Config {
             let names = Theme::ALL.map(|t| t.name).join(", ");
             format!("theme.name: tema desconocido: \"{}\". Hay: {names}", raw.theme.name)
         })?;
-        let p = &raw.player;
+        let (p, v) = (&raw.player, &raw.visualizer);
         for (name, ok, range) in [
-            ("initial_volume", p.initial_volume <= 100, "0-100"),
-            ("volume_step", (1..=100).contains(&p.volume_step), "1-100"),
-            ("seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),
-            ("refresh_ms", (250..=5000).contains(&p.refresh_ms), "250-5000"),
+            ("player.initial_volume", p.initial_volume <= 100, "0-100"),
+            ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
+            ("player.seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),
+            ("player.refresh_ms", (250..=5000).contains(&p.refresh_ms), "250-5000"),
+            ("visualizer.height", (2..=20).contains(&v.height), "2-20"),
+            ("visualizer.fps", (5..=60).contains(&v.fps), "5-60"),
+            ("cache.pages", raw.cache.pages <= 200, "0-200"),
         ] {
             if !ok {
-                return Err(format!("player.{name}: debe estar entre {range}"));
+                return Err(format!("{name}: debe estar entre {range}"));
             }
-        }
-        if raw.cache.pages > 200 {
-            return Err("cache.pages: debe estar entre 0-200".into());
         }
         Ok(Self {
             theme: theme.with(&colors),
@@ -131,6 +141,7 @@ impl Config {
             ui: raw.ui,
             player: raw.player,
             audio: raw.audio,
+            visualizer: raw.visualizer,
             cache: raw.cache,
         })
     }
@@ -155,40 +166,60 @@ impl Config {
     }
 }
 
-/// Guarda el tema elegido en el archivo sin tocar las demás líneas.
-pub fn save_theme(path: &Path, name: &str) -> Result<(), String> {
+/// Una opción cambiada con el teclado, que se guarda en el archivo.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Setting {
+    pub section: &'static str,
+    pub key: &'static str,
+    /// Tal como se escribe en TOML.
+    pub value: String,
+}
+
+/// Guarda una opción en el archivo sin tocar las demás líneas.
+pub fn save(path: &Path, setting: &Setting) -> Result<(), String> {
     // Se lee otra vez: puede haber cambiado desde que se abrió la aplicación.
     let text = match read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => template(),
         text => text.map_err(|e| e.to_string())?,
     };
-    let text = with_theme(&text, name);
-    if Config::parse(&text)?.theme.name != name {
-        return Err("[theme] está escrito de otra forma en el archivo".into());
+    let text = with(&text, setting);
+    Config::parse(&text)?;
+    // Válido no quiere decir que haya quedado donde debía.
+    let table = |text: &str| text.parse::<Table>().map_err(|e| e.to_string());
+    let Setting { section, key, value } = setting;
+    let wanted = table(&format!("{key} = {value}"))?;
+    if table(&text)?.get(*section).and_then(|s| s.get(key)) != wanted.get(*key) {
+        return Err(format!("[{section}] está escrito de otra forma en el archivo"));
     }
     fs::write(path, text).map_err(|e| e.to_string())
 }
 
-fn with_theme(text: &str, name: &str) -> String {
-    let value = format!("name = \"{name}\"");
+fn with(text: &str, Setting { section, key, value }: &Setting) -> String {
+    let mut new = format!("{key} = {value}");
+    let header = format!("[{section}]");
     let end_of_line = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<&str> = text.lines().collect();
-    if let Some(header) = lines.iter().position(|l| l.trim_start().starts_with("[theme]")) {
-        let start = header + 1;
+    if let Some(at) = lines.iter().position(|l| l.trim_start().starts_with(&header)) {
+        let start = at + 1;
         let is_header = |l: &&str| l.trim_start().starts_with('[');
         let end = lines[start..].iter().position(is_header).map_or(lines.len(), |n| start + n);
         let find = |prefix: &[char]| {
-            let is_name =
-                |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim_start_matches(prefix).trim() == "name");
-            lines[start..end].iter().position(is_name).map(|n| start + n)
+            let is_key = |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim_start_matches(prefix).trim() == *key);
+            lines[start..end].iter().position(is_key).map(|n| start + n)
         };
         // Si la opción sigue comentada, como en el archivo recién creado, se activa.
-        match find(&[]).or_else(|| find(&['#', ' '])) {
-            Some(at) => lines[at] = &value,
-            None => lines.insert(start, &value),
+        if let Some(at) = find(&[]).or_else(|| find(&['#', ' '])) {
+            let old = lines[at].split_once('=').map_or("", |(_, old)| old);
+            // El comentario que hubiera detrás se queda, con su separación.
+            if let Some(comment) = old.find(" #") {
+                new.push_str(&old[old[..comment].trim_end().len()..]);
+            }
+            lines[at] = &new;
+        } else {
+            lines.insert(start, &new);
         }
     } else {
-        lines.extend(["", "[theme]", &value]);
+        lines.extend(["", &header, &new]);
     }
     lines.iter().flat_map(|l| [*l, end_of_line]).collect()
 }
@@ -288,6 +319,10 @@ mod tests {
         assert_ne!(nord.background, c.theme.background);
     }
 
+    fn theme(name: &str) -> Setting {
+        Setting { section: "theme", key: "name", value: format!("\"{name}\"") }
+    }
+
     #[test]
     fn the_theme_is_saved_without_touching_anything_else() {
         for (before, after) in [
@@ -296,13 +331,24 @@ mod tests {
             // El archivo de la versión 0.3.0, que no tenía temas.
             ("[theme]\n# text = \"red\"\n\n[ui]\n", "[theme]\nname = \"nord\"\n# text = \"red\"\n\n[ui]\n"),
             ("[theme]\r\n# hola\r\n#name = \"x\"\r\n", "[theme]\r\n# hola\r\nname = \"nord\"\r\n"),
-            ("[theme]\n# name = \"a\"\nname=\"claro\"\n", "[theme]\n# name = \"a\"\nname = \"nord\"\n"),
+            ("[theme]\n# name = \"a\"\nname=\"claro\"  # mío\n", "[theme]\n# name = \"a\"\nname = \"nord\"  # mío\n"),
         ] {
-            assert_eq!(with_theme(before, "nord"), after);
+            assert_eq!(with(before, &theme("nord")), after);
         }
-        let saved = with_theme(&template(), "nord");
+        let saved = with(&template(), &theme("nord"));
         assert_eq!(Config::parse(&saved).unwrap().theme.name, "nord");
         assert_eq!(saved.lines().zip(template().lines()).filter(|(a, b)| a != b).count(), 1);
+    }
+
+    #[test]
+    fn saving_an_option_keeps_its_comment() {
+        let on = Setting { section: "visualizer", key: "enabled", value: "true".into() };
+        let saved = with(&template(), &on);
+        assert!(saved.contains("\nenabled = true             # barras"), "{saved}");
+        assert!(Config::parse(&saved).unwrap().visualizer.enabled);
+        // Un archivo anterior a la versión 0.3.2 no tiene la sección.
+        let saved = with("[ui]\n", &on);
+        assert!(Config::parse(&saved).unwrap().visualizer.enabled, "{saved}");
     }
 
     #[test]
@@ -310,11 +356,11 @@ mod tests {
         let path = env::temp_dir().join(format!("ytmusic-tui-theme-{}.toml", std::process::id()));
         for text in ["theme = { name = \"claro\" }\n", "[theme]\nname = \"nord\"\n[theme\n"] {
             fs::write(&path, text).unwrap();
-            assert!(save_theme(&path, "verde").is_err());
+            assert!(save(&path, &theme("verde")).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), text);
         }
         fs::write(&path, "\u{feff}[theme]\nname = \"claro\"\n").unwrap();
-        save_theme(&path, "verde").unwrap();
+        save(&path, &theme("verde")).unwrap();
         assert_eq!(Config::load(&path).unwrap().theme.name, "verde");
         fs::remove_file(&path).unwrap();
     }
@@ -331,6 +377,7 @@ mod tests {
             ("[player]\nvolumen = 3", "volumen"),
             ("[player]\ninitial_volume = 101", "initial_volume"),
             ("[player]\nrefresh_ms = 10", "refresh_ms"),
+            ("[visualizer]\nfps = 0", "visualizer.fps"),
             ("[theme]\naccent = \"verde\"", "theme.accent"),
             ("[theme]\nname = \"azul\"", "tokyo-night"),
             ("[keys]\nbailar = \"b\"", "bailar"),

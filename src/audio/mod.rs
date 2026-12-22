@@ -149,6 +149,13 @@ impl Engine {
         }
     }
 
+    /// Copia en `out` lo que está a punto de sonar y devuelve sus muestras por segundo.
+    pub fn listen(&self, out: &mut [f32]) -> u32 {
+        let state = self.shared.lock();
+        state.peek(out);
+        state.format.rate
+    }
+
     fn resume(&self) {
         let output = self.output.lock().expect("sin pánicos");
         if let Some((_, output)) = output.as_ref()

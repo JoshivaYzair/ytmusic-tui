@@ -38,6 +38,7 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | + - | Volumen |
 | s, r, l | Aleatorio, repetir, me gusta |
 | a, d, c | Añadir a la cola, quitar de ella, verla |
+| v | Mostrar u ocultar el visualizador |
 | t | Cambiar de tema de color |
 | ? / q | Ayuda / salir |
 
@@ -53,6 +54,13 @@ Se crea la primera vez que se abre la aplicación, en `%APPDATA%\ytmusic-tui\con
 (Linux: `~/.config/ytmusic-tui/`, macOS: `~/Library/Application Support/ytmusic-tui/`).
 [config/default.toml](config/default.toml) explica cada opción y señala las que todavía no
 tienen efecto.
+
+### Visualizador
+
+Con `v` aparecen encima del reproductor las barras de frecuencias de lo que suena, de graves a
+agudos, como en [cava](https://github.com/karlstav/cava). La elección se guarda. En `[visualizer]`
+se cambian las filas que ocupa (`height`) y los fotogramas por segundo (`fps`): con menos, gasta
+menos CPU. Apagado o en pausa no gasta nada, y las barras no dependen del volumen.
 
 ### Temas
 
@@ -99,6 +107,8 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
   (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
   gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
+- `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
+  memoria, con la FFT de Symphonia.
 - `keys.rs`, `theme.rs`, `config.rs`: teclas, temas y archivo TOML.
 - `youtube/`: el cliente, en su propio hilo. Atiende una petición cada vez y guarda en memoria las
   últimas páginas. `parse.rs` convierte las respuestas en filas.
@@ -110,12 +120,13 @@ Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 | | Fase 1 | Fase 2 | Fase 3 | Objetivo |
 |---|---:|---:|---:|---:|
 | RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 20-40 MB |
-| RAM durante la reproducción | | | 21,2 MB | menos de 70 MB |
+| RAM durante la reproducción | | | 23,7 MB | menos de 70 MB |
 | CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,9 % de un núcleo | |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | |
+| CPU con el visualizador (30 fotogramas/s) | | | 3,2 % de un núcleo | |
 | Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | lo mínimo |
 | Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2057 / 1882 KB | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | |
 
 La reproducción se midió con un servidor local que imita a YouTube y PulseAudio, no con canciones
 reales: YouTube rechaza las peticiones de audio desde el servidor donde se desarrolla. En Windows

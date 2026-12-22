@@ -288,9 +288,15 @@ fn pausing_is_silent_and_resumes_where_it_was() {
     b.play(1, Duration::ZERO);
     b.starts(1);
     b.listen(2.0);
+    // Lo que se puede dibujar es lo que suena, y en pausa es silencio.
+    let mut seen = vec![9.0; RATE / 10];
+    assert_eq!(b.engine.listen(&mut seen), RATE as u32);
+    assert_tone(&seen, 440.0);
     b.engine.run(Command::Pause);
     thread::sleep(Duration::from_millis(20));
     let before = b.heard.lock().unwrap().len();
+    b.engine.listen(&mut seen);
+    assert_eq!(loud(&seen), 0);
     thread::sleep(Duration::from_millis(100));
     assert_eq!(b.heard.lock().unwrap().len(), before);
     b.engine.run(Command::Resume);

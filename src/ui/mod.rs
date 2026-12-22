@@ -8,13 +8,14 @@ mod help;
 pub mod margin;
 mod player;
 mod sidebar;
+mod spectrum;
 
 use std::cell::Cell;
 use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::Span;
 use ratatui::widgets::{Block, BorderType, Paragraph, Widget};
@@ -26,6 +27,8 @@ use crate::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 14;
+/// Filas que el visualizador deja como mínimo a los paneles del centro.
+const MIN_PANELS: u16 = 8;
 /// Por debajo de este ancho solo cabe un panel: se muestra el que tiene el foco.
 const TWO_PANELS: u16 = 72;
 
@@ -33,20 +36,30 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let area = frame.area();
     let theme = &app.config.theme;
     frame.buffer_mut().set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    app.room.set(0);
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let text = format!("Terminal demasiado pequeña (mínimo {MIN_WIDTH}x{MIN_HEIGHT})");
         frame.render_widget(Paragraph::new(text), area);
         return;
     }
-    let [top, middle, bottom] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(5), Constraint::Length(5)]).areas(area);
+    // Las cuentas se hacen a mano: `Layout` resuelve ecuaciones, y se llevaba más de la mitad del
+    // tiempo de cada dibujo.
+    let (top, rest) = split_y(area, 3);
+    let (middle, bottom) = split_y(rest, rest.height - 5);
+    let mut height = app.config.visualizer.height.min(middle.height.saturating_sub(MIN_PANELS));
+    if height >= 2 {
+        app.room.set(spectrum::room(area.width - 2));
+    }
+    if height < 2 || app.spectrum.is_none() {
+        height = 0;
+    }
+    let (middle, bars) = split_y(middle, middle.height - height);
 
     let cursor = search_box(top, frame.buffer_mut(), app);
     let buf = frame.buffer_mut();
     let mut main = middle;
     if area.width >= TWO_PANELS {
-        let side = (area.width / 5).clamp(20, 30);
-        let [left, right] = Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(middle);
+        let (left, right) = split_x(middle, (area.width / 5).clamp(20, 30));
         sidebar::draw(left, buf, app);
         content::draw(right, buf, app);
         main = right;
@@ -58,6 +71,9 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     if let Some(notice) = &app.notice {
         put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), theme.accent());
     }
+    if bars.height > 0 {
+        spectrum::draw(Rect { x: bars.x + 1, width: bars.width - 2, ..bars }, buf, app);
+    }
     player::draw(bottom, buf, app, now);
     if let Some(offset) = &app.help {
         help::draw(area, buf, app, offset);
@@ -66,12 +82,22 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     }
 }
 
+/// Parte un rectángulo en dos; el primero mide `width`.
+fn split_x(area: Rect, width: u16) -> (Rect, Rect) {
+    (Rect { width, ..area }, Rect { x: area.x + width, width: area.width - width, ..area })
+}
+
+/// Parte un rectángulo en dos; el primero mide `height`.
+fn split_y(area: Rect, height: u16) -> (Rect, Rect) {
+    (Rect { height, ..area }, Rect { y: area.y + height, height: area.height - height, ..area })
+}
+
 /// Devuelve dónde va el cursor mientras se escribe.
 fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
     let theme = &app.config.theme;
     let hint = format!("Ayuda: {}", app.config.keys.label(Action::Help));
     let help_width = (hint.width() as u16 + 4).min(area.width / 3);
-    let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(help_width)]).areas(area);
+    let (left, right) = split_x(area, area.width - help_width);
 
     let typing = app.focus == Focus::Input;
     let inner = panel(left, buf, theme, "Search", typing);

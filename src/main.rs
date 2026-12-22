@@ -74,8 +74,8 @@ enum Message {
     Audio(audio::Reply),
 }
 
-/// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado.
-/// Parado o en pausa no despierta nunca por su cuenta.
+/// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
+/// otro fotograma del visualizador. Parado o en pausa no despierta nunca por su cuenta.
 fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io::Result<()> {
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
@@ -100,16 +100,20 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
         }
     })?;
 
+    let mut background = app.config.theme.background;
     let mut redraw = true;
     while !app.quit {
-        if mem::take(&mut app.theme_changed) {
-            let theme = &app.config.theme;
-            margin::set(theme.background)?;
-            if let Some(Err(e)) = config.map(|path| config::save_theme(path, theme.name)) {
-                app.notice = Some(format!("Tema: {}, sin guardar: {e}", theme.name));
+        for setting in mem::take(&mut app.unsaved) {
+            if let Some(Err(e)) = config.map(|path| config::save(path, &setting)) {
+                app.notice = Some(format!("El cambio no se ha podido guardar: {e}"));
             }
         }
+        if background != app.config.theme.background {
+            background = app.config.theme.background;
+            margin::set(background)?;
+        }
         let now = Instant::now();
+        redraw |= app.animate(now, |out| engine.listen(out));
         if redraw {
             terminal.draw(|frame| ui::draw(frame, &app, now))?;
         }
@@ -118,7 +122,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
         app.player.outbox.drain(..).for_each(|command| engine.run(command));
-        let wait = app.player.next_update(now);
+        let wait = app.next_update(now);
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,
             Some(wait) => match rx.recv_timeout(wait) {
