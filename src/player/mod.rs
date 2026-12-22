@@ -65,7 +65,8 @@ impl Player {
 
     pub fn position(&self, now: Instant) -> Duration {
         let played = self.since.map_or(Duration::ZERO, |s| now.saturating_duration_since(s));
-        (self.base + played).min(self.track().map_or(Duration::ZERO, |t| t.duration))
+        let at = self.base + played;
+        self.track().map_or(Duration::ZERO, |t| t.duration.map_or(at, |d| at.min(d)))
     }
 
     pub fn play(&mut self, tracks: Vec<Arc<Track>>, start: usize, now: Instant) {
@@ -128,7 +129,11 @@ impl Player {
     pub fn seek(&mut self, forward: bool, now: Instant) {
         let Some(track) = self.track() else { return };
         let (at, end) = (self.position(now), track.duration);
-        self.base = if forward { (at + self.seek_step).min(end) } else { at.saturating_sub(self.seek_step) };
+        self.base = if forward {
+            end.map_or(at + self.seek_step, |end| end.min(at + self.seek_step))
+        } else {
+            at.saturating_sub(self.seek_step)
+        };
         self.since = self.since.map(|_| now);
     }
 
@@ -153,7 +158,7 @@ impl Player {
 
     /// Pasa de canción si la actual ha terminado.
     pub fn tick(&mut self, now: Instant) {
-        let ended = self.is_playing() && self.track().is_some_and(|t| self.position(now) >= t.duration);
+        let ended = self.is_playing() && self.track().and_then(|t| t.duration).is_some_and(|d| self.position(now) >= d);
         if !ended {
             return;
         }
@@ -171,7 +176,7 @@ impl Player {
         let at = self.position(now);
         let step = self.refresh.as_nanos() as u64;
         let to_step = Duration::from_nanos(step - at.as_nanos() as u64 % step);
-        Some(to_step.min(track.duration - at))
+        Some(track.duration.map_or(to_step, |d| to_step.min(d - at)))
     }
 }
 
@@ -194,7 +199,7 @@ mod tests {
                     title: "".into(),
                     artist: "".into(),
                     album: "".into(),
-                    duration: S * *d as u32,
+                    duration: (*d > 0).then(|| S * *d as u32),
                 })
             })
             .collect();
@@ -229,6 +234,15 @@ mod tests {
         assert_eq!((p.queue.position(), p.position(t + 10 * S)), (1, Duration::ZERO));
         p.tick(t + 20 * S);
         assert!(p.track().is_none() && p.next_update(t + 20 * S).is_none());
+    }
+
+    #[test]
+    fn a_song_of_unknown_length_keeps_counting() {
+        let (mut p, t) = player(&[0, 10]);
+        p.tick(t + 500 * S);
+        p.seek(true, t + 500 * S);
+        assert_eq!((p.queue.position(), p.position(t + 500 * S)), (0, 510 * S));
+        assert_eq!(p.next_update(t + 500 * S), Some(S));
     }
 
     #[test]

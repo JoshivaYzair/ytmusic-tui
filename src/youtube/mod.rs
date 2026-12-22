@@ -1,0 +1,154 @@
+//! Acceso a YouTube Music.
+//!
+//! Usa la API interna de music.youtube.com, que no es oficial ni está documentada: puede
+//! cambiar sin aviso. Sin iniciar sesión, solo lectura.
+
+mod client;
+mod parse;
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::mpsc::Receiver;
+
+use crate::model::Item;
+use client::Client;
+
+/// Lo que se busca, en el orden de las pestañas de resultados.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    Songs,
+    Artists,
+    Albums,
+    Playlists,
+}
+
+impl Filter {
+    pub const ALL: [Filter; 4] = [Filter::Songs, Filter::Artists, Filter::Albums, Filter::Playlists];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Search {
+        query: Box<str>,
+        filter: Filter,
+    },
+    Browse(Box<str>),
+    /// Las filas que siguen; `token` lo da la página anterior.
+    More {
+        search: bool,
+        token: Box<str>,
+    },
+}
+
+impl Request {
+    pub fn home() -> Self {
+        Self::Browse("FEmusic_home".into())
+    }
+
+    pub fn explore() -> Self {
+        Self::Browse("FEmusic_explore".into())
+    }
+
+    /// La continuación de la página que devolvió esta petición.
+    pub fn more(&self, token: Box<str>) -> Self {
+        Self::More { search: matches!(self, Self::Search { .. } | Self::More { search: true, .. }), token }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Page {
+    pub items: Vec<Item>,
+    pub more: Option<Box<str>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    /// No se pudo hablar con el servidor.
+    Connection(String),
+    Timeout,
+    Status(u16),
+    NotFound,
+    /// Respondió algo que no se entiende: seguramente ha cambiado la API.
+    Unexpected,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Connection(why) => write!(f, "Sin conexión con YouTube Music ({why})"),
+            Self::Timeout => f.write_str("YouTube Music tarda demasiado en responder"),
+            Self::Status(429) => f.write_str("YouTube Music pide esperar: demasiadas peticiones"),
+            Self::Status(code) => write!(f, "YouTube Music respondió con el error {code}"),
+            Self::NotFound => f.write_str("YouTube Music no encuentra esta página"),
+            Self::Unexpected => f.write_str("Respuesta desconocida: puede que YouTube Music haya cambiado"),
+        }
+    }
+}
+
+pub struct Job {
+    pub id: u32,
+    pub request: Request,
+}
+
+pub struct Reply {
+    pub id: u32,
+    pub result: Result<Page, Error>,
+}
+
+/// Atiende peticiones de una en una hasta que se cierra el canal. Las más recientes van
+/// primero: son las que el usuario está mirando.
+pub fn serve(jobs: &Receiver<Job>, cache_size: usize, reply: impl Fn(Reply) -> bool) {
+    let client = Client::new();
+    let mut cache = Cache { pages: VecDeque::new(), size: cache_size };
+    let mut pending = Vec::new();
+    while let Some(job) = pending.pop().or_else(|| jobs.recv().ok()) {
+        pending.push(job);
+        pending.extend(jobs.try_iter());
+        let Some(Job { id, request }) = pending.pop() else { continue };
+        let result = match cache.get(&request) {
+            Some(page) => Ok(page),
+            None => client.fetch(&request).inspect(|page| cache.put(request, page)),
+        };
+        if !reply(Reply { id, result }) {
+            break;
+        }
+    }
+}
+
+/// Las últimas páginas pedidas. Las filas son `Arc`, así que copiar una página es barato.
+struct Cache {
+    pages: VecDeque<(Request, Page)>,
+    size: usize,
+}
+
+impl Cache {
+    fn get(&mut self, request: &Request) -> Option<Page> {
+        let at = self.pages.iter().position(|(r, _)| r == request)?;
+        let entry = self.pages.remove(at)?;
+        let page = entry.1.clone();
+        self.pages.push_front(entry);
+        Some(page)
+    }
+
+    fn put(&mut self, request: Request, page: &Page) {
+        self.pages.push_front((request, page.clone()));
+        self.pages.truncate(self.size);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cache_forgets_the_least_used_page() {
+        let mut cache = Cache { pages: VecDeque::new(), size: 2 };
+        let page = |id: &str| Request::Browse(id.into());
+        cache.put(page("a"), &Page::default());
+        cache.put(page("b"), &Page::default());
+        assert!(cache.get(&page("a")).is_some());
+        cache.put(page("c"), &Page::default());
+        assert!(cache.get(&page("b")).is_none());
+        assert!(cache.get(&page("a")).is_some() && cache.get(&page("c")).is_some());
+    }
+}

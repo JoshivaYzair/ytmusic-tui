@@ -11,7 +11,8 @@ pub struct Track {
     pub title: Box<str>,
     pub artist: Box<str>,
     pub album: Box<str>,
-    pub duration: Duration,
+    /// Algunas páginas (inicio, artistas) no la dan.
+    pub duration: Option<Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,33 +32,22 @@ impl CollectionKind {
     }
 }
 
-/// Un álbum, un artista o una playlist, sin sus canciones: se piden al abrirlo.
+/// Un álbum, un artista o una playlist, sin su contenido: se pide al abrirlo.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Collection {
     pub kind: CollectionKind,
     pub id: Box<str>,
     pub title: Box<str>,
     pub detail: Box<str>,
-    pub tracks: u32,
 }
 
-#[derive(Debug, Clone)]
-pub enum Rows {
-    Tracks(Vec<Arc<Track>>),
-    Collections(Vec<Arc<Collection>>),
-}
-
-impl Rows {
-    pub fn len(&self) -> usize {
-        match self {
-            Self::Tracks(v) => v.len(),
-            Self::Collections(v) => v.len(),
-        }
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+/// Una fila de una lista.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    /// Título de un grupo: se ve, pero no se selecciona.
+    Heading(Box<str>),
+    Track(Arc<Track>),
+    Collection(Arc<Collection>),
 }
 
 /// `3:07`, `1:02:45`.

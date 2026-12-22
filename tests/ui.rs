@@ -1,13 +1,48 @@
-//! La interfaz completa contra una terminal en memoria, manejada solo con teclas.
+//! La interfaz completa contra una terminal en memoria, manejada solo con teclas. Las
+//! respuestas de YouTube Music son de mentira y llegan cuando la prueba lo dice.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ytmusic_tui::app::{App, Content, Focus};
+use ytmusic_tui::app::{App, Focus};
 use ytmusic_tui::config::Config;
+use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::ui;
+use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
+
+fn song(title: &str, secs: u64) -> Item {
+    Item::Track(Arc::new(Track {
+        id: title.into(),
+        title: title.into(),
+        artist: "Marea Alta".into(),
+        album: "Costa Norte".into(),
+        duration: (secs > 0).then(|| Duration::from_secs(secs)),
+    }))
+}
+
+fn collection(kind: CollectionKind, title: &str) -> Item {
+    Item::Collection(Arc::new(Collection { kind, id: title.into(), title: title.into(), detail: "2024".into() }))
+}
+
+fn songs() -> Page {
+    Page {
+        items: vec![song("Luz", 214), song("Faro", 187), song("夜の電車", 246), song("Corriente", 201)], more: None
+    }
+}
+
+fn home() -> Page {
+    let items = vec![
+        Item::Heading("Selección rápida".into()),
+        song("Sin duración", 0),
+        song("Vagón 9", 167),
+        Item::Heading("Álbumes nuevos".into()),
+        collection(CollectionKind::Album, "Última estación"),
+    ];
+    Page { items, more: None }
+}
 
 struct Screen {
     app: App,
@@ -28,6 +63,14 @@ impl Screen {
         }
     }
 
+    /// Con las canciones de `songs` en Home y el foco en ellas.
+    fn with_songs(width: u16, height: u16) -> Self {
+        let mut s = Self::new(width, height);
+        s.reply(Ok(songs()));
+        s.press(KeyCode::Tab);
+        s
+    }
+
     fn press(&mut self, code: KeyCode) -> &mut Self {
         self.app.key(&KeyEvent::from(code), self.now);
         self
@@ -44,6 +87,15 @@ impl Screen {
         self.now += Duration::from_secs(secs);
         self.app.tick(self.now);
         self
+    }
+
+    /// Responde a la única petición pendiente y la devuelve.
+    #[track_caller]
+    fn reply(&mut self, result: Result<Page, Error>) -> Request {
+        assert_eq!(self.app.outbox.len(), 1);
+        let job = self.app.outbox.pop().unwrap();
+        self.app.receive(Reply { id: job.id, result });
+        job.request
     }
 
     fn text(&mut self) -> String {
@@ -71,7 +123,10 @@ impl Screen {
 
 #[test]
 fn first_screen_has_the_three_areas() {
-    Screen::new(120, 34).shows(&[
+    let mut s = Screen::new(120, 34);
+    s.shows(&["Cargando…"]);
+    assert_eq!(s.reply(Ok(songs())), Request::home());
+    s.shows(&[
         "Home",
         "Search",
         "Explore",
@@ -85,14 +140,14 @@ fn first_screen_has_the_three_areas() {
         "Artista",
         "Álbum",
         "Duración",
-        "Luz de medianoche",
+        "Luz",
         "3:34",
         "Detenido",
         "Shuffle: no",
         "Repeat: no",
         "Vol: 70%",
         "Nada en reproducción",
-        "DEMO",
+        "SIN AUDIO",
     ]);
 }
 
@@ -103,10 +158,13 @@ fn every_size_draws_without_panicking() {
         for height in [1, 2, 13, 14, 15, 21, 22, 23, 40, 60] {
             let mut s = Screen::new(width, height);
             s.text();
+            s.reply(Ok(home()));
             s.press(KeyCode::Tab).press(KeyCode::Enter).text();
+            s.press(KeyCode::End).text();
             s.write("c").text();
             s.write("/faro").text();
             s.press(KeyCode::Enter).text();
+            s.reply(Err(Error::Timeout));
             s.write("?").text();
         }
     }
@@ -114,43 +172,115 @@ fn every_size_draws_without_panicking() {
 
 #[test]
 fn plays_from_a_list_and_time_advances() {
-    let mut s = Screen::new(120, 34);
-    s.press(KeyCode::Tab).press(KeyCode::Down).press(KeyCode::Enter);
+    let mut s = Screen::with_songs(120, 34);
+    s.press(KeyCode::Down).press(KeyCode::Enter);
     s.shows(&["Reproduciendo", "Marea Alta · Costa Norte", "0:00", "3:07"]);
     s.wait(65).shows(&["1:05"]);
     s.press(KeyCode::Right).shows(&["1:15"]).press(KeyCode::Left).press(KeyCode::Left).shows(&["0:55"]);
     s.press(KeyCode::Char(' ')).wait(30).shows(&["En pausa", "0:55"]);
-    s.write("n").shows(&["En pausa", "Sal en la ventana"]);
-    s.press(KeyCode::Char(' ')).wait(246).shows(&["Reproduciendo", "3:21"]);
+    s.write("n").shows(&["En pausa", "0:00"]);
+    s.press(KeyCode::Char(' ')).wait(246).shows(&["Reproduciendo", "Corriente", "0:00"]);
+}
+
+#[test]
+fn groups_are_titled_and_play_on_their_own() {
+    let mut s = Screen::new(120, 34);
+    s.reply(Ok(home()));
+    s.press(KeyCode::Tab).shows(&["Selección rápida", "Álbumes nuevos", "Última estación"]);
+    s.press(KeyCode::Enter).wait(1000).shows(&["16:40", "?:??"]);
+    assert_eq!(s.app.player.queue.len(), 2);
+    // La selección salta los títulos en los dos sentidos.
+    s.press(KeyCode::Down).press(KeyCode::Down);
+    assert_eq!(s.app.view().selected, 4);
+    s.press(KeyCode::Up);
+    assert_eq!(s.app.view().selected, 2);
+    s.press(KeyCode::Home);
+    assert_eq!(s.app.view().selected, 1);
+    s.press(KeyCode::End).press(KeyCode::Enter).shows(&["Álbum: Última estación", "Cargando…"]);
+    assert_eq!(s.reply(Ok(songs())), Request::Browse("Última estación".into()));
+    s.shows(&["Corriente"]).press(KeyCode::Esc).shows(&["Selección rápida"]);
+    assert!(s.app.outbox.is_empty());
 }
 
 #[test]
 fn modes_volume_and_likes() {
-    let mut s = Screen::new(120, 34);
+    let mut s = Screen::with_songs(120, 34);
     s.write("srr+-").shows(&["Shuffle: sí", "Repeat: una", "Vol: 70%"]);
     s.write("---").shows(&["Vol: 55%"]);
-    s.press(KeyCode::Tab).press(KeyCode::Down).write("l").shows(&["♥ Faro"]);
+    s.press(KeyCode::Down).write("l").shows(&["♥ Faro"]);
     s.write("l").shows(&["Ya no te gusta: Faro"]).press(KeyCode::Down).hides("♥ Faro");
 }
 
 #[test]
-fn search_has_categories_and_letters_are_text() {
+fn search_asks_for_each_category_when_it_is_opened() {
     let mut s = Screen::new(120, 34);
+    s.reply(Ok(home()));
     s.write("/nqs").shows(&["nqs"]);
     assert!(!s.app.quit);
     (0..3).for_each(|_| {
         s.press(KeyCode::Backspace);
     });
     s.write("mrea").press(KeyCode::Home).press(KeyCode::Right).write("a").press(KeyCode::Enter);
-    s.shows(&["Resultados de \"marea\"", "Canciones (4)", "Artistas (1)", "Álbumes (1)", "Playlists (0)", "Corriente"]);
-    s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["Artista: Marea Alta", "Corriente"]);
+    s.shows(&["Resultados de \"marea\"", "Canciones (…)", "Cargando…"]);
+    let asked = |filter| Request::Search { query: "marea".into(), filter };
+    assert_eq!(s.reply(Ok(Page { more: Some("sigue".into()), ..songs() })), asked(Filter::Songs));
+    s.shows(&["Canciones (4+)", "Corriente"]);
+    s.press(KeyCode::Tab);
+    let artists = Page { items: vec![collection(CollectionKind::Artist, "Marea Alta")], more: None };
+    assert_eq!(s.reply(Ok(artists)), asked(Filter::Artists));
+    s.shows(&["Artistas (1)", "Nombre", "Tipo"]).press(KeyCode::Enter).shows(&["Artista: Marea Alta"]);
+    s.reply(Ok(songs()));
     s.press(KeyCode::Esc).shows(&["Resultados de \"marea\""]);
-    s.write("/").write("zzz").press(KeyCode::Enter).shows(&["Sin resultados"]);
+    s.write("/").write("zzz").press(KeyCode::Enter);
+    s.reply(Ok(Page::default()));
+    s.shows(&["Sin resultados"]);
+}
+
+#[test]
+fn long_lists_load_as_they_are_read() {
+    let mut s = Screen::new(120, 34);
+    let page = |from: usize, more: Option<&str>| Page {
+        items: (from..from + 40).map(|i| song(&format!("Canción {i}"), 60)).collect(),
+        more: more.map(Into::into),
+    };
+    s.reply(Ok(page(0, Some("a"))));
+    s.press(KeyCode::Tab).press(KeyCode::Down);
+    assert!(s.app.outbox.is_empty());
+    s.press(KeyCode::End).shows(&["Cargando…", "Canción 39"]);
+    // Mientras carga no se vuelve a pedir.
+    s.press(KeyCode::Up).press(KeyCode::Down);
+    // Si falla, lo cargado sigue ahí y Enter en el final reintenta.
+    s.reply(Err(Error::Timeout));
+    s.shows(&["Canción 39", "tarda demasiado", "Pulsa Enter"]).press(KeyCode::Enter);
+    assert_eq!(s.reply(Ok(page(40, None))), Request::More { search: false, token: "a".into() });
+    s.press(KeyCode::End).shows(&["Canción 79"]);
+    assert!(s.app.outbox.is_empty());
+}
+
+#[test]
+fn errors_are_shown_and_can_be_retried() {
+    let mut s = Screen::new(120, 34);
+    s.reply(Err(Error::Connection("no se encuentra el servidor".into())));
+    s.shows(&["Sin conexión", "no se encuentra el servidor"]);
+    s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["Cargando…"]);
+    s.reply(Ok(songs()));
+    s.shows(&["Corriente"]);
+}
+
+#[test]
+fn an_answer_nobody_waits_for_is_ignored() {
+    let mut s = Screen::new(120, 34);
+    let late = s.app.outbox.pop().unwrap();
+    s.press(KeyCode::Down).press(KeyCode::Down).press(KeyCode::Enter);
+    assert!(!s.app.receive(Reply { id: late.id, result: Ok(songs()) }));
+    s.hides("Corriente");
+    assert_eq!(s.reply(Ok(home())), Request::explore());
+    s.shows(&["Selección rápida"]);
 }
 
 #[test]
 fn queue_can_be_filled_and_emptied() {
-    let mut s = Screen::new(120, 34);
+    let mut s = Screen::with_songs(120, 34);
     s.write("c").shows(&["Cola (0)", "La cola está vacía"]).press(KeyCode::Esc);
     assert_eq!(s.app.focus, Focus::Content);
     s.write("a").press(KeyCode::Down).write("a").shows(&["Añadida a la cola: Faro"]);
@@ -158,12 +288,11 @@ fn queue_can_be_filled_and_emptied() {
     s.press(KeyCode::Char(' ')).shows(&["Reproduciendo"]);
     s.write("d").shows(&["Cola (1)", "Marea Alta · Costa Norte"]);
     s.write("d").shows(&["Cola (0)", "Detenido"]);
-    assert!(matches!(s.app.view().content, Content::Queue));
 }
 
 #[test]
-fn sidebar_opens_sections_playlists_and_history() {
-    let mut s = Screen::new(120, 34);
+fn library_sections() {
+    let mut s = Screen::with_songs(120, 34);
     let go = |s: &mut Screen, row: usize| {
         s.app.focus = Focus::Sidebar;
         s.press(KeyCode::Home);
@@ -172,16 +301,18 @@ fn sidebar_opens_sections_playlists_and_history() {
         });
         s.press(KeyCode::Enter);
     };
+    s.press(KeyCode::Down).write("l");
     go(&mut s, 5);
     s.shows(&["Todavía no has reproducido nada"]);
     go(&mut s, 4);
-    s.shows(&["♥ Luz de medianoche"]).press(KeyCode::Enter);
+    s.shows(&["♥ Faro"]).press(KeyCode::Enter);
     go(&mut s, 5);
-    s.shows(&["♥ Luz de medianoche"]);
-    go(&mut s, 7);
-    s.shows(&["Workshop Tapes", "Canciones"]).press(KeyCode::Enter).shows(&["Álbum: Costa Norte"]);
-    go(&mut s, 9);
-    s.shows(&["Playlist: Para concentrarse", "夜の電車"]);
+    s.shows(&["♥ Faro", "Recently Played"]);
+    for row in [3, 6, 7, 8] {
+        go(&mut s, row);
+        s.shows(&["necesita iniciar sesión"]);
+    }
+    assert!(s.app.outbox.is_empty());
 }
 
 #[test]
@@ -201,14 +332,15 @@ fn help_lists_the_configured_keys() {
 #[test]
 fn narrow_terminals_show_one_panel() {
     let mut s = Screen::new(60, 20);
+    s.reply(Ok(songs()));
     s.shows(&["Your Library"]).hides("Título");
     s.press(KeyCode::Tab).shows(&["Título"]).hides("Your Library");
 }
 
 #[test]
 fn a_tick_only_changes_the_player_bar() {
-    let mut s = Screen::new(120, 34);
-    s.press(KeyCode::Tab).press(KeyCode::Enter).text();
+    let mut s = Screen::with_songs(120, 34);
+    s.press(KeyCode::Enter).text();
     let before = s.terminal.backend().buffer().clone();
     s.wait(1).text();
     let changed = before.diff(s.terminal.backend().buffer());

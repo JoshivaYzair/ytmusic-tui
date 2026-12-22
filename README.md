@@ -4,8 +4,20 @@ Cliente de YouTube Music para la terminal, en Rust, ligero y sin navegador.
 
 ![Pantalla principal](docs/captura.png)
 
-**Estado: Fase 1.** La interfaz funciona completa, pero todo lo que muestra es simulado:
-no se conecta a YouTube Music ni reproduce audio. La etiqueta `DEMO` lo recuerda en pantalla.
+**Estado: Fase 2.** Busca y muestra canciones, artistas, álbumes y playlists reales de
+YouTube Music sin iniciar sesión. Todavía **no reproduce audio** (Fase 3): la barra avanza,
+pero no suena nada. La biblioteca personal llega en la Fase 4; hasta entonces, los «me gusta»
+y el historial se olvidan al cerrar.
+
+## Antes de usarlo
+
+Este proyecto no tiene relación con Google ni con YouTube. YouTube Music no ofrece una API
+pública para clientes como este, así que usa la interna de su web:
+
+- Puede dejar de funcionar en cualquier momento, sin aviso.
+- Los [términos de YouTube](https://www.youtube.com/static?template=terms) no permiten el
+  acceso automatizado sin autorización. Es para uso personal y bajo tu responsabilidad.
+- No intenta saltarse DRM, Premium ni restricciones de edad o región.
 
 ## Uso
 
@@ -36,10 +48,11 @@ tienen efecto.
 
 ## Compilar
 
-Hace falta Rust 1.88 o posterior.
+Hace falta Rust 1.88 o posterior y, en Linux, las cabeceras de OpenSSL (`libssl-dev`).
 
 ```sh
-cargo test
+cargo test                    # sin Internet
+cargo test -- --ignored       # contra YouTube Music
 cargo build --release
 ```
 
@@ -60,22 +73,23 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `ui/`: dibuja el estado. ratatui envía a la terminal solo las celdas que cambian.
 - `player/`: cola, reloj, volumen y modos. En la Fase 3 el reloj lo dará el audio.
 - `keys.rs`, `config.rs`: teclas y archivo TOML.
-- `demo.rs`: los datos simulados. Desaparece en la Fase 2.
+- `youtube/`: el cliente, en su propio hilo. Atiende una petición cada vez y guarda en memoria las
+  últimas páginas. `parse.rs` convierte las respuestas en filas.
 
 ## Medidas
 
 Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 
-| | Medido | Objetivo |
-|---|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 20-40 MB |
-| CPU en reposo | 0,00 % | cerca de 0 % |
-| CPU con el reloj en marcha | 0,05 % | |
-| Hasta la primera pantalla | 3,4 ms | lo mínimo |
-| Ejecutable de Linux / Windows | 995 KB / 861 KB | |
+| | Fase 1 | Fase 2 | Objetivo |
+|---|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 20-40 MB |
+| CPU en reposo | 0,00 % | 0,00 % | cerca de 0 % |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1375 KB | |
 
-Aún no incluyen red ni audio, así que subirán. En Windows faltan por medir: con la aplicación
-abierta, ejecuta `scripts\medir.ps1` en otra ventana.
+La Fase 2 suma TLS, la conexión y la lectura de las respuestas. Falta el audio. En Windows
+faltan por medir: con la aplicación abierta, ejecuta `scripts\medir.ps1` en otra ventana.
 
 ## Licencia
 

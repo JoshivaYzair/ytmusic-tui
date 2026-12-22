@@ -1,17 +1,17 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
 use std::cell::Cell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::config::Config;
-use crate::demo::{Catalog, Found};
 use crate::keys::{Action, typed};
-use crate::model::{Collection, Rows, Track};
+use crate::model::{Collection, Item, Track};
 use crate::player::Player;
+use crate::youtube::{Error, Filter, Job, Page, Reply, Request};
 
 const MAX_HISTORY: usize = 50;
 const MAX_DEPTH: usize = 16;
@@ -44,19 +44,67 @@ impl Section {
     ];
 }
 
-/// Categorías de resultados, en el orden de sus pestañas.
+/// Categorías de resultados, en el orden de `Filter::ALL`.
 pub const TABS: [&str; 4] = ["Canciones", "Artistas", "Álbumes", "Playlists"];
+
+/// Filas que se cargan como mucho en una lista.
+const MAX_ROWS: usize = 1000;
+/// Con la selección a esta distancia del final se piden las filas siguientes.
+const LOAD_AHEAD: usize = 10;
+
+#[derive(Debug)]
+pub enum Load {
+    /// Todavía no se ha pedido.
+    Waiting,
+    Loading(u32),
+    Ready,
+    Failed(Error),
+}
+
+/// Una lista de YouTube Music y en qué punto está su carga.
+#[derive(Debug)]
+pub struct List {
+    request: Request,
+    pub items: Vec<Item>,
+    more: Option<Box<str>>,
+    pub load: Load,
+}
+
+impl List {
+    fn new(request: Request) -> Self {
+        Self { request, items: Vec::new(), more: None, load: Load::Waiting }
+    }
+
+    pub fn has_more(&self) -> bool {
+        self.more.is_some()
+    }
+
+    fn receive(&mut self, result: Result<Page, Error>) {
+        match result {
+            Ok(page) => {
+                self.items.extend(page.items);
+                self.more = page.more.filter(|_| self.items.len() < MAX_ROWS);
+                self.load = Load::Ready;
+            }
+            Err(e) => self.load = Load::Failed(e),
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum Content {
-    List(Rows),
+    List(List),
     Search {
-        query: String,
+        query: Box<str>,
         tab: usize,
-        results: [Rows; 4],
+        lists: Box<[List; 4]>,
     },
+    /// Filas que no vienen de la red y no cambian mientras se ven.
+    Local(Vec<Item>),
     /// Se lee de la cola al dibujar, sin copiarla.
     Queue,
+    /// Una sección que todavía no puede mostrar nada, y por qué.
+    Note(&'static str),
 }
 
 /// Lo que muestra el panel central. Abrir algo apila una vista; volver la quita.
@@ -74,17 +122,41 @@ impl View {
         Self { title: title.into(), content, selected: 0, offset: Cell::new(0) }
     }
 
-    fn list(title: &str, rows: Rows) -> Self {
-        Self::new(title, Content::List(rows))
+    /// La lista de red que se está viendo, si es de red.
+    pub fn list(&self) -> Option<&List> {
+        match &self.content {
+            Content::List(list) => Some(list),
+            Content::Search { tab, lists, .. } => Some(&lists[*tab]),
+            _ => None,
+        }
+    }
+
+    fn list_mut(&mut self) -> Option<&mut List> {
+        match &mut self.content {
+            Content::List(list) => Some(list),
+            Content::Search { tab, lists, .. } => Some(&mut lists[*tab]),
+            _ => None,
+        }
     }
 
     /// Las filas de la vista; `None` en la cola.
-    pub fn rows(&self) -> Option<&Rows> {
+    pub fn items(&self) -> Option<&[Item]> {
         match &self.content {
-            Content::List(rows) => Some(rows),
-            Content::Search { tab, results, .. } => Some(&results[*tab]),
             Content::Queue => None,
+            Content::Local(items) => Some(items),
+            Content::Note(_) => Some(&[]),
+            _ => self.list().map(|l| l.items.as_slice()),
         }
+    }
+
+    /// Los títulos de grupo no se seleccionan: pasa a la fila siguiente o, si no hay, a la
+    /// anterior.
+    fn skip_headings(&mut self, down: bool) {
+        let Some(items) = self.items() else { return };
+        let is_row = |i: &usize| !matches!(items.get(*i), Some(Item::Heading(_)));
+        let at = self.selected;
+        let (after, before) = ((at..items.len()).find(is_row), (0..=at).rev().find(is_row));
+        self.selected = if down { after.or(before) } else { before.or(after) }.unwrap_or(0);
     }
 }
 
@@ -142,13 +214,14 @@ pub struct App {
     pub config: Config,
     pub player: Player,
     pub focus: Focus,
-    /// Fila de la barra lateral: primero las secciones y después las playlists.
+    /// Sección seleccionada en la barra lateral.
     pub side: usize,
     pub side_offset: Cell<usize>,
     pub input: Input,
     /// Nunca está vacía: la primera es la sección abierta.
     views: Vec<View>,
-    pub liked: HashSet<Box<str>>,
+    /// Solo dura lo que la aplicación: guardarla en la cuenta es de la Fase 4.
+    liked: Vec<Arc<Track>>,
     history: VecDeque<Arc<Track>>,
     /// Primera línea visible de la ayuda, si está abierta.
     pub help: Option<Cell<usize>>,
@@ -157,12 +230,13 @@ pub struct App {
     /// Filas que caben en la lista; la fija el dibujo y la usa el avance por páginas.
     pub page: Cell<usize>,
     pub quit: bool,
-    catalog: Catalog,
+    /// Peticiones que el bucle principal manda al hilo de red.
+    pub outbox: Vec<Job>,
+    last_id: u32,
 }
 
 impl App {
     pub fn new(config: Config) -> Self {
-        let catalog = Catalog::default();
         let mut app = Self {
             player: Player::new(&config.player),
             config,
@@ -171,13 +245,14 @@ impl App {
             side_offset: Cell::new(0),
             input: Input::default(),
             views: Vec::new(),
-            liked: [0, 5, 11, 19].iter().map(|&i: &usize| catalog.tracks[i].id.clone()).collect(),
+            liked: Vec::new(),
             history: VecDeque::new(),
             help: None,
             notice: None,
             page: Cell::new(1),
             quit: false,
-            catalog,
+            outbox: Vec::new(),
+            last_id: 0,
         };
         app.open_section(Section::Home);
         app
@@ -191,16 +266,12 @@ impl App {
         self.views.last_mut().expect("siempre hay una vista")
     }
 
-    pub fn playlists(&self) -> &[Arc<Collection>] {
-        &self.catalog.playlists
-    }
-
     pub fn is_liked(&self, track: &Track) -> bool {
-        self.liked.contains(&track.id)
+        self.liked.iter().any(|t| t.id == track.id)
     }
 
     pub fn len(&self) -> usize {
-        self.view().rows().map_or(self.player.queue.len(), Rows::len)
+        self.view().items().map_or(self.player.queue.len(), <[Item]>::len)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -290,47 +361,106 @@ impl App {
     fn step(&mut self, to: impl Fn(usize, usize, usize) -> usize) -> bool {
         let page = self.page.get().max(1);
         if self.focus == Focus::Sidebar {
-            let len = Section::ALL.len() + self.playlists().len();
+            let len = Section::ALL.len();
             let new = to(self.side, page, len).min(len - 1);
             return std::mem::replace(&mut self.side, new) != new;
         }
         let len = self.len();
         let view = self.view_mut();
-        let new = to(view.selected, page, len).min(len.saturating_sub(1));
-        std::mem::replace(&mut view.selected, new) != new
+        let old = view.selected;
+        view.selected = to(old, page, len).min(len.saturating_sub(1));
+        view.skip_headings(view.selected >= old);
+        let moved = view.selected != old;
+        self.load_more() || moved
+    }
+
+    /// Pide lo que falta por cargar de la lista que se está viendo.
+    fn load(&mut self) {
+        let id = self.last_id.wrapping_add(1);
+        let Some(list) = self.view_mut().list_mut() else { return };
+        if matches!(list.load, Load::Loading(_)) {
+            return;
+        }
+        let request = match &list.more {
+            Some(token) => list.request.more(token.clone()),
+            None if list.items.is_empty() => list.request.clone(),
+            None => return,
+        };
+        list.load = Load::Loading(id);
+        self.last_id = id;
+        self.outbox.push(Job { id, request });
+    }
+
+    fn load_more(&mut self) -> bool {
+        let view = self.view();
+        let near_end = view.selected + LOAD_AHEAD >= self.len();
+        let ready = view.list().is_some_and(|l| matches!(l.load, Load::Ready) && l.more.is_some());
+        if near_end && ready {
+            self.load();
+        }
+        near_end && ready
+    }
+
+    /// Entrega una respuesta a la lista que la pidió, si sigue abierta. Devuelve si se ve.
+    pub fn receive(&mut self, reply: Reply) -> bool {
+        let wanted = |l: &&mut List| matches!(l.load, Load::Loading(id) if id == reply.id);
+        for (depth, view) in self.views.iter_mut().rev().enumerate() {
+            let list = match &mut view.content {
+                Content::List(list) => Some(list).filter(wanted),
+                Content::Search { lists, .. } => lists.iter_mut().find(wanted),
+                _ => None,
+            };
+            if let Some(list) = list {
+                list.receive(reply.result);
+                view.skip_headings(true);
+                return depth == 0;
+            }
+        }
+        false
     }
 
     fn select(&mut self, now: Instant) {
         if self.focus == Focus::Sidebar {
-            match Section::ALL.get(self.side) {
-                Some((section, _)) => self.open_section(*section),
-                None => {
-                    let list = self.catalog.playlists[self.side - Section::ALL.len()].clone();
-                    self.views.clear();
-                    self.open(&list);
-                }
-            }
+            self.open_section(Section::ALL[self.side].0);
             return;
         }
         let view = self.view();
         let at = view.selected;
-        match view.rows() {
-            None => self.player.jump(at, now),
-            Some(Rows::Tracks(tracks)) if at < tracks.len() => {
-                let tracks = tracks.clone();
-                self.player.play(tracks, at, now);
+        if let Some(Load::Failed(_)) = view.list().map(|l| &l.load) {
+            // Reintenta, salvo que haya una fila seleccionada que abrir.
+            if view.items().is_some_and(|i| at + 1 >= i.len()) {
+                self.load();
+                return;
             }
-            Some(Rows::Collections(list)) if at < list.len() => {
-                let c = list[at].clone();
+        }
+        let Some(items) = view.items() else {
+            self.player.jump(at, now);
+            return;
+        };
+        match items.get(at) {
+            Some(Item::Track(_)) => {
+                // Suenan las canciones del mismo grupo, no las de toda la página.
+                let is_track = |i: &&Item| matches!(i, Item::Track(_));
+                let start = at - items[..at].iter().rev().take_while(is_track).count();
+                let tracks = items[start..].iter().map_while(|i| match i {
+                    Item::Track(t) => Some(t.clone()),
+                    _ => None,
+                });
+                let tracks = tracks.collect();
+                self.player.play(tracks, at - start, now);
+            }
+            Some(Item::Collection(c)) => {
+                let c = c.clone();
                 self.open(&c);
             }
-            Some(_) => {}
+            Some(Item::Heading(_)) | None => {}
         }
     }
 
     fn open(&mut self, c: &Collection) {
         let title = format!("{}: {}", c.kind.label(), c.title);
-        self.push(View::list(&title, Rows::Tracks(self.catalog.open(c))));
+        self.push(View::new(&title, Content::List(List::new(Request::Browse(c.id.clone())))));
+        self.load();
     }
 
     fn push(&mut self, view: View) {
@@ -342,23 +472,20 @@ impl App {
     }
 
     fn open_section(&mut self, section: Section) {
-        let c = &self.catalog;
-        let some = |range: std::ops::Range<usize>| Rows::Tracks(c.tracks[range].to_vec());
-        let rows = match section {
-            Section::Home => some(0..c.tracks.len()),
-            Section::Explore => some(13..c.tracks.len()),
-            Section::Library => {
-                Rows::Collections(c.playlists.iter().chain(&c.albums).chain(&c.artists).cloned().collect())
-            }
-            Section::Liked => Rows::Tracks(c.tracks.iter().filter(|t| self.is_liked(t)).cloned().collect()),
-            Section::Recent => Rows::Tracks(self.history.iter().cloned().collect()),
-            Section::Playlists => Rows::Collections(c.playlists.clone()),
-            Section::Albums => Rows::Collections(c.albums.clone()),
-            Section::Artists => Rows::Collections(c.artists.clone()),
+        const ACCOUNT: &str = "Tu biblioteca necesita iniciar sesión, que llega en la Fase 4.";
+        let tracks = |list: &mut dyn Iterator<Item = &Arc<Track>>| {
+            Content::Local(list.map(|t| Item::Track(t.clone())).collect())
+        };
+        let content = match section {
+            Section::Home => Content::List(List::new(Request::home())),
+            Section::Explore => Content::List(List::new(Request::explore())),
+            Section::Liked => tracks(&mut self.liked.iter().rev()),
+            Section::Recent => tracks(&mut self.history.iter()),
+            Section::Library | Section::Playlists | Section::Albums | Section::Artists => Content::Note(ACCOUNT),
             Section::Search => {
                 // La búsqueda anterior sigue ahí al volver a ella.
                 if !matches!(self.views.first(), Some(View { content: Content::Search { .. }, .. })) {
-                    self.show_results(Found::default(), String::new());
+                    self.show_search("");
                 }
                 self.views.truncate(1);
                 self.side = 1;
@@ -375,21 +502,16 @@ impl App {
         // La primera vez, al arrancar, el foco se queda en la barra lateral.
         let focus = if self.views.is_empty() { Focus::Sidebar } else { Focus::Content };
         self.views.clear();
-        self.views.push(View::list(title, rows));
+        self.views.push(View::new(title, content));
         self.side = index;
         self.focus = focus;
+        self.load();
     }
 
-    fn show_results(&mut self, found: Found, query: String) {
-        let results = [
-            Rows::Tracks(found.tracks),
-            Rows::Collections(found.artists),
-            Rows::Collections(found.albums),
-            Rows::Collections(found.playlists),
-        ];
-        let tab = results.iter().position(|r| !r.is_empty()).unwrap_or(0);
+    fn show_search(&mut self, query: &str) {
+        let lists = Filter::ALL.map(|filter| List::new(Request::Search { query: query.into(), filter }));
         self.views.clear();
-        self.views.push(View::new("Search", Content::Search { query, tab, results }));
+        self.views.push(View::new("Search", Content::Search { query: query.into(), tab: 0, lists: Box::new(lists) }));
     }
 
     fn search(&mut self) {
@@ -397,8 +519,10 @@ impl App {
         if query.is_empty() {
             return;
         }
-        self.show_results(self.catalog.search(&query), query);
+        self.show_search(&query);
         self.focus = Focus::Content;
+        // Cada categoría es una petición: las demás se piden al abrir su pestaña.
+        self.load();
     }
 
     /// En los resultados recorre las categorías y, tras la última, va a la barra lateral.
@@ -416,6 +540,9 @@ impl App {
             view.selected = 0;
             view.offset.set(0);
             if more {
+                if matches!(self.view().list(), Some(List { load: Load::Waiting, .. })) {
+                    self.load();
+                }
                 return;
             }
         }
@@ -436,21 +563,24 @@ impl App {
             return None;
         }
         let view = self.view();
-        match view.rows() {
+        match view.items() {
             None => self.player.queue.get(view.selected),
-            Some(Rows::Tracks(tracks)) => tracks.get(view.selected),
-            Some(Rows::Collections(_)) => None,
+            Some(items) => match items.get(view.selected) {
+                Some(Item::Track(track)) => Some(track),
+                _ => None,
+            },
         }
     }
 
     /// Marca la canción seleccionada o, si no hay ninguna, la que suena.
     fn like(&mut self) {
         let Some(track) = self.selected_track().or(self.player.track()).cloned() else { return };
-        if self.liked.remove(&track.id) {
+        if self.is_liked(&track) {
+            self.liked.retain(|t| t.id != track.id);
             self.notice = Some(format!("Ya no te gusta: {}", track.title));
         } else {
-            self.liked.insert(track.id.clone());
-            self.notice = Some(format!("♥ {}", track.title));
+            self.notice = Some(format!("♥ {} (hasta cerrar la aplicación)", track.title));
+            self.liked.push(track);
         }
     }
 
@@ -484,7 +614,7 @@ impl App {
     /// Apunta en el historial la canción que acaba de empezar.
     fn remember(&mut self) {
         let Some(track) = self.player.track() else { return };
-        if self.history.front().is_some_and(|t| Arc::ptr_eq(t, track)) {
+        if self.history.front().is_some_and(|t| t.id == track.id) {
             return;
         }
         let track = track.clone();

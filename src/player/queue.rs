@@ -140,7 +140,6 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn tracks(n: usize) -> Vec<Arc<Track>> {
         (0..n)
@@ -150,7 +149,7 @@ mod tests {
                     title: "".into(),
                     artist: "".into(),
                     album: "".into(),
-                    duration: Duration::from_secs(60),
+                    duration: None,
                 })
             })
             .collect()

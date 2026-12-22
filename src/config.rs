@@ -75,7 +75,7 @@ pub struct Audio {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cache {
-    pub max_mb: u32,
+    pub pages: usize,
 }
 
 #[derive(Debug)]
@@ -92,7 +92,12 @@ impl Config {
     /// `user` son los cambios sobre los valores por defecto; vacío, solo estos.
     pub fn parse(user: &str) -> Result<Self, String> {
         let mut table: Table = DEFAULT.parse().map_err(|e| format!("default.toml: {e}"))?;
-        merge(&mut table, user.parse().map_err(|e: toml::de::Error| e.to_string())?);
+        let mut user: Table = user.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        // La versión 0.1 escribía esta opción, que nunca llegó a usarse.
+        if let Some(Value::Table(cache)) = user.get_mut("cache") {
+            cache.remove("max_mb");
+        }
+        merge(&mut table, user);
         let raw: Raw = table.try_into().map_err(|e: toml::de::Error| e.to_string())?;
 
         let color = |name: &str, text: &str| {
@@ -115,6 +120,9 @@ impl Config {
                 return Err(format!("player.{name}: debe estar entre {range}"));
             }
         }
+        if raw.cache.pages > 200 {
+            return Err("cache.pages: debe estar entre 0-200".into());
+        }
         Ok(Self {
             theme,
             keys: key_map(&raw.keys)?,
@@ -132,7 +140,7 @@ impl Config {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if let Some(dir) = path.parent() {
-                    let _ = fs::create_dir_all(dir).and_then(|()| fs::write(path, DEFAULT));
+                    let _ = fs::create_dir_all(dir).and_then(|()| fs::write(path, template()));
                 }
                 String::new()
             }
@@ -141,6 +149,15 @@ impl Config {
         // El Bloc de notas de Windows puede guardar con BOM.
         Self::parse(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+/// Los valores por defecto, comentados: así una versión nueva puede cambiarlos.
+fn template() -> String {
+    let comment = |line: &str| {
+        let value = !line.is_empty() && !line.starts_with(['#', '[']);
+        format!("{}{line}\n", if value { "# " } else { "" })
+    };
+    DEFAULT.lines().map(comment).collect()
 }
 
 fn merge(base: &mut Table, over: Table) {
@@ -210,6 +227,12 @@ mod tests {
     }
 
     #[test]
+    fn the_file_written_by_version_0_1_still_works() {
+        let c = Config::parse("[cache]\nmax_mb = 32\n[player]\ninitial_volume = 70").unwrap();
+        assert_eq!(c.cache.pages, 20);
+    }
+
+    #[test]
     fn mistakes_are_named() {
         for (toml, expected) in [
             ("[player]\nvolumen = 3", "volumen"),
@@ -230,7 +253,9 @@ mod tests {
         let dir = env::temp_dir().join(format!("ytmusic-tui-test-{}", std::process::id()));
         let path = dir.join("sub").join("config.toml");
         Config::load(&path).unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), DEFAULT);
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\n[player]\n") && written.contains("\n# initial_volume = 70"));
+        assert!(written.parse::<Table>().unwrap().values().all(|t| t.as_table().unwrap().is_empty()));
         fs::write(&path, "\u{feff}[player]\ninitial_volume = 5\n").unwrap();
         assert_eq!(Config::load(&path).unwrap().player.initial_volume, 5);
         fs::remove_dir_all(&dir).unwrap();

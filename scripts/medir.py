@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Mide el ejecutable en Linux: arranque, RAM, CPU, despertares y bytes escritos.
+"""Mide el ejecutable en Linux: arranque, búsqueda, RAM, CPU, despertares y bytes escritos.
 
-Uso: scripts/medir.py [ruta del ejecutable]    (tarda unos 50 s)
+Uso: scripts/medir.py [ruta del ejecutable]    (tarda unos 60 s y usa Internet)
 """
-import fcntl, os, pty, select, statistics, struct, sys, tempfile, termios, time
+import fcntl, os, pty, re, select, statistics, struct, sys, tempfile, termios, time
 
 EXE = sys.argv[1] if len(sys.argv) > 1 else "target/release/ytmusic-tui"
 CONFIG = os.path.join(tempfile.mkdtemp(), "config.toml")
@@ -41,6 +41,21 @@ def startup():
     return ms
 
 
+def search(fd, query):
+    """Segundos desde Enter hasta que se ven los resultados."""
+    os.write(fd, b"/" + b"\x7f" * 40 + query.encode())
+    drain(fd, 0.3)
+    os.write(fd, b"\r")
+    t, seen = time.perf_counter(), b""
+    # El título del grupo pasa de «(…)» al número de canciones.
+    while not re.search(rb"[1-9]\d*\+?\)", seen):
+        if time.perf_counter() - t > 20:
+            sys.exit("la búsqueda no responde")
+        if select.select([fd], [], [], 1)[0]:
+            seen += os.read(fd, 65536)
+    return time.perf_counter() - t
+
+
 def field(path, name):
     return next(int(line.split()[1]) for line in open(path) if line.startswith(name))
 
@@ -65,10 +80,15 @@ runs = [startup() for _ in range(20)]
 print(f"arranque       {statistics.median(runs):.1f} ms hasta la primera pantalla (mediana de 20, máx {max(runs):.1f})")
 pid, fd = spawn()
 drain(fd, 1)
-sample(pid, fd, "reposo", 20)
-os.write(fd, b"\t\r")
+drain(fd, 3)
+sample(pid, fd, "inicio cargado", 15)
+times = [search(fd, q) for q in ("rosalia", "daft punk", "bach", "queen", "soda stereo", "miles davis")]
+print(f"búsqueda       {statistics.median(times) * 1000:.0f} ms (mediana de {len(times)}, máx {max(times) * 1000:.0f})")
+drain(fd, 8)
+sample(pid, fd, "tras buscar", 15)
+os.write(fd, b"\r")
 drain(fd, 1)
-sample(pid, fd, "reproduciendo*", 20)
-print("* reloj simulado: la Fase 1 no tiene audio")
+sample(pid, fd, "reproduciendo*", 15)
+print("* reloj sin audio: llega en la Fase 3")
 os.write(fd, b"q")
 os.waitpid(pid, 0)

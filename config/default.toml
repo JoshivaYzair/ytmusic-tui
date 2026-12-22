@@ -1,5 +1,5 @@
 # Configuración de ytmusic-tui.
-# Basta con dejar aquí lo que quieras cambiar: lo que falte usa estos valores.
+# Para cambiar una opción, quita el "#" del principio de su línea. Lo demás usa estos valores.
 
 [theme]
 background = "#0a0a0a"      # nombre ("black") o "#rrggbb"; "reset" usa el fondo de la terminal
@@ -22,7 +22,7 @@ repeat = "off"              # "off", "all" u "one"
 quality = "normal"          # "low", "normal" o "high": sin efecto hasta la Fase 3
 
 [cache]
-max_mb = 32                 # límite de la caché en disco: sin efecto hasta la Fase 2
+pages = 20                  # páginas recientes que se guardan en memoria (0-200); 0 la desactiva
 
 # Cada acción acepta una tecla o una lista: "n", "space", "ctrl+c", ["up", "k"]
 [keys]

@@ -3,10 +3,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::{panel, put, row_style, scroll};
-use crate::app::{App, Content, Focus, Section, TABS};
+use crate::app::{App, Content, Focus, List, Load, TABS};
 use crate::config::Theme;
 use crate::keys::Action;
-use crate::model::{Collection, Rows, Track, clock};
+use crate::model::{Item, Track, clock};
 
 /// Ancho desde el que cabe la columna de álbum.
 const WITH_ALBUM: u16 = 62;
@@ -58,22 +58,35 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     if let Some(notice) = &app.notice {
         put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {notice} "), Style::new().fg(theme.accent));
     }
-    if let Content::Search { query, tab, results } = &view.content
+    if let Content::Search { query, tab, lists } = &view.content
         && !query.is_empty()
     {
-        tabs(inner, buf, theme, *tab, results);
+        tabs(inner, buf, theme, *tab, lists);
         inner.y += 1;
         inner.height -= 1;
     }
+    // Con filas ya en pantalla, el estado de la carga va en el borde.
+    let status = view.list().and_then(|l| status(app, l));
     if app.is_empty() {
         app.page.set(1);
-        put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &empty_text(app), Style::new().fg(theme.dim));
+        let text = status.unwrap_or_else(|| empty_text(app));
+        let width = inner.width.saturating_sub(2);
+        for (y, line) in (inner.y..inner.bottom()).zip(wrap(&text, width as usize)) {
+            put(buf, inner.x + 1, y, width, line, Style::new().fg(theme.dim));
+        }
         return;
+    }
+    if app.notice.is_none()
+        && let Some(status) = status
+    {
+        let style = Style::new().fg(theme.accent);
+        put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {status} "), style);
     }
 
     let cols = Columns::new(inner);
-    let head = match view.rows() {
-        Some(Rows::Collections(_)) => ["Nombre", "Detalle", "Tipo", "Canciones"],
+    let items = view.items();
+    let head = match items {
+        Some(items) if !items.iter().any(|i| matches!(i, Item::Track(_))) => ["Nombre", "Detalle", "", "Tipo"],
         _ => ["Título", "Artista", "Álbum", "Duración"],
     };
     let style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
@@ -82,41 +95,72 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let list = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
     let height = list.height as usize;
     app.page.set(height);
-    let first = scroll(&view.offset, view.selected, height, app.len());
+    let mut first = scroll(&view.offset, view.selected, height, app.len());
+    // Al subir hasta la primera fila de un grupo se ve también su título.
+    let titled = first > 0 && matches!(items.and_then(|i| i.get(first - 1)), Some(Item::Heading(_)));
+    if titled && first == view.selected && height > 1 {
+        first -= 1;
+        view.offset.set(first);
+    }
     for (y, i) in (list.y..list.bottom()).zip(first..app.len()) {
         let selected = i == view.selected;
-        let mut line = |playing: bool, cells: [&str; 4]| {
+        let mut line = |number: usize, playing: bool, cells: [&str; 4]| {
             let style = row_style(theme, selected, active, playing);
             if selected && active {
                 buf.set_style(Rect { y, height: 1, ..list }, style);
             }
-            let number = if playing { "▶".to_owned() } else { (i + 1).to_string() };
+            let number = if playing { "▶".to_owned() } else { number.to_string() };
             row(buf, y, inner.x, &cols, &number, cells, style);
         };
-        match view.rows() {
-            Some(Rows::Collections(list)) => {
-                let Collection { title, detail, kind, tracks, .. } = &*list[i];
-                line(false, [title, detail, kind.label(), &tracks.to_string()]);
-            }
-            Some(Rows::Tracks(list)) => {
-                let t = &list[i];
-                track(app, t, app.player.track().is_some_and(|p| p.id == t.id), &mut line);
-            }
-            None => {
-                let Some(t) = app.player.queue.get(i) else { break };
-                let current = app.player.track().is_some() && i == app.player.queue.position();
-                track(app, t, current, &mut line);
+        let Some(items) = items else {
+            let Some(t) = app.player.queue.get(i) else { break };
+            let current = app.player.track().is_some() && i == app.player.queue.position();
+            track(app, t, |cells| line(i + 1, current, cells));
+            continue;
+        };
+        // Cada grupo empieza a contar en 1.
+        let number = items[..=i].iter().rev().take_while(|i| !matches!(i, Item::Heading(_))).count();
+        match &items[i] {
+            Item::Heading(title) => put(buf, inner.x + 1, y, inner.width - 1, title, style),
+            Item::Collection(c) => line(number, false, [&c.title, &c.detail, "", c.kind.label()]),
+            Item::Track(t) => {
+                let playing = app.player.track().is_some_and(|p| p.id == t.id);
+                track(app, t, |cells| line(number, playing, cells));
             }
         }
     }
 }
 
-fn track(app: &App, t: &Track, playing: bool, line: &mut impl FnMut(bool, [&str; 4])) {
-    let time = clock(t.duration);
+/// Qué pasa con la carga de una lista, si hay algo que decir.
+fn status(app: &App, list: &List) -> Option<String> {
+    match &list.load {
+        Load::Loading(_) => Some("Cargando…".into()),
+        Load::Failed(e) => Some(format!("{e}. Pulsa {} para reintentar.", app.config.keys.label(Action::Select))),
+        Load::Waiting | Load::Ready => None,
+    }
+}
+
+/// Parte un texto por espacios en líneas de `width` caracteres.
+fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.char_indices().nth(width).map_or(rest.len(), |(i, _)| i);
+        let cut = if end == rest.len() { end } else { rest[..end].rfind(' ').unwrap_or(end).max(1) };
+        let line = &rest[..cut];
+        rest = rest[cut..].trim_start();
+        Some(line)
+    })
+}
+
+fn track(app: &App, t: &Track, line: impl FnOnce([&str; 4])) {
+    let time = t.duration.map_or(String::new(), clock);
     if app.is_liked(t) {
-        line(playing, [&format!("♥ {}", t.title), &t.artist, &t.album, &time]);
+        line([&format!("♥ {}", t.title), &t.artist, &t.album, &time]);
     } else {
-        line(playing, [&t.title, &t.artist, &t.album, &time]);
+        line([&t.title, &t.artist, &t.album, &time]);
     }
 }
 
@@ -128,22 +172,34 @@ fn row(buf: &mut Buffer, y: u16, x: u16, cols: &Columns, number: &str, cells: [&
     right(x, cols.number, number);
     right(cols.last.0, cols.last.1, cells[3]);
     put(buf, cols.title.0, y, cols.title.1, cells[0], style);
-    put(buf, cols.artist.0, y, cols.artist.1, cells[1], style);
-    if let Some((x, width)) = cols.album {
-        put(buf, x, y, width, cells[2], style);
+    let (artist_x, artist_width) = cols.artist;
+    match cols.album {
+        // Sin tercera columna, la segunda ocupa su hueco: los detalles son largos.
+        Some((x, width)) if cells[2].is_empty() => put(buf, artist_x, y, x + width - artist_x, cells[1], style),
+        Some((x, width)) => {
+            put(buf, artist_x, y, artist_width, cells[1], style);
+            put(buf, x, y, width, cells[2], style);
+        }
+        None => put(buf, artist_x, y, artist_width, cells[1], style),
     }
 }
 
-fn tabs(area: Rect, buf: &mut Buffer, theme: &Theme, current: usize, results: &[Rows; 4]) {
+fn tabs(area: Rect, buf: &mut Buffer, theme: &Theme, current: usize, lists: &[List; 4]) {
     let mut x = area.x + 1;
-    for (i, (name, rows)) in TABS.iter().zip(results).enumerate() {
+    for (i, (name, list)) in TABS.iter().zip(lists).enumerate() {
         let style = if i == current {
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
         } else {
             Style::new().fg(theme.dim)
         };
+        // El total no se sabe: con «+» hay más de las cargadas.
+        let text = match list.load {
+            Load::Waiting => (*name).to_owned(),
+            _ if list.items.is_empty() && matches!(list.load, Load::Loading(_)) => format!("{name} (…)"),
+            _ => format!("{name} ({}{})", list.items.len(), if list.has_more() { "+" } else { "" }),
+        };
         let left = area.right().saturating_sub(x) as usize;
-        x = buf.set_stringn(x, area.y, format!("{name} ({})", rows.len()), left, style).0 + 2;
+        x = buf.set_stringn(x, area.y, text, left, style).0 + 2;
     }
 }
 
@@ -153,9 +209,11 @@ fn empty_text(app: &App) -> String {
         Content::Queue => format!("La cola está vacía. Añade canciones con {}.", keys.label(Action::QueueAdd)),
         Content::Search { query, .. } if query.is_empty() => "Escribe lo que buscas y pulsa Enter.".into(),
         Content::Search { .. } => "Sin resultados en esta categoría.".into(),
-        Content::List(_) if Section::ALL.get(app.side).is_some_and(|(s, _)| *s == Section::Recent) => {
-            "Todavía no has reproducido nada.".into()
+        Content::Note(text) => (*text).into(),
+        Content::Local(_) if app.view().title.as_ref() == "Liked Songs" => {
+            format!("Marca canciones con {}. Se guardarán en tu cuenta en la Fase 4.", keys.label(Action::Like))
         }
+        Content::Local(_) => "Todavía no has reproducido nada.".into(),
         Content::List(_) => "No hay nada aquí.".into(),
     }
 }

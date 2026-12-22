@@ -9,6 +9,7 @@ use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ytmusic_tui::app::App;
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::ui;
+use ytmusic_tui::youtube::{self, Reply};
 
 const USAGE: &str = "\
 Uso: ytmusic-tui [--config ARCHIVO]
@@ -63,17 +64,28 @@ fn start() -> Result<(), String> {
         .map_err(|e| format!("terminal: {e}"))
 }
 
+enum Message {
+    Terminal(io::Result<Event>),
+    Network(Reply),
+}
+
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado.
 /// Parado o en pausa no despierta nunca por su cuenta.
 fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
+    let (jobs, inbox) = mpsc::channel();
+    let (pages, replies) = (app.config.cache.pages, tx.clone());
+    thread::Builder::new()
+        .name("red".into())
+        .stack_size(512 * 1024)
+        .spawn(move || youtube::serve(&inbox, pages, |r| replies.send(Message::Network(r)).is_ok()))?;
     thread::Builder::new().name("teclado".into()).stack_size(128 * 1024).spawn(move || {
         // El bucle acaba con el proceso o cuando nadie escucha.
         loop {
             let ev = event::read();
             let failed = ev.is_err();
-            if tx.send(ev).is_err() || failed {
+            if tx.send(Message::Terminal(ev)).is_err() || failed {
                 break;
             }
         }
@@ -87,6 +99,9 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
             terminal.draw(|frame| ui::draw(frame, &app, now))?;
         }
         redraw = false;
+        for job in app.outbox.drain(..) {
+            jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
+        }
         let wait = app.player.next_update(now);
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,
@@ -101,11 +116,14 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         };
         // Todo lo que ya esté esperando se atiende con un solo dibujo.
         for ev in std::iter::once(first).chain(rx.try_iter()) {
-            redraw |= match ev? {
+            redraw |= match ev {
+                Message::Network(reply) => app.receive(reply),
                 // Windows también avisa al soltar la tecla.
-                Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),
-                Event::Resize(..) => true,
-                _ => false,
+                Message::Terminal(ev) => match ev? {
+                    Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),
+                    Event::Resize(..) => true,
+                    _ => false,
+                },
             };
             if app.quit {
                 break;

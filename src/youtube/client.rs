@@ -1,0 +1,152 @@
+use std::io;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+use super::{Error, Filter, Page, Request, parse};
+
+/// El servidor de Google para la misma API que usa music.youtube.com.
+const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
+const TIMEOUT: Duration = Duration::from_secs(15);
+/// Una página normal ocupa unos 500 KB sin comprimir.
+const MAX_BODY: u64 = 8 * 1024 * 1024;
+
+pub struct Client {
+    agent: Agent,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+        let config = Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(TIMEOUT))
+            .http_status_as_error(false)
+            .https_only(true)
+            .max_idle_connections(1)
+            .build();
+        Self { agent: config.into() }
+    }
+
+    pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
+        let (endpoint, body) = body(request, &version(SystemTime::now()));
+        let mut response = self
+            .agent
+            .post(format!("{API}{endpoint}?prettyPrint=false&alt=json"))
+            .header("Content-Type", "application/json")
+            .header("Origin", "https://music.youtube.com")
+            .send(body.to_string())
+            .map_err(error)?;
+        match response.status().as_u16() {
+            200 => {}
+            400 | 404 => return Err(Error::NotFound),
+            code => return Err(Error::Status(code)),
+        }
+        let bytes = response.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(error)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Unexpected)?;
+        parse::page(&value)
+    }
+}
+
+fn error(e: ureq::Error) -> Error {
+    match e {
+        ureq::Error::Timeout(_) => Error::Timeout,
+        ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => Error::Timeout,
+        ureq::Error::HostNotFound => Error::Connection("no se encuentra el servidor".into()),
+        e => Error::Connection(e.to_string()),
+    }
+}
+
+fn body(request: &Request, version: &str) -> (&'static str, Value) {
+    let (endpoint, mut body) = match request {
+        Request::Search { query, filter } => ("search", json!({ "query": query, "params": params(*filter) })),
+        Request::Browse(id) => ("browse", json!({ "browseId": id })),
+        Request::More { search, token } => {
+            (if *search { "search" } else { "browse" }, json!({ "continuation": token }))
+        }
+    };
+    // `hl` decide el idioma de los textos que lee `parse`, y con qué palabras.
+    body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": version, "hl": "es" } });
+    (endpoint, body)
+}
+
+/// Filtros de búsqueda de la web, según los documenta ytmusicapi.
+fn params(filter: Filter) -> &'static str {
+    match filter {
+        Filter::Songs => "EgWKAQIIAWoMEA4QChADEAQQCRAF",
+        Filter::Artists => "EgWKAQIgAWoMEA4QChADEAQQCRAF",
+        Filter::Albums => "EgWKAQIYAWoMEA4QChADEAQQCRAF",
+        Filter::Playlists => "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D",
+    }
+}
+
+/// La web publica versiones con la fecha en el nombre y acepta cualquiera reciente, así que
+/// se usa la de hoy: una fija dejaría de valer con el tiempo.
+fn version(now: SystemTime) -> String {
+    let days = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86400);
+    // Calendario gregoriano a partir de días, contando los años desde marzo.
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!("1.{year}{month:02}{day:02}.01.00")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_version_is_todays_date() {
+        for (secs, expected) in [(0, "19700101"), (951_782_400, "20000229"), (1_798_675_199, "20261230")] {
+            assert_eq!(version(UNIX_EPOCH + Duration::from_secs(secs)), format!("1.{expected}.01.00"));
+        }
+    }
+
+    #[test]
+    fn a_continuation_goes_to_the_endpoint_it_came_from() {
+        let search = Request::Search { query: "a".into(), filter: Filter::Songs };
+        assert_eq!(body(&search.more("t".into()), "1").0, "search");
+        assert_eq!(body(&search.more("t".into()).more("u".into()), "1").0, "search");
+        assert_eq!(body(&Request::home().more("t".into()), "1").0, "browse");
+    }
+
+    /// Contra el servicio real: `cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "necesita Internet"]
+    fn live() {
+        use crate::model::{CollectionKind, Item};
+        use std::time::Instant;
+        let client = Client::new();
+        let get = |r: Request| {
+            let t = Instant::now();
+            let page = client.fetch(&r).unwrap_or_else(|e| panic!("{r:?}: {e}"));
+            println!("{:4} ms, {} filas: {r:?}", t.elapsed().as_millis(), page.items.len());
+            assert!(!page.items.is_empty(), "{r:?}");
+            page
+        };
+        let search = |filter| Request::Search { query: "rosalía".into(), filter };
+        let songs = get(search(Filter::Songs));
+        assert!(songs.items.iter().all(|i| matches!(i, Item::Track(t) if t.duration.is_some())));
+        let next = get(search(Filter::Songs).more(songs.more.expect("hay más canciones")));
+        assert_ne!(next.items[0], songs.items[0]);
+        for (filter, kind) in [
+            (Filter::Artists, CollectionKind::Artist),
+            (Filter::Albums, CollectionKind::Album),
+            (Filter::Playlists, CollectionKind::Playlist),
+        ] {
+            let page = get(search(filter));
+            let Item::Collection(first) = &page.items[0] else { panic!("{:?}", page.items[0]) };
+            assert_eq!(first.kind, kind);
+            get(Request::Browse(first.id.clone()));
+        }
+        get(Request::home());
+        get(Request::explore());
+        assert_eq!(client.fetch(&Request::Browse("MPREb_noexiste".into())), Err(Error::NotFound));
+    }
+}

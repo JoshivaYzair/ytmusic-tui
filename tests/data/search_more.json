@@ -1,0 +1,162 @@
+{
+ "continuationContents": {
+  "musicShelfContinuation": {
+   "contents": [
+    {
+     "musicResponsiveListItemRenderer": {
+      "flexColumns": [
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "Nocturne (From \"TRON: Legacy\"/Score)",
+            "navigationEndpoint": {
+             "watchEndpoint": {
+              "videoId": "yFnKYQR_tjY"
+             }
+            }
+           }
+          ]
+         }
+        }
+       },
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "Daft Punk",
+            "navigationEndpoint": {
+             "browseEndpoint": {
+              "browseId": "UCRr1xG_2WIDs18a6cIiCxeA"
+             }
+            }
+           },
+           {
+            "text": " • "
+           },
+           {
+            "text": "TRON: Legacy",
+            "navigationEndpoint": {
+             "browseEndpoint": {
+              "browseId": "MPREb_BQHrCwSBM37"
+             }
+            }
+           },
+           {
+            "text": " • "
+           },
+           {
+            "text": "1:42"
+           }
+          ]
+         }
+        }
+       },
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "5,7 M reproducciones"
+           }
+          ]
+         }
+        }
+       }
+      ],
+      "playlistItemData": {
+       "videoId": "yFnKYQR_tjY"
+      }
+     }
+    },
+    {
+     "musicResponsiveListItemRenderer": {
+      "flexColumns": [
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "Starboy (con Daft Punk)",
+            "navigationEndpoint": {
+             "watchEndpoint": {
+              "videoId": "plnfIj7dkJE"
+             }
+            }
+           }
+          ]
+         }
+        }
+       },
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "The Weeknd",
+            "navigationEndpoint": {
+             "browseEndpoint": {
+              "browseId": "UClYV6hHlupm_S_ObS1W-DYw"
+             }
+            }
+           },
+           {
+            "text": " • "
+           },
+           {
+            "text": "Starboy",
+            "navigationEndpoint": {
+             "browseEndpoint": {
+              "browseId": "MPREb_3I58oQH6prJ"
+             }
+            }
+           },
+           {
+            "text": " • "
+           },
+           {
+            "text": "3:51"
+           }
+          ]
+         }
+        }
+       },
+       {
+        "musicResponsiveListItemFlexColumnRenderer": {
+         "text": {
+          "runs": [
+           {
+            "text": "4211 M reproducciones"
+           }
+          ]
+         }
+        }
+       }
+      ],
+      "playlistItemData": {
+       "videoId": "plnfIj7dkJE"
+      }
+     }
+    }
+   ],
+   "continuations": [
+    {
+     "nextContinuationData": {
+      "continuation": "token"
+     }
+    }
+   ],
+   "shelfDivider": {
+    "musicShelfDividerRenderer": {
+     "hidden": true
+    }
+   },
+   "autoReloadWhenEmpty": false
+  }
+ },
+ "header": {
+  "musicHeaderRenderer": {}
+ }
+}

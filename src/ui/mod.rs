@@ -69,10 +69,10 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
 
     let typing = app.focus == Focus::Input;
     let inner = panel(left, buf, theme, "Search", typing);
-    // Todo es simulado en esta fase, y tiene que verse siempre.
-    let demo = if left.width > 50 { " DEMO: datos simulados, sin audio " } else { " DEMO " };
+    // El reloj avanza, pero no suena nada: tiene que verse siempre.
+    let badge = if left.width > 50 { " SIN AUDIO: llega en la Fase 3 " } else { " SIN AUDIO " };
     let style = Style::new().fg(theme.background).bg(theme.accent);
-    put(buf, left.right() - 2 - demo.width() as u16, left.y, demo.width() as u16, demo, style);
+    put(buf, left.right() - 2 - badge.width() as u16, left.y, badge.width() as u16, badge, style);
     let inner = Rect { x: inner.x + 1, width: inner.width - 2, ..inner };
     let mut cursor = None;
     if typing {
