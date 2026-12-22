@@ -71,8 +71,8 @@ Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 | RAM en reposo (RSS) | 3,3 MB | 20-40 MB |
 | CPU en reposo | 0,00 % | cerca de 0 % |
 | CPU con el reloj en marcha | 0,05 % | |
-| Hasta la primera pantalla | 3,7 ms | lo mínimo |
-| Ejecutable de Linux / Windows | 995 KB / 882 KB | |
+| Hasta la primera pantalla | 3,4 ms | lo mínimo |
+| Ejecutable de Linux / Windows | 995 KB / 861 KB | |
 
 Aún no incluyen red ni audio, así que subirán. En Windows faltan por medir: con la aplicación
 abierta, ejecuta `scripts\medir.ps1` en otra ventana.
