@@ -1,4 +1,4 @@
-//! De AAC en MP4 a muestras de 16 bits.
+//! De AAC, en MP4 o suelto, a muestras de 16 bits.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,12 +7,12 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as Symphonia;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::TimeBase;
 use symphonia::default::{get_codecs, get_probe};
 
-use super::remote::{Body, Remote};
+use super::remote::{Body, Joined, Remote};
 use super::state::Format;
 use crate::youtube::Error;
 
@@ -27,19 +27,35 @@ pub struct Decoder {
     pub format: Format,
     /// Lo decodificado que todavía no se ha entregado.
     pub samples: Vec<i16>,
-    /// Cuándo empieza `samples`.
+    /// Cuándo empieza `samples`, y hasta dónde llega lo decodificado.
     pub at: Duration,
+    end: Duration,
 }
 
 impl Decoder {
     /// Empieza en `at` y deja preparadas las primeras muestras, si quedan.
     pub fn open(remote: &Arc<Mutex<Remote>>, at: Duration) -> Result<Self, Error> {
-        let body = Body::new(remote, at)?;
-        let start = body.time;
-        let source = MediaSourceStream::new(Box::new(body), Default::default());
+        match Self::start(remote, at) {
+            // Ese punto ya no está en el archivo, pero sí en los trozos.
+            Err(Error::OnlyStart) if is_split(remote) => Self::start(remote, at),
+            done => done,
+        }
+    }
+
+    fn start(remote: &Arc<Mutex<Remote>>, at: Duration) -> Result<Self, Error> {
+        let (body, start, kind): (Box<dyn MediaSource>, _, _) = if is_split(remote) {
+            let body = Joined::new(remote, at);
+            let time = body.time;
+            (Box::new(body), time, "audio/aac")
+        } else {
+            let body = Body::new(remote, at)?;
+            let time = body.time;
+            (Box::new(body), time, "audio/mp4")
+        };
+        let source = MediaSourceStream::new(body, Default::default());
         let fail = |e| failure(remote, e);
         let mut hint = Hint::new();
-        hint.mime_type("audio/mp4");
+        hint.mime_type(kind);
         let reader =
             get_probe().probe(&hint, source, FormatOptions::default(), MetadataOptions::default()).map_err(fail)?;
         let track = reader.default_track(TrackType::Audio).ok_or(Error::NoAudio)?;
@@ -56,9 +72,10 @@ impl Decoder {
             format: Format { rate: 0, channels: 0 },
             samples: Vec::new(),
             at,
+            end: at,
         };
         // El fragmento empieza antes: se descarta lo anterior a `at`.
-        while new.next()? {
+        while new.decode()? {
             let rate = u64::from(new.format.rate);
             let frames = new.samples.len() / usize::from(new.format.channels);
             let skip = (at.saturating_sub(new.at).as_micros() as u64 * rate / 1_000_000) as usize;
@@ -73,6 +90,21 @@ impl Decoder {
 
     /// Decodifica el siguiente paquete en `samples`. Devuelve `false` al final.
     pub fn next(&mut self) -> Result<bool, Error> {
+        match self.decode() {
+            // El resto de la canción está en los trozos: se sigue justo donde iba.
+            Err(Error::OnlyStart) if is_split(&self.remote) => {
+                let new = Self::start(&self.remote, self.end)?;
+                if new.format != self.format && new.format.rate != 0 {
+                    return Err(Error::NoAudio);
+                }
+                *self = new;
+                Ok(!self.samples.is_empty())
+            }
+            done => done,
+        }
+    }
+
+    fn decode(&mut self) -> Result<bool, Error> {
         self.samples.clear();
         while let Some(packet) = self.reader.next_packet().map_err(|e| failure(&self.remote, e))? {
             if packet.track_id != self.track {
@@ -99,10 +131,16 @@ impl Decoder {
                 let (secs, nanos) = t.parts();
                 self.start + Duration::new(secs.max(0) as u64, nanos)
             });
+            let frames = audio.frames() as u64;
+            self.end = self.at + Duration::from_micros(frames * 1_000_000 / u64::from(format.rate));
             return Ok(true);
         }
         Ok(false)
     }
+}
+
+fn is_split(remote: &Mutex<Remote>) -> bool {
+    remote.lock().expect("sin pánicos").is_split()
 }
 
 /// La causa de verdad, si el fallo fue de la red.

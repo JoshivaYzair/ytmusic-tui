@@ -1,24 +1,32 @@
 use std::io::{self, Read};
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
-use ureq::Agent;
+use ureq::http::Response;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::{Agent, Body};
 
-use super::{Error, Filter, Page, Request, Stream, parse, stream};
+use super::{Error, Filter, Page, Parts, Request, Stream, parse, playlist, stream};
 
 /// El servidor de Google para la misma API que usa music.youtube.com.
 const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Lo que puede tardar el servidor de audio en empezar a responder.
+const ANSWER: Duration = Duration::from_secs(5);
 /// Una página normal ocupa unos 500 KB sin comprimir.
 const MAX_BODY: u64 = 8 * 1024 * 1024;
+/// Un trozo de audio son unos 100 KB.
+const MAX_PART: u64 = 2 * 1024 * 1024;
 
 pub struct Client {
     agent: Agent,
     api: String,
     /// Identificador anónimo que YouTube da con la primera respuesta y espera en las siguientes.
     visitor: OnceLock<String>,
+    /// En esta red, YouTube deja de dar los archivos de audio cerca del primer minuto.
+    pub limited: AtomicBool,
 }
 
 impl Default for Client {
@@ -30,7 +38,12 @@ impl Default for Client {
 impl Client {
     /// Usa otra dirección en vez de la de YouTube. Es para las pruebas.
     pub fn at(api: &str) -> Self {
-        Self { agent: agent(api.starts_with("https:")), api: api.into(), visitor: OnceLock::new() }
+        Self {
+            agent: agent(api.starts_with("https:")),
+            api: api.into(),
+            visitor: OnceLock::new(),
+            limited: AtomicBool::new(false),
+        }
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
@@ -74,26 +87,61 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| Error::Unexpected)
     }
 
-    /// Lee los bytes `from..from + len` del audio en `out`, que reutiliza su memoria.
+    /// Lee los bytes `from..from + len` del audio en `out`, que reutiliza su memoria. Si la conexión
+    /// se corta después de llegar algo, se queda con eso: puede leer menos.
     pub fn read_audio(&self, url: &str, from: u64, len: usize, out: &mut Vec<u8>) -> Result<(), Error> {
         out.clear();
-        let mut response = self
+        let mut response = self.get(url, Some(format!("bytes={from}-{}", from + len as u64 - 1)))?;
+        let body = response.body_mut().as_reader();
+        match body.take(len as u64).read_to_end(out) {
+            _ if !out.is_empty() => Ok(()),
+            Ok(_) => Err(Error::Connection("respuesta vacía".into())),
+            Err(e) => Err(error(ureq::Error::Io(e))),
+        }
+    }
+
+    /// Los trozos de una canción, desde la dirección que da `stream`.
+    pub fn parts(&self, main: &str) -> Result<Parts, Error> {
+        let text = |url: &str| {
+            let bytes = self.get(url, None)?.body_mut().with_config().limit(MAX_BODY).read_to_vec().map_err(error)?;
+            String::from_utf8(bytes).map_err(|_| Error::Unexpected)
+        };
+        let main = text(main)?;
+        Parts::parse(text(playlist::audio(&main).ok_or(Error::NoAudio)?)?)
+    }
+
+    /// Lee un trozo entero en `out`, que reutiliza su memoria.
+    pub fn read_part(&self, url: &str, out: &mut Vec<u8>) -> Result<(), Error> {
+        out.clear();
+        let mut response = self.get(url, None)?;
+        let size = response.body().content_length();
+        let body = response.body_mut().as_reader();
+        body.take(MAX_PART).read_to_end(out).map_err(|e| error(ureq::Error::Io(e)))?;
+        let whole = size.map_or(!out.is_empty(), |size| size == out.len() as u64);
+        if whole { Ok(()) } else { Err(Error::Connection("respuesta incompleta".into())) }
+    }
+
+    /// Pide algo al servidor de audio, entero o solo unos bytes.
+    fn get(&self, url: &str, range: Option<String>) -> Result<Response<Body>, Error> {
+        let wanted = if range.is_some() { 206 } else { 200 };
+        let mut request = self
             .agent
             .get(url)
-            .header("User-Agent", stream::USER_AGENT)
+            .config()
+            // Una conexión que se quedó muerta se cambia por otra antes de que se note.
+            .timeout_recv_response(Some(ANSWER))
+            .build()
+            .header("User-Agent", stream::USER_AGENT);
+        if let Some(range) = range {
             // Las posiciones cuentan bytes sin comprimir.
-            .header("Accept-Encoding", "identity")
-            .header("Range", format!("bytes={from}-{}", from + len as u64 - 1))
-            .call()
-            .map_err(error)?;
-        match response.status().as_u16() {
-            206 => {}
-            code @ (429 | 500..) => return Err(Error::Status(code)),
-            code => return Err(Error::Cut(code)),
+            request = request.header("Accept-Encoding", "identity").header("Range", range);
         }
-        let body = response.body_mut().as_reader();
-        body.take(len as u64).read_to_end(out).map_err(|e| error(ureq::Error::Io(e)))?;
-        if out.len() == len { Ok(()) } else { Err(Error::Connection("respuesta incompleta".into())) }
+        let response = request.call().map_err(error)?;
+        match response.status().as_u16() {
+            code if code == wanted => Ok(response),
+            code @ (429 | 500..) => Err(Error::Status(code)),
+            code => Err(Error::Cut(code)),
+        }
     }
 }
 

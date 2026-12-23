@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::config::{colors, quoted};
+use crate::font;
 use crate::layout::{Bars, Borders, Panel, PlayerSize, Row};
 use crate::theme::{BASIC, PARTS};
 
@@ -22,11 +23,14 @@ pub enum Look {
     Visualizer,
     Bars,
     BarsHeight,
+    Frames,
     Animations,
+    Font,
+    FontSize,
 }
 
 impl Look {
-    pub const ALL: [(Self, &str); 14] = [
+    pub const ALL: [(Self, &str); 17] = [
         (Self::Theme, "Tema"),
         (Self::Colors, "Cambiar los colores…"),
         (Self::NewTheme, "Crear un tema a partir de este…"),
@@ -40,11 +44,18 @@ impl Look {
         (Self::Visualizer, "Visualizador"),
         (Self::Bars, "Forma de las barras"),
         (Self::BarsHeight, "Altura de las barras"),
+        (Self::Frames, "Fotogramas por segundo"),
         (Self::Animations, "Animaciones"),
+        (Self::Font, "Tipo de letra"),
+        (Self::FontSize, "Tamaño de la letra"),
     ];
 
     fn row(self) -> usize {
         Self::ALL.iter().position(|(look, _)| *look == self).unwrap_or(0)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL[self.row()].1
     }
 }
 
@@ -63,6 +74,12 @@ const BACKGROUNDS: [&str; 10] =
     ["reset", "#000000", "#0f0f0f", "#1a1b26", "#1e1e2e", "#282828", "#2e3440", "#073642", "#faf6ee", "#ffffff"];
 const GRADIENTS: [&str; 4] =
     ["#ff5a50, #fabd2f", "#7aa2f7, #cba6f7, #ff79c6", "#88c0d0, #5e81ac", "#1db954, #fabd2f, #ff5a50"];
+
+/// Los fotogramas por segundo que recorren las flechas; escribiéndolos vale cualquiera hasta 240.
+const FRAMES: [u32; 9] = [15, 24, 30, 45, 60, 90, 120, 144, 240];
+/// Los tamaños de letra que recorren las flechas; el 0 es el de la terminal.
+const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
+const ELSEWHERE: &str = "En este sistema, la letra se cambia en los ajustes de la terminal";
 
 /// Fotogramas que tarda en aparecer una lista.
 const APPEAR: usize = 4;
@@ -92,6 +109,15 @@ impl App {
                 Bars::ALL.iter().find(|(style, ..)| *style == bars.style).map_or("", |(.., text)| text).into()
             }
             Look::BarsHeight => format!("{} filas", bars.height),
+            // Los que se ven de verdad pueden ser menos: depende del equipo.
+            Look::Frames => match self.spectrum.as_ref().map(Spectrum::frames_per_second) {
+                Some(seen) if seen > 0 && self.player.is_playing() => format!("{} (salen {seen})", bars.fps),
+                _ => bars.fps.to_string(),
+            },
+            Look::Font if self.config.font.name.is_empty() || !font::SUPPORTED => "la de la terminal".into(),
+            Look::Font => self.config.font.name.clone(),
+            Look::FontSize if self.config.font.size == 0 || !font::SUPPORTED => "el de la terminal".into(),
+            Look::FontSize => format!("{} puntos", self.config.font.size),
             Look::Animations => if self.config.animations.enabled { "sí" } else { "no" }.into(),
         }
     }
@@ -146,6 +172,8 @@ impl App {
                         self.notice = Some("No hay ningún archivo de configuración".into());
                     }
                 }
+                Look::Font | Look::FontSize if !font::SUPPORTED => self.change(look, true),
+                Look::Frames | Look::Font | Look::FontSize => self.ask_name(Naming::Value(look), None),
                 _ => self.change(look, true),
             },
             _ => {
@@ -225,9 +253,43 @@ impl App {
                 let height = if forward { (height + 1).min(20) } else { (height - 1).max(2) };
                 set("visualizer", "height", height.to_string())
             }
+            Look::Frames => set("visualizer", "fps", near(&FRAMES, self.config.visualizer.fps, forward).to_string()),
             Look::Animations => set("animations", "enabled", (!self.config.animations.enabled).to_string()),
+            Look::Font | Look::FontSize if !font::SUPPORTED => {
+                self.notice = Some(ELSEWHERE.into());
+                return;
+            }
+            Look::Font => {
+                // El primero es el de la terminal.
+                let mut all = vec![String::new()];
+                all.extend(font::installed());
+                let at = all.iter().position(|name| *name == self.config.font.name);
+                set("font", "name", quoted(&all[self::turn(at, all.len(), forward)]))
+            }
+            Look::FontSize => set("font", "size", near(&SIZES, self.config.font.size, forward).to_string()),
         };
         settings.iter().for_each(|setting| self.configure(setting));
+    }
+
+    /// Lo que vale una fila que se puede escribir, tal como se escribe.
+    pub(super) fn written(&self, look: Look) -> String {
+        match look {
+            Look::Frames => self.config.visualizer.fps.to_string(),
+            Look::FontSize => self.config.font.size.to_string(),
+            _ => self.config.font.name.clone(),
+        }
+    }
+
+    /// Cambia una fila del menú por lo que se ha escrito.
+    pub(super) fn write(&mut self, look: Look, text: &str) -> Result<(), String> {
+        let number = || text.parse::<u32>().map(|n| n.to_string()).map_err(|_| "Escribe un número".to_owned());
+        self.config.set(&match look {
+            Look::Frames => Setting::new("visualizer", "fps", number()?),
+            Look::FontSize => Setting::new("font", "size", number()?),
+            _ => Setting::new("font", "name", quoted(text)),
+        })?;
+        self.configured();
+        Ok(())
     }
 
     /// Las piezas de la pantalla con una en otro sitio, tal como se escriben en el archivo.
@@ -259,6 +321,10 @@ impl App {
         let on = self.config.visualizer.enabled;
         if on != self.spectrum.is_some() {
             self.spectrum = on.then(Spectrum::default);
+        }
+        if self.config.font != self.asked_font {
+            self.asked_font.clone_from(&self.config.font);
+            self.font = Some(self.asked_font.clone());
         }
     }
 
@@ -385,6 +451,12 @@ impl App {
     pub fn song_frame(&self) -> usize {
         self.frame - self.song_frame
     }
+}
+
+/// El valor siguiente, o el anterior, de una lista ordenada que da la vuelta. `now` puede no estar.
+fn near<T: Copy + PartialOrd>(all: &[T], now: T, forward: bool) -> T {
+    let next = if forward { all.iter().find(|x| **x > now) } else { all.iter().rfind(|x| **x < now) };
+    *next.unwrap_or(&all[if forward { 0 } else { all.len() - 1 }])
 }
 
 /// La posición siguiente, o la anterior, en una lista que da la vuelta.

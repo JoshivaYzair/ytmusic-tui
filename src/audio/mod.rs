@@ -255,7 +255,13 @@ impl Worker {
                 }
             }
             if more {
-                more = decoder.next().map_err(|e| e.to_string())?;
+                more = match decoder.next() {
+                    Ok(more) => more,
+                    // Lo que ya había llegado se oye antes de dar la canción por perdida.
+                    Err(e) if self.shared.drain() => return Err(e.to_string()),
+                    // La orden que ha llegado se atiende en la próxima vuelta.
+                    Err(_) => false,
+                };
                 if !more {
                     self.shared.update(|s| s.finished = s.order.is_none());
                 }

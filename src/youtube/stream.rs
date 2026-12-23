@@ -4,6 +4,10 @@
 //! reproductor, así que la petición se identifica como la aplicación de YouTube para
 //! visionOS, igual que hacen yt-dlp y ytm-rs (de yt-dlp salen los valores). No se prueba con
 //! otras identidades ni con otros trucos: si YouTube la rechaza, se muestra su motivo.
+//!
+//! La respuesta trae la canción de dos formas: un archivo y una lista de trozos (HLS). El archivo
+//! gasta menos, pero desde octubre de 2026 YouTube lo corta en algunas redes después del primer
+//! MiB, cerca de un minuto. Entonces se sigue por los trozos, como hace ytm-rs.
 
 use std::time::{Duration, Instant};
 
@@ -31,6 +35,8 @@ pub struct Stream {
     pub header: u64,
     /// Final del índice, que va detrás y dice dónde está cada fragmento.
     pub index: u64,
+    /// La lista de sus trozos, si la hay.
+    pub parts: Option<Box<str>>,
     pub expires: Instant,
 }
 
@@ -80,6 +86,7 @@ pub fn parse(value: &Value, asked: Instant) -> Result<Stream, Error> {
         duration: number(&format["approxDurationMs"]).map(Duration::from_millis),
         header,
         index,
+        parts: data["hlsManifestUrl"].as_str().map(Box::from),
         expires: asked + lasts.saturating_sub(MARGIN),
     })
 }
@@ -93,6 +100,7 @@ mod tests {
             "playabilityStatus": { "status": "OK" },
             "streamingData": {
                 "expiresInSeconds": "21540",
+                "hlsManifestUrl": "https://a/lista",
                 "adaptiveFormats": [
                     { "itag": 251, "url": "https://a/opus", "contentLength": "9" },
                     { "itag": 140, "url": "https://a/doblada", "audioTrack": { "audioIsDefault": false } },
@@ -111,6 +119,7 @@ mod tests {
         let s = parse(&answer(), now).unwrap();
         assert_eq!((&*s.url, s.size, s.header, s.index), ("https://a/aac", 3_456_789, 722, 1022));
         assert_eq!(s.duration, Some(Duration::from_millis(213_600)));
+        assert_eq!(s.parts.as_deref(), Some("https://a/lista"));
         assert_eq!(s.expires, now + Duration::from_secs(21_480));
     }
 

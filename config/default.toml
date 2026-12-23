@@ -83,7 +83,15 @@ style = "bars"              # "bars", "mirror" (desde el centro), "leds" (segmen
 height = 6                  # filas que ocupa (2-20)
 bar_width = 2               # celdas de cada barra (1-8)
 bar_gap = 1                 # celdas entre barras (0-4)
-fps = 30                    # fotogramas por segundo (5-60): con más, gasta más CPU
+fps = 60                    # fotogramas por segundo (5-240): con más, gasta más CPU. La terminal no enseña
+                            # más de los que da la pantalla
+
+[font]
+# Solo en Windows; en los demás sistemas se cambia en los ajustes de la terminal. En Windows Terminal la
+# usa el perfil "YouTube Music", que crea la aplicación: se ve al cerrar todas las ventanas de la terminal
+# y abrir la aplicación con doble clic.
+name = ""                   # por ejemplo "Cascadia Code"; vacío, el tipo de letra de la terminal
+size = 0                    # tamaño en puntos (6-72); 0, el de la terminal
 
 [cache]
 pages = 20                  # páginas recientes que se guardan en memoria (0-200); 0 la desactiva

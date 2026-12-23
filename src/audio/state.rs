@@ -102,6 +102,12 @@ impl State {
         self.ring.len() < self.format.samples(BUFFER) / 2
     }
 
+    /// Queda algo guardado que va a sonar.
+    fn is_heard(&self) -> bool {
+        let enough = if self.sound == Sound::Playing { 1 } else { self.format.samples(START).max(1) };
+        self.ring.len() >= enough
+    }
+
     fn fits(&self, samples: usize) -> bool {
         self.ring.len() + samples <= self.format.samples(BUFFER)
     }
@@ -214,6 +220,13 @@ impl Shared {
         if s.broken { Wake::Broken } else { Wake::Space }
     }
 
+    /// Espera a que suene lo que queda preparado. Devuelve `false` si antes hay otra cosa que hacer.
+    pub fn drain(&self) -> bool {
+        let waiting = |s: &mut State| s.order.is_none() && !s.broken && s.is_heard();
+        let s = self.changed.wait_while(self.lock(), waiting).expect("sin pánicos");
+        s.order.is_none()
+    }
+
     /// Con la canción entera preparada, espera a que haga falta otra cosa.
     pub fn idle(&self) -> Wake {
         let waiting = |s: &mut State| s.order.is_none() && !s.broken;
@@ -225,14 +238,14 @@ impl Shared {
     /// siguiente llamada.
     pub fn output(&self, out: &mut [f32], send: &dyn Fn(Reply) -> bool) {
         let mut s = self.lock();
-        let was_low = s.is_low();
+        let (was_low, was_heard) = (s.is_low(), s.is_heard());
         s.fill(out);
         if let Some(event) = s.news()
             && send(Reply { id: s.id, event })
         {
             s.told = s.sound;
         }
-        if !was_low && s.is_low() {
+        if (!was_low && s.is_low()) || (was_heard && !s.is_heard()) {
             mem::drop(s);
             self.changed.notify_all();
         }

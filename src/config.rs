@@ -28,6 +28,7 @@ struct Raw {
     player: Player,
     audio: Audio,
     visualizer: Visualizer,
+    font: Font,
     cache: Cache,
     keys: Table,
 }
@@ -74,6 +75,14 @@ pub struct Visualizer {
     pub fps: u32,
 }
 
+/// El tipo de letra: sin nombre, o con tamaño 0, el de la terminal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Font {
+    pub name: String,
+    pub size: u16,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cache {
@@ -90,6 +99,7 @@ pub struct Config {
     pub player: Player,
     pub audio: Audio,
     pub visualizer: Visualizer,
+    pub font: Font,
     pub cache: Cache,
     pub keys: KeyMap,
     /// El archivo; sin él, los cambios duran hasta cerrar la aplicación.
@@ -134,6 +144,7 @@ impl Config {
             player: raw.player,
             audio: raw.audio,
             visualizer: raw.visualizer,
+            font: raw.font,
             cache: raw.cache,
             path: path.map(Path::to_owned),
             text,
@@ -374,12 +385,17 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
         ("visualizer.height", (2..=20).contains(&v.height), "2-20"),
         ("visualizer.bar_width", (1..=8).contains(&v.bar_width), "1-8"),
         ("visualizer.bar_gap", v.bar_gap <= 4, "0-4"),
-        ("visualizer.fps", (5..=60).contains(&v.fps), "5-60"),
+        ("visualizer.fps", (5..=240).contains(&v.fps), "5-240"),
+        ("font.size", raw.font.size == 0 || (6..=72).contains(&raw.font.size), "6-72, o ser 0"),
         ("cache.pages", raw.cache.pages <= 200, "0-200"),
     ] {
         if !ok {
             return Err(format!("{name}: debe estar entre {range}"));
         }
+    }
+    // Windows no admite nombres más largos.
+    if raw.font.name.encode_utf16().count() > 31 || raw.font.name.contains(char::is_control) {
+        return Err("font.name: debe ser el nombre de un tipo de letra".into());
     }
     Ok((raw, theme))
 }

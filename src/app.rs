@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::audio;
-use crate::config::{Config, Setting};
+use crate::config::{Config, Font, Setting};
 use crate::keys::{Action, typed};
 use crate::layout::Row;
 use crate::library::Library;
@@ -241,6 +241,8 @@ pub enum Naming {
     Theme,
     /// Un color, por su posición en `theme::PARTS`.
     Color(usize),
+    /// Lo que vale una fila del menú de personalizar.
+    Value(Look),
 }
 
 #[derive(Debug)]
@@ -317,6 +319,10 @@ pub struct App {
     pub quit: bool,
     /// El archivo que el bucle principal abre en un editor.
     pub edit: Option<PathBuf>,
+    /// El tipo de letra que tiene que poner el bucle principal.
+    pub font: Option<Font>,
+    /// El último que se le ha pedido.
+    asked_font: Font,
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
     pub spectrum: Option<Spectrum>,
     /// Barras del visualizador que caben en pantalla; las fija el dibujo.
@@ -351,6 +357,9 @@ impl App {
         let mut app = Self {
             player: Player::new(&config.player),
             spectrum: config.visualizer.enabled.then(Spectrum::default),
+            // Aunque sea la de siempre: el ejecutable puede haber cambiado de carpeta.
+            font: Some(config.font.clone()),
+            asked_font: config.font.clone(),
             config,
             focus: Focus::Sidebar,
             side: 0,
@@ -452,6 +461,7 @@ impl App {
                     match what {
                         Naming::Theme => self.open_look(Look::NewTheme),
                         Naming::Color(part) => self.open_colors(*part),
+                        Naming::Value(look) => self.open_look(*look),
                         _ => {}
                     }
                     return true;
@@ -599,7 +609,12 @@ impl App {
     fn next_frame(&self, now: Instant) -> Option<Duration> {
         let spectrum = self.spectrum.as_ref().filter(|_| self.room.get() > 0)?;
         let moving = self.player.is_playing() || !spectrum.is_flat();
-        moving.then(|| spectrum.next_frame(Duration::from_secs(1) / self.config.visualizer.fps, now))
+        moving.then(|| spectrum.next_frame(now))
+    }
+
+    /// Si hay algo en pantalla que se dibuja muchas veces por segundo.
+    pub fn is_moving(&self, now: Instant) -> bool {
+        self.next_frame(now).is_some() || self.next_tick(now).is_some()
     }
 
     /// Calcula los fotogramas que ya tocan. `listen` da el sonido y sus muestras por segundo, para
@@ -607,7 +622,8 @@ impl App {
     pub fn animate(&mut self, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) -> bool {
         let due = self.next_frame(now).is_some_and(|wait| wait.is_zero());
         if let Some(spectrum) = self.spectrum.as_mut().filter(|_| due) {
-            spectrum.update(self.room.get(), now, listen);
+            let period = Duration::from_secs(1) / self.config.visualizer.fps;
+            spectrum.update(self.room.get(), period, now, listen);
         }
         self.tick(now) || due
     }
@@ -1140,6 +1156,7 @@ impl App {
         let input = match &what {
             Naming::Rename(playlist) => Input::new(&self.playlist_name(playlist)),
             Naming::Color(part) => Input::new(&self.config.theme.values[*part]),
+            Naming::Value(look) => Input::new(&self.written(*look)),
             _ => Input::default(),
         };
         self.dialog = Some(Dialog::Name { input, what, track });
@@ -1155,13 +1172,18 @@ impl App {
                 self.open_colors(*part);
                 return Ok(());
             }
+            Naming::Value(look) => {
+                self.write(*look, name)?;
+                self.open_look(*look);
+                return Ok(());
+            }
             _ => {}
         }
         if name.is_empty() {
             return Err("Escribe un nombre para la playlist".into());
         }
         let rename = match what {
-            Naming::New | Naming::Theme | Naming::Color(_) => None,
+            Naming::New | Naming::Theme | Naming::Color(_) | Naming::Value(_) => None,
             Naming::Rename(Playlist::Pc(id)) => Some(*id),
             Naming::NewInAccount => {
                 self.ask(Change::Create { name: name.into(), track: track.cloned() });

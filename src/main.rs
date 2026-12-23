@@ -11,7 +11,9 @@ use ytmusic_tui::account::{self, Google, Service, browser};
 use ytmusic_tui::app::{App, Dialog};
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
+use ytmusic_tui::font::{self, Applied};
 use ytmusic_tui::library::Library;
+use ytmusic_tui::timer::Timer;
 use ytmusic_tui::ui::{self, margin};
 use ytmusic_tui::youtube::{self, Client, Reply};
 
@@ -85,6 +87,7 @@ fn start() -> Result<(), String> {
             let result = margin::set(background).and_then(|()| watch_focus(true)).and_then(|()| run(terminal, app));
             let _ = watch_focus(false);
             let _ = margin::reset();
+            font::restore();
             ratatui::restore();
             result
         })
@@ -152,8 +155,17 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     })?;
 
     let mut background = app.config.theme.background;
+    let mut timer = Timer::default();
     let mut redraw = true;
     loop {
+        match app.font.take().map(|new| font::apply(&new)) {
+            Some(Ok(Applied::Later)) => {
+                app.notice =
+                    Some("La letra se verá al cerrar toda la terminal y abrir la aplicación con doble clic".into());
+            }
+            Some(Err(e)) => app.notice = Some(format!("No se ha podido cambiar la letra: {e}")),
+            None | Some(Ok(Applied::Done)) => {}
+        }
         for link in mem::take(&mut app.links) {
             if let Err(e) = browser::open(&link) {
                 app.notice = Some(format!("No se ha podido abrir el navegador: {e}"));
@@ -189,6 +201,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
         app.player.outbox.drain(..).for_each(|command| engine.run(command));
+        timer.set(app.is_moving(now));
         let wait = app.next_update(now);
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,

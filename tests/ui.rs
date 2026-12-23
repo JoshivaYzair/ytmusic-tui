@@ -13,7 +13,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Color;
 use ytmusic_tui::app::{App, Focus, Look};
 use ytmusic_tui::audio::{self, Command, Event};
-use ytmusic_tui::config::Config;
+use ytmusic_tui::config::{Config, Font};
 use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::ui;
@@ -686,7 +686,9 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
             if value == seen[0] {
                 break;
             }
-            assert!(!seen.contains(&value) && seen.len() < 20, "{name}: {seen:?} y {value}");
+            // Letras instaladas puede haber muchas.
+            let few = seen.len() < 20 || look == Look::Font;
+            assert!(!seen.contains(&value) && few, "{name}: {seen:?} y {value}");
             seen.push(value);
             // La altura no da la vuelta.
             if look == Look::BarsHeight {
@@ -704,6 +706,56 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
     assert!(changed.is_empty(), "{changed:#?}");
     let saved = Config::parse(&s.read("config.toml")).unwrap();
     assert_eq!((saved.theme.name.as_str(), saved.visualizer.enabled), ("terminal", false));
+}
+
+#[test]
+fn some_values_can_be_written() {
+    let mut s = Screen::on_disk(100, 30, "[visualizer]\nfps = 50\n");
+    let to = |s: &mut Screen, look: Look| {
+        let row = Look::ALL.iter().position(|(l, _)| *l == look).unwrap();
+        s.press(KeyCode::Home);
+        for _ in 0..row {
+            s.press(KeyCode::Down);
+        }
+    };
+    s.write("o");
+    to(&mut s, Look::Frames);
+    // Las flechas van al siguiente de los suyos aunque se parta de otro.
+    s.press(KeyCode::Right).shows(&["Fotogramas por segundo", " 60 "]).press(KeyCode::Left).shows(&[" 45 "]);
+    s.press(KeyCode::Enter).shows(&["Un número entre 5 y 240"]);
+    let write = |s: &mut Screen, text: &str| {
+        for _ in 0..20 {
+            s.press(KeyCode::Backspace);
+        }
+        s.write(text).press(KeyCode::Enter);
+    };
+    write(&mut s, "999");
+    s.shows(&["visualizer.fps: debe estar entre 5-240", "999"]);
+    write(&mut s, "mil");
+    s.shows(&["Escribe un número"]);
+    write(&mut s, "144");
+    s.shows(&["Personalizar", " 144 "]);
+    assert_eq!(s.read("config.toml"), "[visualizer]\nfps = 144\n");
+    s.press(KeyCode::Enter).press(KeyCode::Esc).shows(&["Personalizar", " 144 "]);
+
+    // La letra es cosa de la terminal, salvo en Windows. Al abrir se pide la que hay guardada.
+    assert_eq!(s.app.font.take(), Some(Font::default()));
+    to(&mut s, Look::Font);
+    s.press(KeyCode::Enter);
+    if !cfg!(windows) {
+        s.shows(&["la letra se cambia en los ajustes de la terminal"]);
+        assert!(s.app.font.is_none());
+        return;
+    }
+    write(&mut s, "Cascadia Code");
+    s.shows(&["Cascadia Code"]);
+    assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 0 }));
+    s.press(KeyCode::Down).press(KeyCode::Right).shows(&["8 puntos"]);
+    assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 8 }));
+    s.press(KeyCode::Up).press(KeyCode::Enter);
+    write(&mut s, &"x".repeat(32));
+    s.shows(&["font.name"]);
+    assert!(s.app.font.is_none());
 }
 
 #[test]

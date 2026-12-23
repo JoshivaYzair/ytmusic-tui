@@ -1,25 +1,30 @@
-//! El archivo de audio de una canción, leído de la red por bloques.
+//! El audio de una canción, leído de la red por bloques.
 //!
 //! Solo hay un bloque en memoria. El archivo es un MP4 en fragmentos de unos 10 segundos con
 //! un índice al principio, así que para saltar a otro punto basta con la cabecera y el
 //! fragmento que toca.
+//!
+//! En algunas redes, YouTube deja de dar el archivo cerca del primer minuto. El resto se lee por
+//! trozos sueltos, que son el mismo audio sin MP4.
 
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use symphonia::core::io::MediaSource;
 
 use super::state::Shared;
-use crate::youtube::{Client, Error, Stream};
+use crate::youtube::{Client, Error, Parts, Stream};
 
 /// Pequeño, para que empiece a sonar cuanto antes: son unos 4 segundos.
 const FIRST_BLOCK: usize = 64 * 1024;
 /// Unos 16 segundos de audio.
 const BLOCK: usize = 256 * 1024;
-/// Esperas antes de volver a pedir un bloque que falló.
-const RETRIES: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(4)];
+/// Milisegundos que se espera cada vez antes de volver a pedir un bloque que falló: algo más de un
+/// minuto en total, lo que puede tardar en volver una conexión.
+const RETRIES: [u64; 8] = [250, 1000, 2000, 4000, 8000, 15_000, 15_000, 15_000];
 /// Más de lo que ocupa la cabecera de cualquier canción normal.
 const MAX_INDEX: u64 = 1024 * 1024;
 
@@ -28,6 +33,8 @@ pub struct Remote {
     shared: Arc<Shared>,
     video: Box<str>,
     pub stream: Stream,
+    /// Los trozos, si YouTube ya no da más del archivo.
+    parts: Option<Parts>,
     /// Cabecera e índice del MP4.
     head: Vec<u8>,
     block: Vec<u8>,
@@ -49,6 +56,7 @@ impl Remote {
             shared,
             video,
             stream,
+            parts: None,
             head: Vec::new(),
             block: Vec::new(),
             block_at: 0,
@@ -77,31 +85,64 @@ impl Remote {
 
     fn fetch(&mut self, at: u64) -> Result<(), Error> {
         let len = (self.next_len as u64).min(self.stream.size - at) as usize;
-        let mut retries = RETRIES.iter();
-        loop {
-            if Instant::now() >= self.stream.expires {
-                self.renew()?;
-            }
-            let error = match self.client.read_audio(&self.stream.url, at, len, &mut self.block) {
-                Ok(()) => break,
-                Err(e) => e,
-            };
-            self.block.clear();
-            let wait = match error {
-                Error::Connection(_) | Error::Timeout | Error::Status(_) => retries.next(),
-                _ => None,
-            };
-            // Si mientras tanto se ha pedido otra cosa, esta ya no interesa.
-            if wait.is_none_or(|w| self.shared.wait_for_orders(*w)) {
-                return Err(error);
-            }
+        // El principio de la canción siempre lo da.
+        let limited = at > 0 && self.client.limited.load(Relaxed);
+        let read = |r: &mut Self| r.client.read_audio(&r.stream.url, at, len, &mut r.block);
+        match self.insist(!limited, read) {
+            Err(Error::Cut(403)) if at > 0 => return Err(self.split().err().unwrap_or(Error::OnlyStart)),
+            done => done?,
         }
         self.block_at = at;
         self.next_len = BLOCK;
         Ok(())
     }
 
-    /// Pide otra dirección para el mismo archivo cuando la que había ha caducado.
+    /// Pasa a leer la canción por trozos.
+    fn split(&mut self) -> Result<(), Error> {
+        self.client.limited.store(true, Relaxed);
+        self.block = Vec::new();
+        self.insist(false, |r| {
+            r.parts = Some(r.list()?);
+            Ok(())
+        })
+    }
+
+    fn list(&self) -> Result<Parts, Error> {
+        self.client.parts(self.stream.parts.as_deref().ok_or(Error::OnlyStart)?)
+    }
+
+    /// Si la canción se está leyendo por trozos.
+    pub fn is_split(&self) -> bool {
+        self.parts.is_some()
+    }
+
+    /// Repite una lectura mientras falle por la red. Con `renew`, si el servidor la rechaza, prueba
+    /// una vez con otra dirección.
+    fn insist(&mut self, mut renew: bool, read: impl Fn(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
+        let mut retries = RETRIES.iter();
+        loop {
+            let ready = if Instant::now() >= self.stream.expires { self.renew() } else { Ok(()) };
+            let Err(error) = ready.and_then(|()| read(self)) else { return Ok(()) };
+            self.block.clear();
+            let wait = match error {
+                Error::Connection(_) | Error::Timeout | Error::Status(_) => retries.next().copied(),
+                // Una dirección solo vale para la conexión con la que se pidió: si ha cambiado, por
+                // ejemplo al pasar de una red a otra, hace falta una nueva.
+                Error::Cut(_) if renew => {
+                    renew = false;
+                    self.stream.expires = Instant::now();
+                    Some(0)
+                }
+                _ => None,
+            };
+            // Si mientras tanto se ha pedido otra cosa, esta ya no interesa.
+            if wait.is_none_or(|ms| self.shared.wait_for_orders(Duration::from_millis(ms))) {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Pide otra dirección para el mismo audio.
     fn renew(&mut self) -> Result<(), Error> {
         let new = self.client.stream(&self.video)?;
         let same = |s: &Stream| (s.size, s.header, s.index);
@@ -109,7 +150,26 @@ impl Remote {
             return Err(Error::Unexpected);
         }
         self.stream = new;
+        if let Some(old) = &self.parts {
+            let new = self.list()?;
+            if new.len() != old.len() {
+                return Err(Error::Unexpected);
+            }
+            self.parts = Some(new);
+        }
         Ok(())
+    }
+
+    /// Lee un trozo entero en `block`. Devuelve `false` si no hay más.
+    fn part(&mut self, part: usize) -> Result<bool, Error> {
+        if self.parts.as_ref().is_none_or(|parts| part >= parts.len()) {
+            return Ok(false);
+        }
+        self.insist(true, |r| {
+            let url = r.parts.as_ref().and_then(|parts| parts.url(part)).ok_or(Error::Unexpected)?;
+            r.client.read_part(url, &mut r.block)
+        })?;
+        Ok(true)
     }
 
     /// En qué byte y en qué momento empieza el fragmento que suena en `at`.
@@ -205,6 +265,77 @@ impl Seek for Body {
     }
 }
 
+/// Lo que lee el decodificador cuando la canción va por trozos: su AAC, uno detrás de otro.
+pub struct Joined {
+    remote: Arc<Mutex<Remote>>,
+    /// El próximo trozo, y por dónde va el que está en `block`.
+    next: usize,
+    at: usize,
+    /// Momento de la canción en el que empieza el primero.
+    pub time: Duration,
+}
+
+impl Joined {
+    pub fn new(remote: &Arc<Mutex<Remote>>, at: Duration) -> Self {
+        let mut r = remote.lock().expect("sin pánicos");
+        r.error = None;
+        r.block.clear();
+        let (next, time) = r.parts.as_ref().map_or((0, Duration::ZERO), |parts| parts.find(at));
+        Self { remote: remote.clone(), next, at: 0, time }
+    }
+}
+
+impl Read for Joined {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let mut remote = self.remote.lock().expect("sin pánicos");
+        while self.at >= remote.block.len() {
+            let start = match remote.part(self.next) {
+                Ok(false) => return Ok(0),
+                Ok(true) => frames(&remote.block).ok_or(Error::NoAudio),
+                Err(e) => Err(e),
+            };
+            self.at = start.map_err(|e| {
+                remote.block.clear();
+                remote.error = Some(e);
+                io::Error::other("red")
+            })?;
+            self.next += 1;
+        }
+        let n = (&remote.block[self.at..]).read(out)?;
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Dónde empieza el AAC de un trozo: detrás de unas etiquetas ID3 que dicen la hora. Si el trozo es
+/// de otro tipo, `None`.
+fn frames(part: &[u8]) -> Option<usize> {
+    let mut at = 0;
+    while part.get(at..at + 3)? == b"ID3" {
+        let tag = part.get(at..at + 10)?;
+        // El tamaño usa siete bits de cada byte; puede haber otros 10 bytes al final.
+        let size = tag[6..].iter().fold(0, |size, byte| (size << 7) | usize::from(byte & 0x7f));
+        at += 10 + size + if tag[5] & 0x10 != 0 { 10 } else { 0 };
+    }
+    matches!(part.get(at..at + 2)?, [0xff, b] if b & 0xf6 == 0xf0).then_some(at)
+}
+
+impl Seek for Joined {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl MediaSource for Joined {
+    fn is_seekable(&self) -> bool {
+        false
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 impl MediaSource for Body {
     // Si se declara que se puede, symphonia recorre el archivo entero antes de empezar.
     fn is_seekable(&self) -> bool {
@@ -219,6 +350,19 @@ impl MediaSource for Body {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_audio_of_a_part_is_behind_its_tags() {
+        let tag = |flags, size: u8| [b"ID3\x04\0".as_slice(), &[flags, 0, 0, 1, size]].concat();
+        let audio = [0xff, 0xf1, 0x50];
+        assert_eq!(frames(&audio), Some(0));
+        assert_eq!(frames(&[tag(0, 2), vec![0; 130], audio.into()].concat()), Some(140));
+        assert_eq!(frames(&[tag(0x10, 2), vec![0; 140], tag(0, 0), vec![0; 128], audio.into()].concat()), Some(288));
+        // Vídeo, un trozo vacío y otro a medias.
+        for part in [&[0x47, 0x40, 0, 0x10][..], &[], &tag(0, 2)] {
+            assert_eq!(frames(part), None);
+        }
+    }
 
     #[test]
     fn the_index_leads_to_each_fragment() {

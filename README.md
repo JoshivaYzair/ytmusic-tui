@@ -21,6 +21,9 @@ pública para clientes como este, así que usa la interna de su web:
   la web no da direcciones que se puedan leer sin su propio reproductor. Es la parte más frágil.
 - Si YouTube rechaza una canción, muestra su motivo y no prueba con otra identidad. No intenta
   saltarse DRM, Premium ni restricciones de edad o región, y no guarda canciones en el disco.
+- En algunas redes, desde octubre de 2026, YouTube deja de dar el archivo de una canción después del
+  primer MiB, cerca de un minuto. Entonces sigue por los trozos (HLS) que YouTube ofrece en la misma
+  respuesta, como hace ytm-rs. Es una forma de rodear ese límite y también puede dejar de servir.
 
 ## Uso
 
@@ -102,7 +105,8 @@ Qué conviene saber:
 
 Con `o` se abre el menú: `←` y `→` cambian lo elegido, se ve al momento y se guarda. Desde ahí se
 cambian el tema y cada color, los bordes, dónde va cada pieza de la pantalla y su tamaño, la forma del
-visualizador y las animaciones. Con `t` se pasa al tema siguiente sin abrir el menú.
+visualizador y su velocidad, las animaciones y, en Windows, el tipo de letra. Lo que es un número o un
+nombre también se puede escribir, con `Enter`. Con `t` se pasa al tema siguiente sin abrir el menú.
 
 Lo mismo y algo más se puede escribir en `config.toml`, que se crea la primera vez que se abre la
 aplicación en `%APPDATA%\ytmusic-tui\` (Linux: `~/.config/ytmusic-tui/`, macOS:
@@ -161,13 +165,30 @@ progreso, el corazón y los del reproductor.
 
 Con `v` aparecen las barras de frecuencias de lo que suena, de graves a agudos, como en
 [cava](https://github.com/karlstav/cava). En `[visualizer]` se cambian su forma (`bars`, `mirror`,
-`leds`, `line`), su altura, el ancho y la separación de las barras y los fotogramas por segundo.
+`leds`, `line`), su altura, el ancho y la separación de las barras y los fotogramas por segundo, de 5 a
+240. Mientras suena algo, el menú dice cuántos salen de verdad. La terminal no enseña más de los que da
+la pantalla, y cada uno gasta: con 30 fotogramas, un 2,5 % de un núcleo; con 60, un 4,2 %; con 144, un
+5,7 %, y con 240, un 8,7 %.
 
 En `[animations]` se activan la marca de la canción que suena y la de carga, con los fotogramas que
 quieras; el giro del degradado del borde; el desplazamiento de los títulos largos, y la aparición de las
 listas. Están apagadas por defecto y solo se mueven mientras algo suena o carga: en pausa no gastan
 nada. Lo que más escribe en la terminal es el borde (unos 100 KB por segundo); `border = false` lo deja
 quieto.
+
+### Tipo de letra
+
+En una consola, las letras las dibuja la terminal, no el programa, así que depende de dónde se abra:
+
+- **Windows Terminal** (la de Windows 11). La aplicación crea un perfil llamado «YouTube Music» con la
+  letra elegida, en un [archivo aparte](https://learn.microsoft.com/windows/terminal/json-fragment-extensions)
+  que Microsoft ofrece para esto; no toca tu configuración. La terminal solo lo lee al arrancar: cierra
+  todas sus ventanas y abre la aplicación con doble clic, o elige ese perfil en el menú de pestañas nuevas.
+  Si la abres escribiendo su nombre en otra pestaña, conserva la letra de esa pestaña.
+- **La consola clásica de Windows**. Cambia al momento, y al salir vuelve la de antes.
+- **Otras terminales, Linux y macOS**. No hay forma común de hacerlo: se cambia en sus ajustes.
+
+En `config.toml` es `[font]`, con `name` y `size`. Vacío y 0 son los de la terminal, y quitan el perfil.
 
 ## Compilar
 
@@ -198,13 +219,16 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `player/`: cola, posición, volumen y modos. Da órdenes al motor de audio y atiende sus avisos.
 - `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
   (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
-  gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
+  gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento. Si falla la
+  red, insiste durante algo más de un minuto antes de dar la canción por perdida.
 - `library.rs`: la biblioteca del PC. Lee cada lista al abrirla; en memoria solo quedan los nombres
   de las playlists y qué canciones tienen «me gusta».
 - `account/`: la cuenta de YouTube, en un hilo que solo existe si se usa. `oauth.rs` pide el permiso
   (OAuth 2.0 con PKCE), `data.rs` habla con la API y `secret.rs` guarda la sesión en el sistema.
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
-  memoria, con la FFT de Symphonia.
+  memoria, con la FFT de Symphonia. `timer.rs` pide a Windows esperas de 1 ms mientras se mueve: sin eso
+  no pasaría de unos 30 fotogramas por segundo.
+- `font.rs`: el tipo de letra, en Windows.
 - `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
   sin tocar las demás líneas del archivo. `theme.rs`, `layout.rs` y `keys.rs`: colores, disposición y
   teclas.
@@ -215,17 +239,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 23-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | |
-| … con todas las animaciones | | | | | 2,1 % | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | |
+| … con todas las animaciones | | | | | 2,1 % | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.

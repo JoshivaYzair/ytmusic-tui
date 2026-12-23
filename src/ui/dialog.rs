@@ -30,10 +30,14 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Rename(_) => "Cambiar el nombre",
                 Naming::Theme => "Nombre del tema",
                 Naming::Color(part) => PARTS[*part].1,
+                Naming::Value(look) => look.name(),
             };
             let hint = match what {
                 Naming::Color(part) if PARTS[*part].2 => "\"#rrggbb\" o un nombre; con comas, un degradado",
                 Naming::Color(_) => "\"#rrggbb\", un nombre como cyan, o reset",
+                Naming::Value(Look::Frames) => "Un número entre 5 y 240",
+                Naming::Value(Look::Font) => "El nombre, como Cascadia Code; vacío, la suya",
+                Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
                 _ => "Enter: guardar · Esc: cancelar",
             };
             let inner = popup(area, buf, app, (50, 1), title, hint);

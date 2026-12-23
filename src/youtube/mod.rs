@@ -5,6 +5,7 @@
 
 mod client;
 mod parse;
+mod playlist;
 mod stream;
 
 use std::collections::VecDeque;
@@ -14,6 +15,7 @@ use std::sync::mpsc::Receiver;
 use crate::model::Item;
 pub use client::Client;
 pub(crate) use client::{agent, error};
+pub use playlist::Parts;
 pub use stream::Stream;
 
 /// Lo que se busca, en el orden de las pestañas de resultados.
@@ -100,6 +102,8 @@ pub enum Error {
     NoAudio,
     /// El servidor de audio rechazó una parte de la canción.
     Cut(u16),
+    /// Lo rechazó a mitad de la canción, también con una dirección nueva.
+    OnlyStart,
     /// Lo que ha fallado con la cuenta, ya explicado.
     Account(String),
 }
@@ -116,6 +120,7 @@ impl fmt::Display for Error {
             Self::Refused(why) => write!(f, "YouTube no permite reproducirla: {why}"),
             Self::NoAudio => f.write_str("YouTube no ofrece esta canción en un formato compatible"),
             Self::Account(why) => f.write_str(why),
+            Self::OnlyStart => f.write_str("YouTube la corta aquí: en tu red solo deja oír el principio (error 403)"),
             Self::Cut(code) => write!(f, "YouTube dejó de enviar el audio (error {code})"),
         }
     }

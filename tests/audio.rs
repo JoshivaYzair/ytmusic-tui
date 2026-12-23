@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,6 +27,14 @@ struct Server {
     errors: Mutex<Vec<u16>>,
     /// A partir de este byte responde 403.
     cut: Mutex<Option<usize>>,
+    /// Las direcciones anteriores a esta ya no valen: responden 403.
+    valid: AtomicUsize,
+    /// La conexión se corta después de enviar estos bytes de cada trozo.
+    breaks: Mutex<Option<usize>>,
+    /// La canción por trozos, si también la ofrece así.
+    parts: Mutex<Vec<Vec<u8>>>,
+    /// Lo que añade al principio de la lista de trozos.
+    note: Mutex<&'static str>,
     lasts: Mutex<Option<u32>>,
     players: Mutex<Vec<Value>>,
     ranges: Mutex<Vec<(usize, usize)>>,
@@ -71,12 +79,21 @@ impl Server {
             let (code, answer) = if line.starts_with("POST /player") {
                 self.players.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
                 (200, self.player(base).to_string().into_bytes())
+            } else if let Some(page) = line.strip_prefix("GET /parts/") {
+                (200, self.part(page.split(' ').next().unwrap(), base))
             } else {
-                self.audio(range.expect("el audio se pide por partes"))
+                let address = line.split(['?', ' ']).nth(2).and_then(|n| n.parse().ok()).unwrap();
+                self.audio(address, range.expect("el audio se pide por partes"))
             };
             let mut out = stream;
             write!(out, "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n", answer.len()).ok()?;
-            out.write_all(&answer).ok()?;
+            match *self.breaks.lock().unwrap() {
+                Some(sent) if code == 206 && sent < answer.len() => {
+                    out.write_all(&answer[..sent]).ok()?;
+                    return None;
+                }
+                _ => out.write_all(&answer).ok()?,
+            }
         }
     }
 
@@ -84,12 +101,14 @@ impl Server {
         if self.refuse.load(Relaxed) {
             return json!({ "playabilityStatus": { "status": "LOGIN_REQUIRED", "reason": "Confirma que no eres un bot" } });
         }
+        let address = self.players.lock().unwrap().len();
         json!({
             "playabilityStatus": { "status": "OK" },
             "streamingData": {
+                "hlsManifestUrl": (!self.parts.lock().unwrap().is_empty()).then(|| format!("{base}parts/main")),
                 "expiresInSeconds": self.lasts.lock().unwrap().unwrap_or(21540).to_string(),
                 "adaptiveFormats": [{
-                    "itag": 140, "url": format!("{base}audio"), "contentLength": SONG.len().to_string(),
+                    "itag": 140, "url": format!("{base}audio?{address}"), "contentLength": SONG.len().to_string(),
                     "approxDurationMs": "30000",
                     "initRange": { "start": "0", "end": "712" }, "indexRange": { "start": "713", "end": "824" },
                 }],
@@ -97,7 +116,27 @@ impl Server {
         })
     }
 
-    fn audio(&self, (from, to): (usize, usize)) -> (u16, Vec<u8>) {
+    fn part(&self, page: &str, base: &str) -> Vec<u8> {
+        let parts = self.parts.lock().unwrap();
+        let list = || {
+            let lines = |i| format!("#EXTINF:{PART},\n{base}parts/{i}\n");
+            format!(
+                "#EXTM3U\n{}\n{}#EXT-X-ENDLIST\n",
+                self.note.lock().unwrap(),
+                (0..parts.len()).map(lines).collect::<String>()
+            )
+        };
+        match page {
+            "main" => format!("#EXTM3U\n#EXT-X-MEDIA:URI=\"{base}parts/list\",TYPE=AUDIO,GROUP-ID=\"234\"\n").into(),
+            "list" => list().into(),
+            part => parts[part.parse::<usize>().unwrap()].clone(),
+        }
+    }
+
+    fn audio(&self, address: usize, (from, to): (usize, usize)) -> (u16, Vec<u8>) {
+        if address < self.valid.load(Relaxed) {
+            return (403, Vec::new());
+        }
         if let Some(code) = self.errors.lock().unwrap().pop() {
             return (code, Vec::new());
         }
@@ -107,6 +146,27 @@ impl Server {
         self.ranges.lock().unwrap().push((from, to));
         (206, SONG[from..=to].to_vec())
     }
+}
+
+/// Paquetes de cada trozo, y lo que duran.
+const PACKETS: usize = 215;
+const PART: f64 = PACKETS as f64 * 1024.0 / RATE as f64;
+
+/// La misma canción como la da YouTube por trozos: una etiqueta y el AAC con cabeceras ADTS.
+fn parts() -> Vec<Vec<u8>> {
+    use symphonia::core::io::MediaSourceStream;
+    let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(SONG)), Default::default());
+    let mut song = symphonia::default::get_probe()
+        .probe(&Default::default(), source, Default::default(), Default::default())
+        .unwrap();
+    let mut frames = Vec::new();
+    while let Some(packet) = song.next_packet().unwrap() {
+        let len = packet.data.len() + 7;
+        // AAC-LC, 44,1 kHz, estéreo, sin CRC.
+        let header = [0xff, 0xf1, 0x50, 0x80 | (len >> 11) as u8, (len >> 3) as u8, (len << 5) as u8 | 0x1f, 0xfc];
+        frames.push([&header, &packet.data[..]].concat());
+    }
+    frames.chunks(PACKETS).map(|part| [b"ID3\x04\0\0\0\0\0\x03abc", &part.concat()[..]].concat()).collect()
 }
 
 #[derive(Default)]
@@ -322,7 +382,7 @@ fn a_refusal_is_told_and_not_insisted_on() {
 }
 
 #[test]
-fn a_short_failure_is_not_heard_and_a_cut_is_explained() {
+fn a_short_failure_is_not_heard() {
     let server = Arc::new(Server::default());
     server.errors.lock().unwrap().extend([503, 500]);
     let b = Bench::with(20, server);
@@ -330,12 +390,96 @@ fn a_short_failure_is_not_heard_and_a_cut_is_explained() {
     b.starts(1);
     assert_eq!(b.event(1), Event::Ended);
 
+    // La red se cae una y otra vez a mitad de cada trozo.
+    let server = Arc::new(Server::default());
+    *server.breaks.lock().unwrap() = Some(20_000);
+    let b = Bench::with(20, server);
+    b.play(1, Duration::ZERO);
+    b.starts(1);
+    assert_eq!(b.event(1), Event::Ended);
+    let secs = loud(&b.heard.lock().unwrap()) as f64 / RATE as f64;
+    assert!((secs - 30.0).abs() < 0.2, "{secs} s");
+}
+
+#[test]
+fn an_address_from_another_network_is_replaced() {
+    let b = Bench::new(20);
+    b.server.valid.store(2, Relaxed);
+    b.play(1, Duration::ZERO);
+    b.starts(1);
+    assert_eq!(b.event(1), Event::Ended);
+    assert_eq!(b.server.players.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_cut_is_explained_after_playing_what_arrived() {
     let server = Arc::new(Server::default());
     *server.cut.lock().unwrap() = Some(100_000);
     let b = Bench::with(20, server);
     b.play(1, Duration::ZERO);
     b.starts(1);
-    assert_eq!(b.event(1), Event::Failed("YouTube dejó de enviar el audio (error 403)".into()));
+    let mut last = b.event(1);
+    // Si el último trozo que pide la salida no se llena del todo, antes avisa de la espera.
+    if last == Event::Buffering {
+        last = b.event(1);
+    }
+    assert_eq!(last, Event::Failed(ONLY_START.into()));
+    // Solo se prueba otra dirección una vez: si YouTube no quiere, no se insiste.
+    assert_eq!(b.server.players.lock().unwrap().len(), 2);
+    // Los primeros 64 KB, a unos 6 KB por segundo.
+    let secs = loud(&b.heard.lock().unwrap()) as f64 / RATE as f64;
+    assert!((9.0..11.0).contains(&secs), "{secs} s");
+}
+
+const ONLY_START: &str = "YouTube la corta aquí: en tu red solo deja oír el principio (error 403)";
+
+#[test]
+fn a_cut_song_goes_on_by_parts() {
+    let server = Arc::new(Server::default());
+    *server.cut.lock().unwrap() = Some(100_000);
+    *server.parts.lock().unwrap() = parts();
+    let b = Bench::with(20, server);
+    b.play(1, Duration::ZERO);
+    b.starts(1);
+    assert_eq!(b.event(1), Event::Ended);
+    let sound = b.heard.lock().unwrap().clone();
+    let first = sound.iter().position(|x| x.abs() > 0.001).unwrap();
+    let sound = &sound[first..];
+    let secs = loud(sound) as f64 / RATE as f64;
+    assert!((secs - 30.0).abs() < 0.1, "{secs} s");
+    for (at, hertz) in [(5, 440.0), (15, 880.0), (25, 1320.0)] {
+        assert_tone(&sound[at * RATE..(at + 1) * RATE], hertz);
+    }
+    // El cambio, cerca del segundo 10, no se oye: ni un salto en la onda.
+    let steps = |from: f64, to: f64| {
+        let sound = &sound[(from * RATE as f64) as usize..(to * RATE as f64) as usize];
+        sound.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    };
+    assert!(steps(10.2, 19.8) < steps(15.0, 16.0) * 1.1, "{} {}", steps(10.2, 19.8), steps(15.0, 16.0));
+    assert_eq!(b.server.players.lock().unwrap().len(), 2);
+
+    // La siguiente ya no pierde tiempo en pedir otra dirección, y se puede saltar a cualquier punto.
+    b.play(2, 22 * S);
+    assert!(b.starts(2).abs_diff(22 * S) < S / 10);
+    assert_tone(&b.listen(0.5), 1320.0);
+    b.engine.run(Command::Seek { id: 3, at: 12 * S });
+    assert!(b.starts(3).abs_diff(12 * S) < S / 10);
+    assert_tone(&b.listen(0.5), 880.0);
+    assert_eq!(b.server.players.lock().unwrap().len(), 3);
+}
+
+#[test]
+fn encrypted_or_strange_parts_are_not_played() {
+    let video = vec![vec![0x47; 188]];
+    for (note, parts) in [("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"https://a\"", parts()), ("", video)] {
+        let server = Arc::new(Server::default());
+        *server.cut.lock().unwrap() = Some(100_000);
+        (*server.parts.lock().unwrap(), *server.note.lock().unwrap()) = (parts, note);
+        let b = Bench::with(20, server);
+        b.play(1, 20 * S);
+        let no = "YouTube no ofrece esta canción en un formato compatible";
+        assert_eq!(b.event(1), Event::Failed(no.into()));
+    }
 }
 
 #[test]

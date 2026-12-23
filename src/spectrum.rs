@@ -39,6 +39,11 @@ pub struct Spectrum {
     bars: Vec<Bar>,
     loudest: f32,
     last: Option<Instant>,
+    /// Cuándo toca el próximo fotograma.
+    due: Option<Instant>,
+    /// Los fotogramas dibujados desde un momento, y los que salieron en el último segundo.
+    drawn: Option<(Instant, u32)>,
+    rate_seen: u32,
 }
 
 impl Default for Spectrum {
@@ -54,6 +59,9 @@ impl Default for Spectrum {
             bars: Vec::new(),
             loudest: QUIET,
             last: None,
+            due: None,
+            drawn: None,
+            rate_seen: 0,
         }
     }
 }
@@ -70,12 +78,35 @@ impl Spectrum {
     }
 
     /// Cuánto falta para el próximo fotograma.
-    pub fn next_frame(&self, period: Duration, now: Instant) -> Duration {
-        self.last.map_or(Duration::ZERO, |last| (last + period).saturating_duration_since(now))
+    pub fn next_frame(&self, now: Instant) -> Duration {
+        self.due.map_or(Duration::ZERO, |due| due.saturating_duration_since(now))
     }
 
-    /// Calcula un fotograma de `count` barras. `listen` da el sonido y sus muestras por segundo.
-    pub fn update(&mut self, count: usize, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) {
+    /// Fotogramas por segundo que salen de verdad; 0, si todavía no se sabe.
+    pub fn frames_per_second(&self) -> u32 {
+        self.rate_seen
+    }
+
+    /// Elige cuándo toca el siguiente. Se cuenta desde que tocaba este, no desde que se dibujó: así
+    /// los retrasos no se suman. Si el retraso es de más de un fotograma, los perdidos no se recuperan.
+    fn schedule(&mut self, period: Duration, now: Instant) {
+        let next = self.due.map_or(now, |due| due + period);
+        self.due = Some(if next > now { next } else { now + period });
+        // Una pausa no cuenta como fotogramas lentos.
+        let paused = self.last.is_none_or(|last| now - last > Duration::from_millis(500));
+        let (since, count) = self.drawn.filter(|_| !paused).unwrap_or((now, 0));
+        self.drawn = Some((since, count + 1));
+        let time = (now - since).as_secs_f32();
+        if time >= 1.0 {
+            self.rate_seen = (count as f32 / time).round() as u32;
+            self.drawn = Some((now, 1));
+        }
+    }
+
+    /// Calcula un fotograma de `count` barras; el siguiente toca dentro de `period`. `listen` da el
+    /// sonido y sus muestras por segundo.
+    pub fn update(&mut self, count: usize, period: Duration, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) {
+        self.schedule(period, now);
         let rate = listen(&mut self.samples);
         if (count, rate) != (self.bars.len(), self.rate) {
             self.rate = rate;
@@ -151,7 +182,7 @@ mod tests {
     }
 
     fn after(s: &mut Spectrum, frames: u32, start: Instant, listen: impl Fn(&mut [f32]) -> u32) -> Instant {
-        (0..frames).for_each(|i| s.update(40, start + FRAME * i, &listen));
+        (0..frames).for_each(|i| s.update(40, FRAME, start + FRAME * i, &listen));
         start + FRAME * frames
     }
 
@@ -175,6 +206,24 @@ mod tests {
         assert!(!s.is_flat() && s.heights().all(|h| h < 0.95));
         after(&mut s, 25, now, silence);
         assert!(s.is_flat());
+    }
+
+    #[test]
+    fn late_frames_do_not_slow_it_down() {
+        let mut s = Spectrum::default();
+        let period = Duration::from_secs(1) / 60;
+        let (start, mut now, mut frames) = (Instant::now(), Instant::now(), 0);
+        while now < start + Duration::from_secs(3) {
+            s.update(40, period, now, silence);
+            frames += 1;
+            // Cada vez se despierta tarde, como hace el sistema.
+            now += s.next_frame(now) + Duration::from_micros(1500);
+        }
+        assert!((179..=181).contains(&frames) && s.frames_per_second() == 60, "{frames} {}", s.frames_per_second());
+        // Tras una pausa no intenta dibujar los que faltan.
+        now += Duration::from_secs(10);
+        s.update(40, period, now, silence);
+        assert_eq!((s.next_frame(now), s.frames_per_second()), (period, 60));
     }
 
     #[test]
