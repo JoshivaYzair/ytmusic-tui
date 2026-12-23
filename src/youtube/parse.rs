@@ -237,7 +237,7 @@ mod tests {
                 format!("{} | {} | {} | {:?}", t.title, t.artist, t.album, t.duration.map(|d| d.as_secs()))
             }
             Item::Collection(c) => format!("{:?} {} | {}", c.kind, c.title, c.detail),
-            Item::NewPlaylist => unreachable!("no viene de YouTube Music"),
+            Item::Menu(_) => unreachable!("no viene de YouTube Music"),
         };
         page.items.iter().map(line).collect()
     }

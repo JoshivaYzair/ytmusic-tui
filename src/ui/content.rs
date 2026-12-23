@@ -2,7 +2,6 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
-use super::dialog::NEW;
 use super::{panel, put, row_style, scroll};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
@@ -124,11 +123,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         };
         // Cada grupo empieza a contar en 1.
         let number = items[..=i].iter().rev().take_while(|i| !matches!(i, Item::Heading(_)));
-        let number = number.filter(|i| !matches!(i, Item::NewPlaylist)).count();
+        let number = number.filter(|i| !matches!(i, Item::Menu(_))).count();
         match &items[i] {
             Item::Heading(title) => put(buf, inner.x + 1, y, inner.width - 1, title, style),
             Item::Collection(c) => line(number, false, [&c.title, &c.detail, "", c.kind.label()]),
-            Item::NewPlaylist => line(0, false, [NEW, "", "", ""]),
+            Item::Menu(menu) => line(0, false, [menu.label(), "", "", ""]),
             Item::Track(t) => {
                 let playing = app.player.track().is_some_and(|p| p.id == t.id);
                 track(app, t, |cells| line(number, playing, cells));

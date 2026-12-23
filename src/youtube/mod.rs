@@ -13,6 +13,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::model::Item;
 pub use client::Client;
+pub(crate) use client::{agent, error};
 pub use stream::Stream;
 
 /// Lo que se busca, en el orden de las pestañas de resultados.
@@ -40,11 +41,29 @@ pub enum Request {
         search: bool,
         token: Box<str>,
     },
+    /// Algo de la cuenta conectada: lo atiende `account`, no este cliente.
+    Mine {
+        what: Mine,
+        token: Option<Box<str>>,
+    },
+}
+
+/// Lo que se puede ver de la cuenta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mine {
+    Playlists,
+    Subscriptions,
+    /// Las canciones de una playlist suya, por su identificador.
+    Songs(Box<str>),
 }
 
 impl Request {
     pub fn home() -> Self {
         Self::Browse("FEmusic_home".into())
+    }
+
+    pub fn mine(what: Mine) -> Self {
+        Self::Mine { what, token: None }
     }
 
     pub fn explore() -> Self {
@@ -53,6 +72,9 @@ impl Request {
 
     /// La continuación de la página que devolvió esta petición.
     pub fn more(&self, token: Box<str>) -> Self {
+        if let Self::Mine { what, .. } = self {
+            return Self::Mine { what: what.clone(), token: Some(token) };
+        }
         Self::More { search: matches!(self, Self::Search { .. } | Self::More { search: true, .. }), token }
     }
 }
@@ -78,6 +100,8 @@ pub enum Error {
     NoAudio,
     /// El servidor de audio rechazó una parte de la canción.
     Cut(u16),
+    /// Lo que ha fallado con la cuenta, ya explicado.
+    Account(String),
 }
 
 impl fmt::Display for Error {
@@ -91,16 +115,19 @@ impl fmt::Display for Error {
             Self::Unexpected => f.write_str("Respuesta desconocida: puede que YouTube Music haya cambiado"),
             Self::Refused(why) => write!(f, "YouTube no permite reproducirla: {why}"),
             Self::NoAudio => f.write_str("YouTube no ofrece esta canción en un formato compatible"),
+            Self::Account(why) => f.write_str(why),
             Self::Cut(code) => write!(f, "YouTube dejó de enviar el audio (error {code})"),
         }
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub struct Job {
     pub id: u32,
     pub request: Request,
 }
 
+#[derive(Debug)]
 pub struct Reply {
     pub id: u32,
     pub result: Result<Page, Error>,

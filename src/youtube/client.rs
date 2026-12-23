@@ -30,17 +30,7 @@ impl Default for Client {
 impl Client {
     /// Usa otra dirección en vez de la de YouTube. Es para las pruebas.
     pub fn at(api: &str) -> Self {
-        let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
-        let config = Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .https_only(api.starts_with("https:"))
-            // Una con la API y otra con el servidor de audio.
-            .max_idle_connections(2)
-            .max_idle_connections_per_host(1)
-            .build();
-        Self { agent: config.into(), api: api.into(), visitor: OnceLock::new() }
+        Self { agent: agent(api.starts_with("https:")), api: api.into(), visitor: OnceLock::new() }
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
@@ -107,7 +97,22 @@ impl Client {
     }
 }
 
-fn error(e: ureq::Error) -> Error {
+/// Con el TLS del sistema. `https_only` solo es falso en las pruebas.
+pub fn agent(https_only: bool) -> Agent {
+    let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
+    let config = Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(TIMEOUT))
+        .http_status_as_error(false)
+        .https_only(https_only)
+        // Una con la API y otra con el servidor de audio.
+        .max_idle_connections(2)
+        .max_idle_connections_per_host(1)
+        .build();
+    config.into()
+}
+
+pub fn error(e: ureq::Error) -> Error {
     match e {
         ureq::Error::Timeout(_) => Error::Timeout,
         ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => Error::Timeout,
@@ -123,6 +128,7 @@ fn body(request: &Request, version: &str) -> (&'static str, Value) {
         Request::More { search, token } => {
             (if *search { "search" } else { "browse" }, json!({ "continuation": token }))
         }
+        Request::Mine { .. } => unreachable!("lo atiende `account`"),
     };
     // `hl` decide el idioma de los textos que lee `parse`, y con qué palabras.
     body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": version, "hl": "es" } });

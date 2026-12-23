@@ -34,6 +34,8 @@ pub enum CollectionKind {
     Playlist,
     /// Una playlist creada en la aplicación; su identificador es un número.
     Own,
+    /// Una playlist de la cuenta conectada, que se puede cambiar.
+    Mine,
 }
 
 impl CollectionKind {
@@ -41,7 +43,7 @@ impl CollectionKind {
         match self {
             Self::Album => "Álbum",
             Self::Artist => "Artista",
-            Self::Playlist | Self::Own => "Playlist",
+            Self::Playlist | Self::Own | Self::Mine => "Playlist",
         }
     }
 }
@@ -62,8 +64,30 @@ pub enum Item {
     Heading(Box<str>),
     Track(Arc<Track>),
     Collection(Arc<Collection>),
-    /// Abre el cuadro para crear una playlist.
+    /// Una fila que hace algo en vez de mostrar música.
+    Menu(Menu),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    /// Donde está la lista en la que aparece: en este PC o en la cuenta.
     NewPlaylist,
+    Connect,
+    Disconnect,
+    MyPlaylists,
+    MySubscriptions,
+}
+
+impl Menu {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewPlaylist => "+ Nueva playlist",
+            Self::Connect => "+ Conectar tu cuenta de YouTube",
+            Self::Disconnect => "Desconectar la cuenta",
+            Self::MyPlaylists => "Playlists de tu cuenta",
+            Self::MySubscriptions => "Suscripciones",
+        }
+    }
 }
 
 /// `3:07`, `1:02:45`.

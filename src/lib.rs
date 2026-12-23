@@ -3,6 +3,7 @@
 //! `App` guarda el estado y solo cambia con acciones; `ui` lo dibuja sin modificarlo
 //! (salvo el desplazamiento de las listas); `main` espera eventos y decide cuándo dibujar.
 
+pub mod account;
 pub mod app;
 pub mod audio;
 pub mod config;

@@ -7,6 +7,7 @@ use std::{env, io, mem, thread};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ytmusic_tui::account::{self, Google, Service, browser};
 use ytmusic_tui::app::App;
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
@@ -75,6 +76,7 @@ enum Message {
     Terminal(io::Result<Event>),
     Network(Reply),
     Audio(audio::Reply),
+    Account(account::Reply),
 }
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
@@ -87,6 +89,10 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
     // La salida de sonido no puede esperar: si el canal está lleno, lo intenta más tarde.
     let news = tx.clone();
     let engine = Engine::new(client.clone(), app.player.volume, move |r| news.try_send(Message::Audio(r)).is_ok())?;
+    // El hilo de la cuenta se crea la primera vez que hace falta.
+    let mut service: Option<Service> = None;
+    let news = tx.clone();
+    app.account = account::is_connected(&Google::default());
     let (pages, replies) = (app.config.cache.pages, tx.clone());
     thread::Builder::new()
         .name("red".into())
@@ -105,11 +111,29 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
 
     let mut background = app.config.theme.background;
     let mut redraw = true;
-    while !app.quit {
+    loop {
         for setting in mem::take(&mut app.unsaved) {
             if let Some(Err(e)) = config.map(|path| config::save(path, &setting)) {
                 app.notice = Some(format!("El cambio no se ha podido guardar: {e}"));
             }
+        }
+        for link in mem::take(&mut app.links) {
+            if let Err(e) = browser::open(&link) {
+                app.notice = Some(format!("No se ha podido abrir el navegador: {e}"));
+            }
+        }
+        for job in app.accounts.drain(..) {
+            let service = match &mut service {
+                Some(service) => service,
+                none => {
+                    let news = news.clone();
+                    none.insert(Service::new(Google::default(), move |r| news.send(Message::Account(r)).is_ok())?)
+                }
+            };
+            service.run(job);
+        }
+        if app.quit {
+            break;
         }
         if background != app.config.theme.background {
             background = app.config.theme.background;
@@ -142,6 +166,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
             redraw |= match ev {
                 Message::Network(reply) => app.receive(reply),
                 Message::Audio(reply) => app.hear(reply, Instant::now()),
+                Message::Account(reply) => app.hear_account(reply),
                 // Windows también avisa al soltar la tecla.
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),
@@ -155,6 +180,10 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
         }
         // Una tecla sin efecto no puede tapar un cambio de tiempo que ya tocaba.
         redraw |= wait.is_some_and(|w| now.elapsed() >= w);
+    }
+    // Un cambio en la cuenta pedido justo antes de salir también llega.
+    if let Some(service) = service {
+        service.finish();
     }
     Ok(())
 }

@@ -4,9 +4,9 @@ Cliente de YouTube Music para la terminal, en Rust, ligero y sin navegador.
 
 ![Pantalla principal](docs/captura.png)
 
-**Estado: Fase 4, primera parte.** Busca, muestra y reproduce canciones de YouTube Music sin
-iniciar sesión, y guarda en tu PC tus playlists, tus «me gusta», el historial y los álbumes,
-artistas y playlists que elijas. Falta la segunda parte: entrar en tu cuenta de YouTube Music.
+**Estado: Fase 4.** Busca, muestra y reproduce canciones de YouTube Music sin iniciar sesión, y
+guarda en tu PC tus playlists, tus «me gusta», el historial y los álbumes, artistas y playlists que
+elijas. Si conectas tu cuenta, también ve y cambia tus «me gusta» y tus playlists de YouTube.
 
 ## Antes de usarlo
 
@@ -63,6 +63,37 @@ son: para escucharlas hace falta Internet.
 Todo está en la carpeta `library`, junto al archivo de configuración: un archivo de texto por
 lista, con una línea JSON por elemento. Para hacer una copia de seguridad, copia la carpeta. Cada
 lista admite 5000 canciones, y el historial muestra las 200 últimas.
+
+### Tu cuenta de YouTube
+
+Es opcional y usa la [API oficial de Google](https://developers.google.com/youtube/v3). Google pide
+que cada persona use su propio proyecto, que es gratis; solo hay que crearlo una vez. En «Your
+Library», elige «+ Conectar tu cuenta de YouTube» y sigue los cuatro pasos:
+
+1. Se abre la [página de Google para uso personal](https://console.cloud.google.com/auth/overview/personal?clientType=desktop):
+   acepta las condiciones, continúa y descarga el archivo JSON. Google no lo vuelve a mostrar.
+2. Vuelve a la aplicación y pulsa Enter: lo encuentra en Descargas. Si está en otro sitio,
+   arrástralo hasta la ventana.
+3. Se abre la página de YouTube Data API v3 de tu proyecto: pulsa «Habilitar».
+4. Se abre la página para entrar con tu cuenta y dar permiso. Después puedes borrar el archivo.
+
+![Guardar una canción en la cuenta](docs/cuenta.png)
+
+Con la cuenta conectada:
+
+- «Your Library» muestra tus «me gusta» (solo la música), tus playlists y tus suscripciones.
+- `l` marca también en tu cuenta. `g`, `d` y `e` funcionan con tus playlists de YouTube como con las
+  del PC; las que se crean son privadas.
+
+Qué conviene saber:
+
+- La API no da los álbumes guardados ni el historial de YouTube Music.
+- Google da 10 000 puntos al día a cada proyecto. Ver una lista cuesta de 1 a 10; cada cambio, unos
+  50: unos 200 cambios al día.
+- La aplicación no ve tu contraseña. El permiso solo sirve para YouTube, y se retira con
+  «Desconectar la cuenta» o en [tu cuenta de Google](https://myaccount.google.com/connections).
+- La sesión la guarda el Administrador de credenciales de Windows, cifrada con tu usuario, y nunca
+  se escribe en un archivo. En Linux y macOS todavía no se guarda: dura hasta cerrar la aplicación.
 
 ## Configuración
 
@@ -125,6 +156,8 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento.
 - `library.rs`: la biblioteca del PC. Lee cada lista al abrirla; en memoria solo quedan los nombres
   de las playlists y qué canciones tienen «me gusta».
+- `account/`: la cuenta de YouTube, en un hilo que solo existe si se usa. `oauth.rs` pide el permiso
+  (OAuth 2.0 con PKCE), `data.rs` habla con la API y `secret.rs` guarda la sesión en el sistema.
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
   memoria, con la FFT de Symphonia.
 - `keys.rs`, `theme.rs`, `config.rs`: teclas, temas y archivo TOML.
@@ -135,19 +168,19 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.4.0 | Objetivo |
+| | Fase 1 | Fase 2 | Fase 3 | Fase 4 | Objetivo |
 |---|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 16,9 MB | 20-40 MB |
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 20-40 MB |
 | RAM durante la reproducción | | | 23,7 MB | | menos de 70 MB |
 | CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
 | CPU durante la reproducción | | | 1,8 % de un núcleo | | |
 | CPU con el visualizador (30 fotogramas/s) | | | 3,2 % de un núcleo | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 3,8 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 394 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2144 / 1969 KB | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | |
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
-abrir una lista de 5000 canciones, unos 4 ms.
+abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).
 
 La reproducción se midió con un servidor local que imita a YouTube y PulseAudio, no con canciones
 reales: YouTube rechaza las peticiones de audio desde el servidor donde se desarrolla. En Windows

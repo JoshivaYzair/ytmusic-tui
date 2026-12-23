@@ -1,24 +1,30 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
+mod account;
+
 use std::cell::Cell;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
+use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::audio;
 use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
 use crate::library::Library;
-use crate::model::{Collection, CollectionKind, Item, Track};
+use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
 use crate::spectrum::Spectrum;
-use crate::youtube::{Error, Filter, Job, Page, Reply, Request};
+use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request};
+pub use account::{Choice, Connect, Step};
 
 const MAX_DEPTH: usize = 16;
-/// Letras que admite un cuadro de texto.
+/// Letras que admite un cuadro de texto, y el que pide un archivo.
 const MAX_TEXT: usize = 100;
+const MAX_PATH: usize = 260;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -92,6 +98,21 @@ impl List {
             Err(e) => self.load = Load::Failed(e),
         }
     }
+
+    /// La petición de lo que falta por cargar, si falta algo y no está ya pedido.
+    fn next(&mut self, last_id: &mut u32) -> Option<Job> {
+        if matches!(self.load, Load::Loading(_)) {
+            return None;
+        }
+        let request = match &self.more {
+            Some(token) => self.request.more(token.clone()),
+            None if self.items.is_empty() => self.request.clone(),
+            None => return None,
+        };
+        *last_id = last_id.wrapping_add(1);
+        self.load = Load::Loading(*last_id);
+        Some(Job { id: *last_id, request })
+    }
 }
 
 #[derive(Debug)]
@@ -162,6 +183,12 @@ impl View {
         let (after, before) = ((at..items.len()).find(is_row), (0..=at).rev().find(is_row));
         self.selected = if down { after.or(before) } else { before.or(after) }.unwrap_or(0);
     }
+
+    /// Deja la selección en una fila que exista cuando han cambiado.
+    fn clamp(&mut self) {
+        self.selected = self.selected.min(self.items().map_or(0, <[Item]>::len).saturating_sub(1));
+        self.skip_headings(true);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,13 +204,36 @@ pub enum Focus {
 pub enum Dialog {
     /// Con la primera línea visible.
     Help(Cell<usize>),
-    /// Pide el nombre de una playlist: de una nueva, que puede empezar con una canción, o el
-    /// nuevo de una que ya existe.
-    Name { input: Input, rename: Option<u32>, track: Option<Arc<Track>> },
-    /// En qué playlist guardar una canción. La fila 0 crea una nueva.
+    /// Pide el nombre de una playlist. Una nueva puede empezar con una canción.
+    Name { input: Input, what: Naming, track: Option<Arc<Track>> },
+    /// En qué playlist guardar una canción: las filas son las de `App::choices`.
     Pick { track: Arc<Track>, selected: usize, offset: Cell<usize> },
-    /// Pregunta antes de borrar una playlist.
-    Delete { id: u32, songs: usize },
+    /// Pregunta antes de algo que no se puede deshacer.
+    Confirm { title: &'static str, question: String, accept: &'static str, what: Confirmed },
+    /// Los pasos para conectar la cuenta.
+    Connect(Connect),
+}
+
+/// Una playlist que se puede cambiar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Playlist {
+    /// En este PC, con su número.
+    Pc(u32),
+    Account(Arc<Collection>),
+}
+
+/// Para qué se pide un nombre.
+#[derive(Debug, Clone)]
+pub enum Naming {
+    New,
+    NewInAccount,
+    Rename(Playlist),
+}
+
+#[derive(Debug)]
+pub enum Confirmed {
+    Delete(Playlist),
+    Disconnect,
 }
 
 /// Texto de un cuadro; el cursor cuenta caracteres, no bytes.
@@ -206,7 +256,8 @@ impl Input {
         &self.text[..self.byte(self.cursor)]
     }
 
-    fn key(&mut self, ev: &KeyEvent) -> bool {
+    /// Atiende una tecla sin pasar de `max` letras.
+    fn key(&mut self, ev: &KeyEvent, max: usize) -> bool {
         let len = self.text.chars().count();
         match ev.code {
             KeyCode::Left => self.cursor = self.cursor.saturating_sub(1),
@@ -221,7 +272,7 @@ impl Input {
                 self.text.remove(self.byte(self.cursor));
             }
             _ => match typed(ev) {
-                Some(c) if len < MAX_TEXT => {
+                Some(c) if len < max => {
                     self.text.insert(self.byte(self.cursor), c);
                     self.cursor += 1;
                 }
@@ -259,6 +310,16 @@ pub struct App {
     pub room: Cell<usize>,
     /// Peticiones que el bucle principal manda al hilo de red.
     pub outbox: Vec<Job>,
+    /// Si hay una cuenta conectada.
+    pub account: bool,
+    /// Encargos que el bucle principal manda al hilo de la cuenta.
+    pub accounts: Vec<AccountJob>,
+    /// Páginas que el bucle principal abre en el navegador.
+    pub links: Vec<String>,
+    /// Donde el navegador deja lo que descarga.
+    pub downloads: Option<PathBuf>,
+    /// Las playlists de la cuenta entre las que se elige al guardar una canción.
+    mine: Option<List>,
     last_id: u32,
 }
 
@@ -282,6 +343,11 @@ impl App {
             unsaved: Vec::new(),
             room: Cell::new(0),
             outbox: Vec::new(),
+            account: false,
+            accounts: Vec::new(),
+            links: Vec::new(),
+            downloads: std::env::home_dir().map(|home| home.join("Downloads")),
+            mine: None,
             last_id: 0,
         };
         app.open_section(Section::Home);
@@ -324,7 +390,7 @@ impl App {
             (KeyCode::Esc | KeyCode::Tab | KeyCode::Down, _) => self.focus = Focus::Content,
             (KeyCode::Enter, _) => self.search(),
             (_, Some(Action::Quit)) if typed(ev).is_none() => self.quit = true,
-            _ => return self.input.key(ev),
+            _ => return self.input.key(ev, MAX_TEXT),
         }
         true
     }
@@ -332,7 +398,12 @@ impl App {
     /// Atiende una tecla con un cuadro abierto, que llega cerrado: aquí se decide si sigue.
     fn dialog_key(&mut self, mut dialog: Dialog, ev: &KeyEvent, action: Option<Action>, now: Instant) -> bool {
         // Si las letras son texto, solo mandan las teclas que no escriben nada.
-        let action = action.filter(|_| !matches!(dialog, Dialog::Name { .. }) || typed(ev).is_none());
+        let writing = match &dialog {
+            Dialog::Name { .. } => true,
+            Dialog::Connect(connect) => connect.step == Step::File,
+            _ => false,
+        };
+        let action = action.filter(|_| !writing || typed(ev).is_none());
         if action == Some(Action::Quit) {
             self.quit = true;
             return true;
@@ -347,46 +418,58 @@ impl App {
                 Some(action) => return self.act(action, now),
                 None => {}
             },
-            Dialog::Name { input, rename, track } => match ev.code {
+            Dialog::Name { input, what, track } => match ev.code {
                 KeyCode::Esc => return true,
                 KeyCode::Enter => {
-                    let (name, rename, track) = (input.text.trim().to_owned(), *rename, track.take());
-                    if let Err(why) = self.name(&name, rename, track.as_deref()) {
+                    let name = input.text.trim().to_owned();
+                    if let Err(why) = self.name(&name, what, track.as_ref()) {
                         self.notice = Some(why);
                         // Lo escrito no se pierde.
-                        let input = std::mem::take(input);
-                        self.dialog = Some(Dialog::Name { input, rename, track });
+                        self.dialog = Some(dialog);
                     }
                     return true;
                 }
                 _ => {
-                    input.key(ev);
+                    input.key(ev, MAX_TEXT);
                 }
             },
-            Dialog::Pick { track, selected, .. } => match action {
-                Some(Action::Up) => *selected = selected.saturating_sub(1),
-                Some(Action::Down) => *selected = (*selected + 1).min(self.library.playlists().len()),
-                Some(Action::First | Action::PageUp) => *selected = 0,
-                Some(Action::Last | Action::PageDown) => *selected = self.library.playlists().len(),
+            Dialog::Pick { track, selected, .. } => {
+                let choices = self.choices();
+                let last = choices.len() - 1;
+                match action {
+                    Some(Action::Up) => *selected = selected.saturating_sub(1),
+                    Some(Action::Down) => *selected = (*selected + 1).min(last),
+                    Some(Action::First | Action::PageUp) => *selected = 0,
+                    Some(Action::Last | Action::PageDown) => *selected = last,
+                    Some(Action::Back) => return true,
+                    Some(Action::Select) => {
+                        let track = track.clone();
+                        match &choices[(*selected).min(last)] {
+                            Choice::New => self.ask_name(Naming::New, Some(track)),
+                            Choice::NewInAccount => self.ask_name(Naming::NewInAccount, Some(track)),
+                            Choice::In(playlist) => self.add_to(playlist, &track),
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            Dialog::Confirm { what, .. } => match action {
                 Some(Action::Back) => return true,
                 Some(Action::Select) => {
-                    let track = track.clone();
-                    match selected.checked_sub(1).and_then(|i| self.library.playlists().get(i)) {
-                        Some(playlist) => self.add_to(playlist.id, &track),
-                        None => self.ask_name(None, Some(track)),
+                    match what {
+                        Confirmed::Delete(playlist) => self.delete(playlist),
+                        Confirmed::Disconnect => self.disconnect(),
                     }
                     return true;
                 }
                 _ => {}
             },
-            Dialog::Delete { id, .. } => match action {
-                Some(Action::Back) => return true,
-                Some(Action::Select) => {
-                    self.delete(*id);
-                    return true;
-                }
-                _ => {}
-            },
+            Dialog::Connect(_) => {
+                let Dialog::Connect(connect) = dialog else { return true };
+                self.connect_key(connect, ev);
+                return true;
+            }
         }
         self.dialog = Some(dialog);
         true
@@ -513,19 +596,13 @@ impl App {
 
     /// Pide lo que falta por cargar de la lista que se está viendo.
     fn load(&mut self) {
-        let id = self.last_id.wrapping_add(1);
-        let Some(list) = self.view_mut().list_mut() else { return };
-        if matches!(list.load, Load::Loading(_)) {
-            return;
+        let view = self.views.last_mut().expect("siempre hay una vista");
+        let Some(job) = view.list_mut().and_then(|l| l.next(&mut self.last_id)) else { return };
+        if matches!(job.request, Request::Mine { .. }) {
+            self.accounts.push(AccountJob::Page(job));
+        } else {
+            self.outbox.push(job);
         }
-        let request = match &list.more {
-            Some(token) => list.request.more(token.clone()),
-            None if list.items.is_empty() => list.request.clone(),
-            None => return,
-        };
-        list.load = Load::Loading(id);
-        self.last_id = id;
-        self.outbox.push(Job { id, request });
     }
 
     fn load_more(&mut self) -> bool {
@@ -541,6 +618,16 @@ impl App {
     /// Entrega una respuesta a la lista que la pidió, si sigue abierta. Devuelve si se ve.
     pub fn receive(&mut self, reply: Reply) -> bool {
         let wanted = |l: &&mut List| matches!(l.load, Load::Loading(id) if id == reply.id);
+        if let Some(list) = self.mine.as_mut().filter(wanted) {
+            list.receive(reply.result);
+            if let Load::Failed(e) = &list.load {
+                self.notice = Some(e.to_string());
+                self.mine = None;
+            } else if list.more.is_some() {
+                self.load_choices();
+            }
+            return true;
+        }
         for (depth, view) in self.views.iter_mut().rev().enumerate() {
             let list = match &mut view.content {
                 Content::List(list) => Some(list).filter(wanted),
@@ -596,7 +683,10 @@ impl App {
                 let c = c.clone();
                 self.open(&c);
             }
-            Some(Item::NewPlaylist) => self.ask_name(None, None),
+            Some(Item::Menu(menu)) => {
+                let menu = *menu;
+                self.menu(menu);
+            }
             Some(Item::Heading(_)) | None => {}
         }
     }
@@ -604,6 +694,11 @@ impl App {
     fn open(&mut self, c: &Collection) {
         if let Some(id) = own_id(c) {
             self.open_own(id);
+            return;
+        }
+        if c.kind == CollectionKind::Mine {
+            let title = if &*c.id == LIKES { c.title.clone() } else { own_title(&c.title) };
+            self.open_mine(&title, Mine::Songs(c.id.clone()));
             return;
         }
         let title = format!("{}: {}", c.kind.label(), c.title);
@@ -671,17 +766,18 @@ impl App {
                     detail: "En este PC".into(),
                 }))
             });
-            std::iter::once(Item::NewPlaylist).chain(own).chain(saved(CollectionKind::Playlist))
+            std::iter::once(Item::Menu(Menu::NewPlaylist)).chain(own).chain(saved(CollectionKind::Playlist))
         };
         let group = |title: &str, rows: Vec<Item>| {
             let title = (!rows.is_empty()).then(|| Item::Heading(title.into()));
             title.into_iter().chain(rows)
         };
         match section {
-            Section::Playlists => playlists().collect(),
+            Section::Playlists => playlists().chain(self.account.then_some(Item::Menu(Menu::MyPlaylists))).collect(),
             Section::Albums => saved(CollectionKind::Album).collect(),
             Section::Artists => saved(CollectionKind::Artist).collect(),
-            _ => group("Playlists", playlists().collect())
+            _ => group("Tu cuenta de YouTube", self.account_rows())
+                .chain(group("Playlists", playlists().collect()))
                 .chain(group("Álbumes", saved(CollectionKind::Album).collect()))
                 .chain(group("Artistas", saved(CollectionKind::Artist).collect()))
                 .collect(),
@@ -691,7 +787,10 @@ impl App {
     /// Pone al día las vistas abiertas de la biblioteca cuando cambia lo que muestran.
     fn refresh(&mut self) {
         let mut views = std::mem::take(&mut self.views);
-        views.retain(|v| !matches!(v.content, Content::Own(id, _) if self.library.playlist(id).is_none()));
+        views.retain(|v| match v.content {
+            Content::Own(id, _) => self.library.playlist(id).is_some(),
+            _ => self.account || v.mine().is_none(),
+        });
         for view in &mut views {
             match &mut view.content {
                 Content::Library(section, items) => *items = self.library_rows(*section),
@@ -703,8 +802,7 @@ impl App {
                 }
                 _ => continue,
             }
-            view.selected = view.selected.min(view.items().map_or(0, <[Item]>::len).saturating_sub(1));
-            view.skip_headings(true);
+            view.clamp();
         }
         self.views = views;
         self.side = self.side.min(Section::ALL.len() + self.library.playlists().len() - 1);
@@ -803,10 +901,24 @@ impl App {
             self.notice = Some("Elige una canción en el panel central para marcarla".into());
             return;
         };
-        let on = !self.library.is_liked(&track.id);
-        let done = self.library.like(&track, on);
+        // Las de la cuenta pueden no estar marcadas en este PC.
+        let liked = self.library.is_liked(&track.id) || self.in_likes();
+        self.set_like(&track, !liked);
+    }
+
+    /// Si se está viendo la lista de me gusta de la cuenta.
+    fn in_likes(&self) -> bool {
+        matches!(self.view().mine(), Some(Mine::Songs(id)) if &**id == LIKES)
+    }
+
+    /// Marca una canción, o le quita la marca, en este PC y en la cuenta.
+    fn set_like(&mut self, track: &Arc<Track>, on: bool) {
+        let done = if self.library.is_liked(&track.id) == on { Ok(()) } else { self.library.like(track, on) };
         let text = if on { "♥" } else { "Ya no te gusta:" };
         self.report(done, format!("{text} {}", track.title));
+        if self.account {
+            self.accounts.push(AccountJob::Change(Change::Like { track: track.clone(), on }));
+        }
     }
 
     /// Muestra `text` o, si no se ha podido guardar, por qué.
@@ -841,14 +953,27 @@ impl App {
         }
     }
 
-    /// La playlist propia a la que se refiere un atajo: la seleccionada o la que está abierta.
-    fn own_playlist(&self) -> Option<u32> {
+    /// La playlist que se puede cambiar a la que se refiere un atajo: la seleccionada o la que
+    /// está abierta.
+    fn playlist(&self) -> Option<Playlist> {
         if self.focus == Focus::Sidebar {
-            return self.side_playlist();
+            return self.side_playlist().map(Playlist::Pc);
         }
-        match self.view().content {
-            Content::Own(id, _) => Some(id),
-            _ => self.selected_collection().and_then(|c| own_id(c)),
+        if let Content::Own(id, _) = self.view().content {
+            return Some(Playlist::Pc(id));
+        }
+        let collection = self.selected_collection().or(self.open_playlist())?;
+        match collection.kind {
+            CollectionKind::Own => own_id(collection).map(Playlist::Pc),
+            CollectionKind::Mine if &*collection.id != LIKES => Some(Playlist::Account(collection.clone())),
+            _ => None,
+        }
+    }
+
+    fn playlist_name(&self, playlist: &Playlist) -> Box<str> {
+        match playlist {
+            Playlist::Pc(id) => self.library.playlist(*id).map(|p| p.name.clone()).unwrap_or_default(),
+            Playlist::Account(c) => c.title.clone(),
         }
     }
 
@@ -868,12 +993,22 @@ impl App {
                 self.report(done, format!("Quitada de la playlist: {}", track.title));
                 self.refresh();
             }
-            _ if self.own_playlist().is_some() => {
-                let Some(id) = self.own_playlist() else { return };
-                let songs = self.library.songs(id).map_or(0, |s| s.len());
-                self.dialog = Some(Dialog::Delete { id, songs });
+            Content::List(_) if self.view().mine().is_some() && self.selected_track().is_some() => {
+                let Some(track) = self.selected_track().cloned() else { return };
+                if self.in_likes() {
+                    self.set_like(&track, false);
+                } else if let Some(playlist) = self.open_playlist().map(|c| c.id.clone()) {
+                    self.ask(Change::Remove { playlist, track });
+                }
             }
-            Content::Library(..) if self.selected_collection().is_some() => self.save(),
+            _ if self.playlist().is_some() => {
+                let Some(playlist) = self.playlist() else { return };
+                self.ask_delete(playlist);
+            }
+            // Los me gusta de la cuenta no se pueden quitar enteros.
+            Content::Library(..) if self.selected_collection().is_some_and(|c| c.kind != CollectionKind::Mine) => {
+                self.save();
+            }
             _ => {
                 self.notice =
                     Some("Aquí no hay nada que quitar: abre la cola, una playlist tuya o la biblioteca".into())
@@ -881,8 +1016,30 @@ impl App {
         }
     }
 
-    fn delete(&mut self, id: u32) {
-        let name = self.library.playlist(id).map(|p| p.name.clone()).unwrap_or_default();
+    fn ask_delete(&mut self, playlist: Playlist) {
+        let name = self.playlist_name(&playlist);
+        let has = match &playlist {
+            Playlist::Account(c) => format!("Está en tu cuenta y tiene {}.", c.detail),
+            Playlist::Pc(id) => match self.library.songs(*id).map_or(0, |s| s.len()) {
+                0 => "Está vacía.".into(),
+                1 => "Tiene 1 canción.".into(),
+                n => format!("Tiene {n} canciones."),
+            },
+        };
+        self.dialog = Some(Dialog::Confirm {
+            title: "Borrar playlist",
+            question: format!("¿Borrar «{name}»? {has} No se puede deshacer."),
+            accept: "borrar",
+            what: Confirmed::Delete(playlist),
+        });
+    }
+
+    fn delete(&mut self, playlist: &Playlist) {
+        let id = match playlist {
+            Playlist::Pc(id) => *id,
+            Playlist::Account(c) => return self.ask(Change::Delete(c.clone())),
+        };
+        let name = self.playlist_name(playlist);
         let done = self.library.delete(id);
         self.report(done, format!("Playlist borrada: {name}"));
         self.refresh();
@@ -892,8 +1049,8 @@ impl App {
     /// playlist, en la biblioteca.
     fn save(&mut self) {
         if let Some(collection) = self.selected_collection().cloned() {
-            if collection.kind == CollectionKind::Own {
-                self.notice = Some("Esta playlist ya está en tu biblioteca".into());
+            if matches!(collection.kind, CollectionKind::Own | CollectionKind::Mine) {
+                self.notice = Some("Esta playlist ya es tuya".into());
                 return;
             }
             let done = self.library.toggle_saved(&collection);
@@ -908,10 +1065,15 @@ impl App {
             return;
         };
         self.dialog = Some(Dialog::Pick { track, selected: 0, offset: Cell::new(0) });
+        self.load_choices();
     }
 
-    fn add_to(&mut self, id: u32, track: &Track) {
-        let name = self.library.playlist(id).map(|p| p.name.clone()).unwrap_or_default();
+    fn add_to(&mut self, playlist: &Playlist, track: &Arc<Track>) {
+        let id = match playlist {
+            Playlist::Pc(id) => *id,
+            Playlist::Account(c) => return self.ask(Change::Add { playlist: c.clone(), track: track.clone() }),
+        };
+        let name = self.playlist_name(playlist);
         let done = self.library.add(id, track);
         let text = if matches!(done, Ok(false)) { "Ya estaba en" } else { "Añadida a" };
         self.report(done.map(|_| ()), format!("{text} {name}: {}", track.title));
@@ -919,23 +1081,37 @@ impl App {
     }
 
     fn rename(&mut self) {
-        match self.own_playlist() {
-            Some(id) => self.ask_name(Some(id), None),
+        match self.playlist() {
+            Some(playlist) => self.ask_name(Naming::Rename(playlist), None),
             None => self.notice = Some("Elige una de tus playlists para cambiarle el nombre".into()),
         }
     }
 
-    fn ask_name(&mut self, rename: Option<u32>, track: Option<Arc<Track>>) {
-        let old = rename.and_then(|id| self.library.playlist(id));
-        let input = Input::new(old.map_or("", |p| &p.name));
-        self.dialog = Some(Dialog::Name { input, rename, track });
+    fn ask_name(&mut self, what: Naming, track: Option<Arc<Track>>) {
+        let input = match &what {
+            Naming::Rename(playlist) => Input::new(&self.playlist_name(playlist)),
+            _ => Input::default(),
+        };
+        self.dialog = Some(Dialog::Name { input, what, track });
     }
 
     /// Crea una playlist, con una canción si se da, o cambia el nombre de otra.
-    fn name(&mut self, name: &str, rename: Option<u32>, track: Option<&Track>) -> Result<(), String> {
+    fn name(&mut self, name: &str, what: &Naming, track: Option<&Arc<Track>>) -> Result<(), String> {
         if name.is_empty() {
             return Err("Escribe un nombre para la playlist".into());
         }
+        let rename = match what {
+            Naming::New => None,
+            Naming::Rename(Playlist::Pc(id)) => Some(*id),
+            Naming::NewInAccount => {
+                self.ask(Change::Create { name: name.into(), track: track.cloned() });
+                return Ok(());
+            }
+            Naming::Rename(Playlist::Account(c)) => {
+                self.ask(Change::Rename { playlist: c.clone(), name: name.into() });
+                return Ok(());
+            }
+        };
         if self.library.playlists().iter().any(|p| &*p.name == name && Some(p.id) != rename) {
             return Err(format!("Ya tienes una playlist que se llama {name}"));
         }
@@ -943,7 +1119,7 @@ impl App {
         let Some(id) = rename else {
             let id = self.library.create(name).map_err(fail)?;
             match track {
-                Some(track) => self.add_to(id, track),
+                Some(track) => self.add_to(&Playlist::Pc(id), track),
                 None => {
                     self.notice = Some(format!("Playlist creada: {name}"));
                     self.refresh();

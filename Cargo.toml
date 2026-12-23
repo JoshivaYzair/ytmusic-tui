@@ -1,6 +1,6 @@
 [package]
 name = "ytmusic-tui"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -20,6 +20,14 @@ ureq = { version = "3.6.0", default-features = false, features = ["native-tls-no
 symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "aac"] }
 # Salida de sonido del sistema. En Windows, el propio sistema adapta la frecuencia de muestreo.
 cpal = "0.18.2"
+# Para conectar la cuenta: el código que pide Google (PKCE) y números al azar del sistema.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+getrandom = "0.4.4"
+sha2 = { version = "0.11.3", default-features = false }
+
+# Ya viene con crossterm. Administrador de credenciales y abrir el navegador.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.release]
 opt-level = 3
