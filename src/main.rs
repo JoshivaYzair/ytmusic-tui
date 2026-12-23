@@ -7,14 +7,17 @@ use std::{env, io, mem, thread};
 
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::SetTitle;
 use ytmusic_tui::account::{self, Google, Service, browser};
 use ytmusic_tui::app::{App, Dialog};
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
-use ytmusic_tui::font::{self, Applied};
 use ytmusic_tui::library::Library;
+use ytmusic_tui::pictures;
 use ytmusic_tui::timer::Timer;
 use ytmusic_tui::ui::{self, margin};
+use ytmusic_tui::window;
 use ytmusic_tui::youtube::{self, Client, Reply};
 
 const USAGE: &str = "\
@@ -69,10 +72,20 @@ fn start() -> Result<(), String> {
         },
         None => Config::parse("")?,
     };
+    let mut trouble = None;
+    if config.window.own {
+        match window::open() {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => trouble = Some(format!("No se ha podido abrir la ventana propia: {e}")),
+        }
+    }
     // Todo lo que guarda la aplicación está en la misma carpeta.
     let library = Library::open(path.as_ref().map(|p| p.with_file_name("library")));
     let background = config.theme.background;
     let mut app = App::new(config, library);
+    app.own_window = window::is_own();
+    app.notice = trouble;
     if let (Some(e), Some(folder)) = (problem, path.as_ref().and_then(|p| p.parent())) {
         let text = format!(
             "{e} · Mientras tanto se usan los valores por defecto. El archivo está en {}; al arreglarlo, los cambios \
@@ -87,7 +100,7 @@ fn start() -> Result<(), String> {
             let result = margin::set(background).and_then(|()| watch_focus(true)).and_then(|()| run(terminal, app));
             let _ = watch_focus(false);
             let _ = margin::reset();
-            font::restore();
+            window::restore();
             ratatui::restore();
             result
         })
@@ -104,7 +117,6 @@ fn watch_focus(_: bool) -> io::Result<()> {
 #[cfg(not(windows))]
 fn watch_focus(on: bool) -> io::Result<()> {
     use ratatui::crossterm::event::{DisableFocusChange, EnableFocusChange};
-    use ratatui::crossterm::execute;
     if !on {
         return execute!(io::stdout(), DisableFocusChange);
     }
@@ -122,6 +134,7 @@ enum Message {
     Network(Reply),
     Audio(audio::Reply),
     Account(account::Reply),
+    Picture(pictures::Reply),
 }
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
@@ -136,6 +149,9 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     let engine = Engine::new(client.clone(), app.player.volume, move |r| news.try_send(Message::Audio(r)).is_ok())?;
     // El hilo de la cuenta se crea la primera vez que hace falta.
     let mut service: Option<Service> = None;
+    // El de las imágenes, también.
+    let mut pictures = None;
+    let images = client.clone();
     let news = tx.clone();
     app.account = account::is_connected(&Google::default());
     let (pages, replies) = (app.config.cache.pages, tx.clone());
@@ -154,17 +170,21 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         }
     })?;
 
+    if app.own_window {
+        execute!(io::stdout(), SetTitle("YouTube Music"))?;
+    }
     let mut background = app.config.theme.background;
     let mut timer = Timer::default();
     let mut redraw = true;
     loop {
-        match app.font.take().map(|new| font::apply(&new)) {
-            Some(Ok(Applied::Later)) => {
-                app.notice =
-                    Some("La letra se verá al cerrar toda la terminal y abrir la aplicación con doble clic".into());
+        if let Some(Err(e)) = app.font.take().map(|new| window::apply(&new)) {
+            app.notice = Some(format!("No se ha podido cambiar la letra: {e}"));
+        }
+        if mem::take(&mut app.reopen) {
+            match window::open() {
+                Ok(opened) => app.quit |= opened,
+                Err(e) => app.notice = Some(format!("No se ha podido abrir la ventana propia: {e}")),
             }
-            Some(Err(e)) => app.notice = Some(format!("No se ha podido cambiar la letra: {e}")),
-            None | Some(Ok(Applied::Done)) => {}
         }
         for link in mem::take(&mut app.links) {
             if let Err(e) = browser::open(&link) {
@@ -187,8 +207,8 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         if app.quit {
             break;
         }
-        if background != app.config.theme.background {
-            background = app.config.theme.background;
+        if background != app.margin() {
+            background = app.margin();
             margin::set(background)?;
         }
         let now = Instant::now();
@@ -197,6 +217,19 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
             terminal.draw(|frame| ui::draw(frame, &app, now))?;
         }
         redraw = false;
+        for wanted in app.ask_pictures() {
+            let jobs = match &mut pictures {
+                Some(jobs) => jobs,
+                none => {
+                    let (jobs, inbox) = mpsc::channel();
+                    let (client, news) = (images.clone(), news.clone());
+                    let work = move || pictures::serve(&client, &inbox, |r| news.send(Message::Picture(r)).is_ok());
+                    thread::Builder::new().name("imágenes".into()).stack_size(512 * 1024).spawn(work)?;
+                    none.insert(jobs)
+                }
+            };
+            jobs.send(wanted).map_err(|_| io::ErrorKind::BrokenPipe)?;
+        }
         for job in app.outbox.drain(..) {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
@@ -220,6 +253,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
                 Message::Network(reply) => app.receive(reply),
                 Message::Audio(reply) => app.hear(reply, Instant::now()),
                 Message::Account(reply) => app.hear_account(reply),
+                Message::Picture(reply) => app.picture(reply),
                 // Windows también avisa al soltar la tecla.
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),

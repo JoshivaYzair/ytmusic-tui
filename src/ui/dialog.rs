@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{field, framed, put, row_style, scroll};
+use super::{field, fill, framed, put, row_style, scroll};
 use crate::app::{App, Choice, Dialog, Look, Naming, Playlist, Step};
 use crate::keys::Action;
 use crate::model::Menu;
@@ -37,6 +37,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Color(_) => "\"#rrggbb\", un nombre como cyan, o reset",
                 Naming::Value(Look::Frames) => "Un número entre 5 y 240",
                 Naming::Value(Look::Font) => "El nombre, como Cascadia Code; vacío, la suya",
+                Naming::Value(Look::Background) => "La ruta de un JPG, PNG o GIF; vacío, ninguna",
+                Naming::Value(Look::Strength) => "Un número entre 5 y 100",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
                 _ => "Enter: guardar · Esc: cancelar",
             };
@@ -117,7 +119,7 @@ fn list<'a>(
     let first = scroll(offset, selected, area.height as usize, rows);
     for (y, i) in (area.y..area.bottom()).zip(first..rows) {
         let style = row_style(&app.config.theme, i == selected, true, false);
-        buf.set_style(Rect { y, height: 1, ..area }, style);
+        fill(Rect { y, height: 1, ..area }, buf, style);
         let (left, right) = row(i);
         // El de la derecha cede el sitio: puede ser un degradado largo.
         let room = area.width.saturating_sub(3);
@@ -152,6 +154,7 @@ fn text(
 /// Un cuadro centrado para `width`×`height` celdas de contenido, si caben. Devuelve el interior.
 fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), title: &str, hint: &str) -> Rect {
     let theme = &app.config.theme;
+    let right = area.right();
     let (width, height) = (area.width.min(width + 2), area.height.min(height + 2));
     let area = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
     Clear.render(area, buf);
@@ -161,7 +164,12 @@ fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), t
     let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
     let inner = framed(area, buf, app, borders, "", true);
     put(buf, area.x + 2, area.y, area.width - 4, &format!(" {title} "), theme.title(true));
-    put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {hint} "), theme.notice);
+    // Un aviso puede ser más largo que el cuadro.
+    let (hint, width) = match &app.notice {
+        Some(notice) => (notice.as_str(), right - area.x - 4),
+        None => (hint, area.width - 4),
+    };
+    put(buf, area.x + 2, area.bottom() - 1, width, &format!(" {hint} "), theme.notice);
     inner
 }
 

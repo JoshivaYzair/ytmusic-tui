@@ -104,9 +104,10 @@ Qué conviene saber:
 ![Menú de personalizar](docs/personalizar.png)
 
 Con `o` se abre el menú: `←` y `→` cambian lo elegido, se ve al momento y se guarda. Desde ahí se
-cambian el tema y cada color, los bordes, dónde va cada pieza de la pantalla y su tamaño, la forma del
-visualizador y su velocidad, las animaciones y, en Windows, el tipo de letra. Lo que es un número o un
-nombre también se puede escribir, con `Enter`. Con `t` se pasa al tema siguiente sin abrir el menú.
+cambian el tema y cada color, el fondo, la portada, los bordes, dónde va cada pieza de la pantalla y su
+tamaño, la forma del visualizador y su velocidad, las animaciones y, en Windows, la ventana y el tipo de
+letra. Lo que es un número o un nombre también se puede escribir, con `Enter`. Con `t` se pasa al tema
+siguiente sin abrir el menú.
 
 Lo mismo y algo más se puede escribir en `config.toml`, que se crea la primera vez que se abre la
 aplicación en `%APPDATA%\ytmusic-tui\` (Linux: `~/.config/ytmusic-tui/`, macOS:
@@ -148,11 +149,12 @@ Para compartirlo basta con pasar el archivo. En [ejemplos](ejemplos) hay dos par
 ![El tema atardecer](docs/atardecer.png)
 
 Se aplican por capas: los valores por defecto, los del tema y, encima, los de `config.toml`. Por eso un
-tema puede llevar `[theme]`, `[layout]`, `[symbols]`, `[animations]` y `[visualizer]`, y lo que se elige
-en el menú gana siempre.
+tema puede llevar `[theme]`, `[layout]`, `[symbols]`, `[animations]`, `[visualizer]` y `[background]`, y lo
+que se elige en el menú gana siempre.
 
 Los temas con fondo propio piden a la terminal que pinte también su margen (OSC 11) y se lo devuelven
-al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos.
+al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos. Si tiene una imagen de
+fondo, el margen se queda con ella: elige el fondo de la terminal en el menú, o la ventana propia.
 
 ### Disposición y símbolos
 
@@ -176,19 +178,38 @@ listas. Están apagadas por defecto y solo se mueven mientras algo suena o carga
 nada. Lo que más escribe en la terminal es el borde (unos 100 KB por segundo); `border = false` lo deja
 quieto.
 
-### Tipo de letra
+### Portada y fondo
 
-En una consola, las letras las dibuja la terminal, no el programa, así que depende de dónde se abra:
+![Una imagen de fondo y la portada](docs/fondo.png)
 
-- **Windows Terminal** (la de Windows 11). La aplicación crea un perfil llamado «YouTube Music» con la
-  letra elegida, en un [archivo aparte](https://learn.microsoft.com/windows/terminal/json-fragment-extensions)
-  que Microsoft ofrece para esto; no toca tu configuración. La terminal solo lo lee al arrancar: cierra
-  todas sus ventanas y abre la aplicación con doble clic, o elige ese perfil en el menú de pestañas nuevas.
-  Si la abres escribiendo su nombre en otra pestaña, conserva la letra de esa pestaña.
-- **La consola clásica de Windows**. Cambia al momento, y al salir vuelve la de antes.
-- **Otras terminales, Linux y macOS**. No hay forma común de hacerlo: se cambia en sus ajustes.
+Debajo de la barra lateral se ve la portada de lo que suena, si hay sitio: en las canciones, el centro
+cuadrado de la miniatura que da YouTube, y en los vídeos, la miniatura entera. Se quita en el menú o con
+`show_covers = false` en `[ui]`.
 
-En `config.toml` es `[font]`, con `name` y `size`. Vacío y 0 son los de la terminal, y quitan el perfil.
+Detrás de todo puede haber una imagen JPG o PNG, o un GIF. Pon los archivos en la carpeta `fondos`, junto a
+`config.toml`, y elige uno en la fila «Imagen de fondo» del menú; con `Enter` se puede escribir la ruta de
+otro sitio. En `[background]` se cambia también cuánto se nota y a cuántos fotogramas va un GIF, que solo
+se mueve mientras suena algo.
+
+Las imágenes se dibujan con caracteres, cuatro puntos por celda, para que se vean en cualquier terminal: con
+la letra más pequeña salen más nítidas. Los vídeos no valen: habría que decodificarlos todo el rato, y eso
+gasta mucho más que la música. Un trozo corto convertido a GIF hace lo mismo.
+
+En la fila «Fondo» se elige entre el del tema y el de la terminal, que deja los demás colores del tema.
+
+### Ventana propia y tipo de letra
+
+Dentro de una terminal, la letra, el margen y la imagen de fondo que tenga son cosa de la terminal, y un
+programa no los puede cambiar. En Windows, la fila «Ventana propia» del menú abre la aplicación en una
+ventana suya: ahí todo el fondo es de la aplicación, y el tipo de letra y su tamaño se cambian al momento,
+en sus filas del menú. Con `Enter` se abre ya, y la música se para; las flechas lo dejan para la próxima
+vez. En `config.toml` son `[window]` y `[font]`.
+
+Esa ventana es la consola clásica de Windows (`conhost.exe`), que viene con el sistema. Sus letras se
+dibujan de una forma más sencilla que en Windows Terminal. Si no se puede abrir, la aplicación sigue en la
+terminal y dice por qué.
+
+En las demás terminales, en Linux y en macOS, la letra se cambia en los ajustes de cada terminal.
 
 ## Compilar
 
@@ -228,7 +249,10 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
   memoria, con la FFT de Symphonia. `timer.rs` pide a Windows esperas de 1 ms mientras se mueve: sin eso
   no pasaría de unos 30 fotogramas por segundo.
-- `font.rs`: el tipo de letra, en Windows.
+- `pictures.rs`: el hilo que prepara la portada y el fondo, que solo existe si hacen falta; de cada imagen
+  queda en memoria lo que ocupa en pantalla (16 MB como mucho en un GIF). `image.rs` las lee y las convierte
+  en caracteres.
+- `window.rs`: la ventana propia y el tipo de letra, en Windows.
 - `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
   sin tocar las demás líneas del archivo. `theme.rs`, `layout.rs` y `keys.rs`: colores, disposición y
   teclas.
@@ -239,20 +263,34 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 23-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | |
-| … con todas las animaciones | | | | | 2,1 % | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
+
+Con la 0.8.0, lo que añaden las imágenes mientras suena algo:
+
+| | CPU de un núcleo | RAM | Bytes por segundo a la terminal |
+|---|---:|---:|---:|
+| Sin portada ni fondo | 2,0 % | 24,8 MB | 38 |
+| Con portada | 2,2 % | 25,2 MB | 38 |
+| Con portada e imagen de fondo | 2,2 % | 25,0 MB | 73 |
+| … y un GIF a 10 fotogramas/s | 2,8 % | 26,2 MB | 54 000 |
+| Imagen de fondo y visualizador a 60 | 5,4 % | 30,4 MB | 6 700 |
+| En pausa, con cualquiera de ellos | 0,00 % | 30,4 MB | 0 |
+
+Eso es lo que gasta la aplicación; dibujar un GIF también le da trabajo a la terminal. Leer JPG, PNG y GIF
+añade unos 600 KB al ejecutable.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{animated, loading, panel, put, row_style, scroll};
+use super::{animated, fill, loading, panel, put, row_style, scroll};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::layout::Column;
@@ -118,7 +118,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         let mut line = |number: usize, playing: bool, cells: [&str; 4]| {
             let style = row_style(theme, selected, active, playing);
             if selected && active {
-                buf.set_style(Rect { y, height: 1, ..list }, style);
+                fill(Rect { y, height: 1, ..list }, buf, style);
             }
             let mut number = if number > 0 { number.to_string() } else { String::new() };
             let marked;

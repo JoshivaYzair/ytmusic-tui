@@ -136,7 +136,7 @@ impl Theme {
         let ink = |color| Style::new().fg(color).remove_modifier(Modifier::DIM);
         // El color de la terminal se atenúa: el gris de su paleta no sirve, porque en algunas es
         // igual que el fondo.
-        let dim = if dim == Color::Reset { Style::new().add_modifier(Modifier::DIM) } else { ink(dim) };
+        let dim = if dim == Color::Reset { Style::new().fg(text).add_modifier(Modifier::DIM) } else { ink(dim) };
         let style = |i: usize, name: &str| match name {
             "background" => Ok(ink(background)),
             "text" => Ok(ink(text)),
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn the_terminal_theme_never_sets_a_background_or_a_text_color() {
         let t = theme("");
-        assert_eq!((t.background, t.text, t.dim().fg), (Color::Reset, Color::Reset, None));
+        assert_eq!((t.background, t.text, t.dim().fg), (Color::Reset, Color::Reset, Some(Color::Reset)));
         assert_eq!(t.selected.bg, Some(Color::Reset));
         assert!(!t.strong().add_modifier.contains(Modifier::BOLD));
     }

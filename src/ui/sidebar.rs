@@ -3,10 +3,14 @@ use std::cell::Cell;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::{panel, put, row_style, scroll};
+use super::{fill, panel, put, row_style, scroll, split_y};
 use crate::app::{App, Focus, Section};
 
-/// Las secciones y, debajo, las playlists propias. Si no caben los dos cuadros, van en uno.
+/// Filas de la portada más pequeña que se enseña.
+const MIN_COVER: u16 = 4;
+
+/// Las secciones y, debajo, las playlists propias y la portada de lo que suena. Si no caben los dos
+/// cuadros de listas, van en uno.
 pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let theme = &app.config.theme;
     let active = app.focus == Focus::Sidebar;
@@ -22,7 +26,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
             let selected = i == app.side;
             let style = row_style(theme, selected, active, false);
             if selected && active {
-                buf.set_style(Rect { y, height: 1, ..inner }, style);
+                fill(Rect { y, height: 1, ..inner }, buf, style);
             }
             put(buf, inner.x, y, 2, if selected { &app.config.symbols.selected } else { " " }, style);
             put(buf, inner.x + 2, y, inner.width.saturating_sub(2), name(i), style);
@@ -31,6 +35,17 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     };
     let split = sections as u16 + 2;
     let all = sections + playlists.len();
+    let mut area = area;
+    if let Some(track) = app.player.track().filter(|_| app.config.ui.show_covers) {
+        let width = area.width.saturating_sub(2);
+        let whole = if track.album.is_empty() { (width * 9 + 16) / 32 } else { width / 2 };
+        let height = whole.min(area.height.saturating_sub(split + 2));
+        if height >= MIN_COVER {
+            let below;
+            (area, below) = split_y(area, area.height - height - 2);
+            cover(below, buf, app);
+        }
+    }
     if area.height < split + 3 {
         list(area, buf, "Library", 0..all, &app.side_offset);
         return;
@@ -40,5 +55,18 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let inner = list(bottom, buf, "Playlists", sections..all, &app.lists_offset);
     if playlists.is_empty() {
         put(buf, inner.x + 2, inner.y, inner.width - 2, "Ninguna todavía", theme.dim());
+    }
+}
+
+/// La portada, centrada en su cuadro.
+fn cover(area: Rect, buf: &mut Buffer, app: &App) {
+    let inner = panel(area, buf, app, "", false);
+    app.pictures.cover_room.set((inner.width, inner.height));
+    if let Some(picture) = app.cover() {
+        let (width, height) = (picture.width.min(inner.width), picture.height().min(inner.height));
+        let (x, y) = (inner.x + (inner.width - width) / 2, inner.y + (inner.height - height) / 2);
+        picture.draw(Rect { x, y, width, height }, buf);
+    } else if app.pictures.no_cover.is_some() {
+        put(buf, inner.x + 1, inner.y, inner.width - 2, "Sin portada", app.config.theme.dim());
     }
 }

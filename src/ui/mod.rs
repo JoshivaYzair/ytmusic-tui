@@ -16,7 +16,7 @@ use std::time::Instant;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::symbols::border;
 use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
@@ -40,6 +40,12 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     frame.buffer_mut().set_style(area, Style::new().bg(theme.background).fg(theme.text));
     app.room.set(0);
     app.lively.set(false);
+    app.pictures.cover_room.set((0, 0));
+    app.pictures.screen.set((area.width, area.height));
+    let background = app.background();
+    if let Some((picture, ..)) = background {
+        picture.draw(area, frame.buffer_mut());
+    }
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let text = format!("Terminal demasiado pequeña (mínimo {MIN_WIDTH}x{MIN_HEIGHT})");
         frame.render_widget(Paragraph::new(text), area);
@@ -89,6 +95,17 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         }
     }
     let cursor = app.dialog.as_ref().map_or(cursor, |d| dialog::draw(area, buf, app, d));
+    // Los colores de la terminal pueden no leerse encima de una imagen: se cambian por otros.
+    if let Some((_, back, text)) = background {
+        for cell in &mut buf.content {
+            if cell.fg == Color::Reset {
+                cell.fg = text;
+            }
+            if cell.bg == Color::Reset {
+                cell.bg = back;
+            }
+        }
+    }
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
@@ -119,7 +136,9 @@ fn panels(area: Rect, buf: &mut Buffer, app: &App) {
     }
     // Sin el reproductor a la vista, por qué no suena una canción solo se puede leer aquí.
     let hidden = !layout.rows.contains(&Row::Player);
-    if let Some(notice) = app.notice.as_ref().or(app.player.error.as_ref().filter(|_| hidden)) {
+    // Con un cuadro abierto, los avisos van en él: podría taparlos.
+    let notice = app.notice.as_ref().filter(|_| app.dialog.is_none());
+    if let Some(notice) = notice.or(app.player.error.as_ref().filter(|_| hidden)) {
         let style = app.config.theme.notice;
         put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), style);
     }
@@ -252,6 +271,15 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
     } else {
         let (end, _) = buf.set_stringn(x, y, text, width as usize - 1, style);
         buf.set_stringn(end, y, "…", 1, style);
+    }
+}
+
+/// Pinta una zona entera, sin lo que hubiera dibujado: puede haber una imagen de fondo.
+fn fill(area: Rect, buf: &mut Buffer, style: Style) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            buf[(x, y)].set_symbol(" ").set_style(style);
+        }
     }
 }
 

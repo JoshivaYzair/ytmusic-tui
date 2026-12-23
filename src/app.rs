@@ -2,6 +2,7 @@
 
 mod account;
 mod look;
+mod pictures;
 
 use std::cell::Cell;
 use std::io;
@@ -23,6 +24,7 @@ use crate::spectrum::Spectrum;
 use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request};
 pub use account::{Choice, Connect, Step};
 pub use look::Look;
+pub use pictures::Pictures;
 
 const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
@@ -321,10 +323,15 @@ pub struct App {
     pub edit: Option<PathBuf>,
     /// El tipo de letra que tiene que poner el bucle principal.
     pub font: Option<Font>,
+    /// Está en una ventana en la que se puede elegir la letra; lo dice `main`.
+    pub own_window: bool,
+    /// Hay que cerrar y abrir la aplicación en su propia ventana.
+    pub reopen: bool,
     /// El último que se le ha pedido.
     asked_font: Font,
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
     pub spectrum: Option<Spectrum>,
+    pub pictures: Pictures,
     /// Barras del visualizador que caben en pantalla; las fija el dibujo.
     pub room: Cell<usize>,
     /// Si en la pantalla se mueve algo; lo dice el dibujo.
@@ -359,6 +366,8 @@ impl App {
             spectrum: config.visualizer.enabled.then(Spectrum::default),
             // Aunque sea la de siempre: el ejecutable puede haber cambiado de carpeta.
             font: Some(config.font.clone()),
+            own_window: false,
+            reopen: false,
             asked_font: config.font.clone(),
             config,
             focus: Focus::Sidebar,
@@ -373,6 +382,7 @@ impl App {
             page: Cell::new(1),
             quit: false,
             edit: None,
+            pictures: Pictures::default(),
             room: Cell::new(0),
             lively: Cell::new(false),
             frame: 0,
@@ -476,7 +486,8 @@ impl App {
                     return true;
                 }
                 _ => {
-                    input.key(ev, MAX_TEXT);
+                    let path = matches!(what, Naming::Value(Look::Background));
+                    input.key(ev, if path { MAX_PATH } else { MAX_TEXT });
                 }
             },
             Dialog::Pick { track, selected, .. } => {
@@ -602,7 +613,8 @@ impl App {
 
     /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada; `None`, nunca.
     pub fn next_update(&self, now: Instant) -> Option<Duration> {
-        [self.player.next_update(now), self.next_frame(now), self.next_tick(now)].into_iter().flatten().min()
+        let all = [self.player.next_update(now), self.next_frame(now), self.next_tick(now), self.next_background(now)];
+        all.into_iter().flatten().min()
     }
 
     /// Las barras se mueven mientras suena algo y, después, hasta que han bajado.
@@ -625,7 +637,8 @@ impl App {
             let period = Duration::from_secs(1) / self.config.visualizer.fps;
             spectrum.update(self.room.get(), period, now, listen);
         }
-        self.tick(now) || due
+        // Los tres, aunque ya se sepa que hay que dibujar.
+        self.tick(now) | self.move_background(now) | due
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.

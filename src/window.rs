@@ -1,89 +1,55 @@
-//! El tipo de letra, que en una consola no lo elige el programa: las letras las dibuja la terminal.
+//! La ventana propia, en Windows, y su tipo de letra.
 //!
-//! - En Windows Terminal se usa lo que Microsoft ofrece a los programas para esto, un «fragmento»: un
-//!   archivo aparte con un perfil llamado «YouTube Music» que tiene su propia letra. No se toca la
-//!   configuración de la persona, y la terminal lo usa sola al abrir el ejecutable con doble clic.
-//!   Solo lee los fragmentos al arrancar. <https://learn.microsoft.com/windows/terminal/json-fragment-extensions>
-//! - En la consola clásica de Windows hay una función del sistema y el cambio se ve al momento.
-//! - En los demás sistemas no hay nada parecido: se cambia en los ajustes de cada terminal.
+//! Dentro de una terminal, la letra, el margen y la imagen de fondo son cosa de la terminal: un programa
+//! no puede cambiarlos. En la consola clásica de Windows sí se puede elegir la letra, no hay margen y el
+//! cambio se ve al momento. Así que la ventana propia es una consola clásica, `conhost.exe`: abrir un
+//! programa con él lo deja ahí aunque la terminal por defecto sea otra.
+//! En los demás sistemas no hay nada parecido.
 
 use std::io;
-#[cfg(any(windows, test))]
-use std::{fs, path::Path};
-
-#[cfg(any(windows, test))]
-use serde_json::json;
 
 use crate::config::Font;
 
-/// Se puede cambiar desde la aplicación.
+/// Se puede abrir una ventana propia.
 pub const SUPPORTED: bool = cfg!(windows);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Applied {
-    /// Ya se ve, o ya estaba así.
-    Done,
-    /// Se verá cuando la terminal vuelva a arrancar.
-    Later,
-}
+#[cfg(not(windows))]
+mod other {
+    use super::*;
 
-/// Guarda en `folder` el perfil de `program` con esa letra, o lo quita si es la de la terminal.
-/// Devuelve si ha cambiado algo.
-#[cfg(any(windows, test))]
-fn save(folder: &Path, program: &Path, font: &Font) -> io::Result<bool> {
-    let file = folder.join("ytmusic-tui.json");
-    if *font == Font::default() {
-        return match fs::remove_file(file) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(e) => Err(e),
-            // La carpeta es solo de la aplicación; si alguien ha puesto algo más, se queda.
-            Ok(()) => {
-                let _ = fs::remove_dir(folder);
-                Ok(true)
-            }
-        };
+    pub fn is_own() -> bool {
+        false
     }
-    let mut look = serde_json::Map::new();
-    if !font.name.is_empty() {
-        look.insert("face".into(), font.name.as_str().into());
+
+    pub fn open() -> io::Result<bool> {
+        Ok(false)
     }
-    if font.size > 0 {
-        look.insert("size".into(), font.size.into());
+
+    pub fn apply(_: &Font) -> io::Result<()> {
+        Ok(())
     }
-    let program = program.to_str().ok_or(io::ErrorKind::InvalidFilename)?;
-    // La terminal reconoce el programa por esta orden, aunque se abra de otra manera.
-    let profile = json!({ "name": "YouTube Music", "commandline": format!("\"{program}\""), "font": look });
-    let text = format!("{:#}\n", json!({ "profiles": [profile] }));
-    if fs::read_to_string(&file).is_ok_and(|old| old == text) {
-        return Ok(false);
+
+    pub fn restore() {}
+
+    pub fn installed() -> Vec<String> {
+        Vec::new()
     }
-    fs::create_dir_all(folder)?;
-    fs::write(file, text)?;
-    Ok(true)
 }
 
 #[cfg(not(windows))]
-pub fn apply(_: &Font) -> io::Result<Applied> {
-    Ok(Applied::Done)
-}
-
-#[cfg(not(windows))]
-pub fn restore() {}
-
-#[cfg(not(windows))]
-pub fn installed() -> Vec<String> {
-    Vec::new()
-}
+pub use other::{apply, installed, is_own, open, restore};
 
 #[cfg(windows)]
-pub use windows::{apply, installed, restore};
+pub use windows::{apply, installed, is_own, open, restore};
 
 #[cfg(windows)]
 mod windows {
-    use std::env;
     use std::path::PathBuf;
+    use std::process::Command;
     use std::ptr::null_mut;
     use std::sync::OnceLock;
+    use std::time::Duration;
+    use std::{env, fs, thread};
 
     use windows_sys::Win32::Foundation::LPARAM;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -101,15 +67,58 @@ mod windows {
     /// La letra que tenía la consola clásica antes de cambiarla.
     static BEFORE: OnceLock<CONSOLE_FONT_INFOEX> = OnceLock::new();
 
-    pub fn apply(font: &Font) -> io::Result<Applied> {
-        let local = env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?;
-        let folder = PathBuf::from(local).join(r"Microsoft\Windows Terminal\Fragments\ytmusic-tui");
-        let changed = save(&folder, &env::current_exe()?, font)?;
-        if is_classic() {
-            set(font)?;
-            return Ok(Applied::Done);
+    /// Marca el programa que ya se ha abierto en su ventana, para no abrir otra sin fin.
+    const OPENED: &str = "YTMUSIC_TUI_WINDOW";
+    /// La letra de la ventana propia mientras no se elige otra: tiene todos los dibujos que se usan.
+    const LETTER: &str = "Cascadia Mono";
+
+    /// Está en una ventana en la que se puede elegir la letra.
+    pub fn is_own() -> bool {
+        env::var_os(OPENED).is_some() || is_classic()
+    }
+
+    /// Abre la aplicación en su propia ventana. Devuelve `false` si ya está en ella.
+    pub fn open() -> io::Result<bool> {
+        if is_own() {
+            return Ok(false);
         }
-        Ok(if changed { Applied::Later } else { Applied::Done })
+        let system = env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+        let mut window = Command::new(PathBuf::from(system).join(r"System32\conhost.exe"))
+            .arg(env::current_exe()?)
+            .args(env::args_os().skip(1))
+            .env(OPENED, "1")
+            .spawn()?;
+        // Si se cierra nada más abrirse, la aplicación sigue donde está: no puede quedarse sin abrir.
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(100));
+            if let Some(status) = window.try_wait()? {
+                return Err(io::Error::other(format!("se ha cerrado al abrirse ({status})")));
+            }
+        }
+        Ok(true)
+    }
+
+    /// Pone la letra si la ventana lo permite.
+    pub fn apply(font: &Font) -> io::Result<()> {
+        forget_profile();
+        if !is_classic() {
+            return Ok(());
+        }
+        let opened = env::var_os(OPENED).is_some();
+        if opened && font.name.is_empty() && installed().iter().any(|name| name == LETTER) {
+            return set(&Font { name: LETTER.into(), ..*font });
+        }
+        set(font)
+    }
+
+    /// La versión 0.7.0 dejaba aquí un perfil para Windows Terminal, que no siempre se notaba.
+    fn forget_profile() {
+        let Some(local) = env::var_os("LOCALAPPDATA") else { return };
+        let folder = PathBuf::from(local).join(r"Microsoft\Windows Terminal\Fragments\ytmusic-tui");
+        if fs::remove_file(folder.join("ytmusic-tui.json")).is_ok() {
+            // Si alguien ha puesto algo más en la carpeta, se queda.
+            let _ = fs::remove_dir(folder);
+        }
     }
 
     /// Deja la consola clásica como estaba.
@@ -186,31 +195,10 @@ mod windows {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_profile_is_written_once_and_removed() {
-        let folder = std::env::temp_dir().join(format!("ytmusic-tui-font-{}", std::process::id())).join("app");
-        let program = Path::new(r"C:\Mis programas\ytmusic-tui.exe");
-        let save = |name: &str, size| super::save(&folder, program, &Font { name: name.into(), size }).unwrap();
-        assert!(!save("", 0));
-        assert!(save("Cascadia Code", 0) && !save("Cascadia Code", 0));
-        assert!(save("Cascadia Code", 14));
-        let text = fs::read_to_string(folder.join("ytmusic-tui.json")).unwrap();
-        let found: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let profile = json!({
-            "name": "YouTube Music",
-            "commandline": "\"C:\\Mis programas\\ytmusic-tui.exe\"",
-            "font": { "face": "Cascadia Code", "size": 14 },
-        });
-        assert_eq!(found, json!({ "profiles": [profile] }));
-        assert!(save("", 0) && !folder.exists());
-        fs::remove_dir(folder.parent().unwrap()).unwrap();
-    }
-
-    #[cfg(windows)]
     #[test]
     fn the_installed_ones_are_listed_once() {
         let all = installed();

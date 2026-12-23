@@ -44,8 +44,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
                 buf[(x, base - 1 - row)].set_symbol(symbol).set_style(style);
                 if mirror {
                     // No hay símbolos que se llenen desde arriba: se dibuja lo que falta, al revés.
-                    let style = style.bg(app.config.theme.background).add_modifier(Modifier::REVERSED);
-                    buf[(x, base + row)].set_symbol(LEVELS[8 - level]).set_style(style);
+                    let cell = &mut buf[(x, base + row)];
+                    let style = style.bg(cell.bg).add_modifier(Modifier::REVERSED);
+                    cell.set_symbol(LEVELS[8 - level]).set_style(style);
                 }
             }
         }

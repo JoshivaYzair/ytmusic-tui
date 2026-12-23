@@ -1,11 +1,13 @@
 //! Personalizar la aplicación sin salir de ella: el menú, los colores y lo que se mueve. Cada cambio
 //! se guarda en su archivo y se ve al momento.
 
+use ratatui::style::Color;
+
 use super::*;
 use crate::config::{colors, quoted};
-use crate::font;
 use crate::layout::{Bars, Borders, Panel, PlayerSize, Row};
 use crate::theme::{BASIC, PARTS};
+use crate::window;
 
 /// Una fila del menú de personalizar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,6 +16,10 @@ pub enum Look {
     Colors,
     NewTheme,
     File,
+    Ground,
+    Background,
+    Strength,
+    Cover,
     Borders,
     Sidebar,
     SidebarWidth,
@@ -25,16 +31,21 @@ pub enum Look {
     BarsHeight,
     Frames,
     Animations,
+    Window,
     Font,
     FontSize,
 }
 
 impl Look {
-    pub const ALL: [(Self, &str); 17] = [
+    pub const ALL: [(Self, &str); 22] = [
         (Self::Theme, "Tema"),
         (Self::Colors, "Cambiar los colores…"),
         (Self::NewTheme, "Crear un tema a partir de este…"),
         (Self::File, "Abrir el archivo para editarlo"),
+        (Self::Ground, "Fondo"),
+        (Self::Background, "Imagen de fondo"),
+        (Self::Strength, "Fuerza de la imagen"),
+        (Self::Cover, "Portada"),
         (Self::Borders, "Bordes"),
         (Self::Sidebar, "Barra lateral"),
         (Self::SidebarWidth, "Ancho de la barra lateral"),
@@ -46,6 +57,7 @@ impl Look {
         (Self::BarsHeight, "Altura de las barras"),
         (Self::Frames, "Fotogramas por segundo"),
         (Self::Animations, "Animaciones"),
+        (Self::Window, "Ventana propia"),
         (Self::Font, "Tipo de letra"),
         (Self::FontSize, "Tamaño de la letra"),
     ];
@@ -77,9 +89,15 @@ const GRADIENTS: [&str; 4] =
 
 /// Los fotogramas por segundo que recorren las flechas; escribiéndolos vale cualquiera hasta 240.
 const FRAMES: [u32; 9] = [15, 24, 30, 45, 60, 90, 120, 144, 240];
-/// Los tamaños de letra que recorren las flechas; el 0 es el de la terminal.
+/// Los tamaños de letra que recorren las flechas; el 0 es el que traiga la ventana.
 const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
+/// Lo que se puede notar la imagen de fondo.
+const STRENGTHS: [u8; 7] = [10, 20, 35, 50, 65, 80, 100];
 const ELSEWHERE: &str = "En este sistema, la letra se cambia en los ajustes de la terminal";
+/// La letra se puede elegir, pero no en la terminal en la que está.
+const NOT_HERE: &str = "La letra se verá en la ventana propia: ábrela con Enter en su fila";
+/// Los colores que se cambian para usar el fondo de la terminal: los que se leen sobre él.
+const GROUND: [&str; 3] = ["background", "text", "dim"];
 
 /// Fotogramas que tarda en aparecer una lista.
 const APPEAR: usize = 4;
@@ -92,6 +110,12 @@ impl App {
             Look::Theme => self.config.theme.name.clone(),
             Look::Colors | Look::NewTheme => String::new(),
             Look::File => self.file().and_then(|path| path.file_name()?.to_str()).unwrap_or("no hay").into(),
+            Look::Background => match &*self.config.background.image {
+                "" => "ninguna".into(),
+                image => image.rsplit(['/', '\\']).next().unwrap_or(image).into(),
+            },
+            Look::Strength => format!("{} %", self.config.background.strength),
+            Look::Cover => if self.config.ui.show_covers { "sí" } else { "no" }.into(),
             Look::Borders => {
                 let named = Borders::ALL.iter().find(|(name, ..)| *name == layout.borders.name);
                 named.map_or("los tuyos", |(_, text, _)| text).into()
@@ -114,9 +138,16 @@ impl App {
                 Some(seen) if seen > 0 && self.player.is_playing() => format!("{} (salen {seen})", bars.fps),
                 _ => bars.fps.to_string(),
             },
-            Look::Font if self.config.font.name.is_empty() || !font::SUPPORTED => "la de la terminal".into(),
+            Look::Ground if self.config.theme.background == Color::Reset => "el de la terminal".into(),
+            Look::Ground => "el del tema".into(),
+            Look::Window => if self.config.window.own { "sí" } else { "no" }.into(),
+            Look::Font if self.config.font.name.is_empty() || !window::SUPPORTED => {
+                if self.own_window { "automático" } else { "la de la terminal" }.into()
+            }
             Look::Font => self.config.font.name.clone(),
-            Look::FontSize if self.config.font.size == 0 || !font::SUPPORTED => "el de la terminal".into(),
+            Look::FontSize if self.config.font.size == 0 || !window::SUPPORTED => {
+                if self.own_window { "automático" } else { "el de la terminal" }.into()
+            }
             Look::FontSize => format!("{} puntos", self.config.font.size),
             Look::Animations => if self.config.animations.enabled { "sí" } else { "no" }.into(),
         }
@@ -172,8 +203,14 @@ impl App {
                         self.notice = Some("No hay ningún archivo de configuración".into());
                     }
                 }
-                Look::Font | Look::FontSize if !font::SUPPORTED => self.change(look, true),
-                Look::Frames | Look::Font | Look::FontSize => self.ask_name(Naming::Value(look), None),
+                Look::Window if window::SUPPORTED && !self.own_window => {
+                    self.configure(&Setting::new("window", "own", "true".into()));
+                    self.reopen = true;
+                }
+                Look::Font | Look::FontSize if !window::SUPPORTED => self.change(look, true),
+                Look::Background | Look::Strength | Look::Frames | Look::Font | Look::FontSize => {
+                    self.ask_name(Naming::Value(look), None)
+                }
                 _ => self.change(look, true),
             },
             _ => {
@@ -210,6 +247,35 @@ impl App {
         let settings = match look {
             Look::Theme => return self.change_theme(forward),
             Look::Colors | Look::NewTheme | Look::File => return,
+            Look::Ground => {
+                let terminal = self.config.theme.background == Color::Reset;
+                if terminal && !self.config.overrides(GROUND[0]) {
+                    self.notice =
+                        Some("Este tema ya usa el fondo de la terminal: elige otro para que tenga el suyo".into());
+                    return;
+                }
+                let value = (!terminal).then(|| quoted("reset"));
+                GROUND.map(|key| Setting { section: "theme", key, value: value.clone() }).into()
+            }
+            Look::Background => {
+                // El primero es no tener ninguna.
+                let mut all = self.config.backgrounds();
+                all.insert(0, String::new());
+                let now = &self.config.background.image;
+                if all.len() == 1 && now.is_empty() {
+                    self.notice = Some(match self.config.create_backgrounds() {
+                        Ok(folder) => format!("Pon imágenes en {}, o pulsa Enter y escribe la ruta", folder.display()),
+                        Err(e) => e,
+                    });
+                    return;
+                }
+                let at = all.iter().position(|image| image == now);
+                set("background", "image", quoted(&all[self::turn(at, all.len(), forward)]))
+            }
+            Look::Strength => {
+                set("background", "strength", near(&STRENGTHS, self.config.background.strength, forward).to_string())
+            }
+            Look::Cover => set("ui", "show_covers", (!self.config.ui.show_covers).to_string()),
             Look::Borders => {
                 let at = Borders::ALL.iter().position(|(name, ..)| *name == layout.borders.name);
                 let (name, ..) = Borders::ALL[self::turn(at, Borders::ALL.len(), forward)];
@@ -255,14 +321,32 @@ impl App {
             }
             Look::Frames => set("visualizer", "fps", near(&FRAMES, self.config.visualizer.fps, forward).to_string()),
             Look::Animations => set("animations", "enabled", (!self.config.animations.enabled).to_string()),
-            Look::Font | Look::FontSize if !font::SUPPORTED => {
+            Look::Window if window::SUPPORTED => {
+                let own = !self.config.window.own;
+                if own != self.own_window {
+                    self.notice = Some(
+                        if own {
+                            "Será así al volver a abrirla; con Enter, ahora"
+                        } else {
+                            "Será así al volver a abrirla"
+                        }
+                        .into(),
+                    );
+                }
+                set("window", "own", own.to_string())
+            }
+            Look::Window => {
+                self.notice = Some("La ventana propia solo está en Windows".into());
+                return;
+            }
+            Look::Font | Look::FontSize if !window::SUPPORTED => {
                 self.notice = Some(ELSEWHERE.into());
                 return;
             }
             Look::Font => {
-                // El primero es el de la terminal.
+                // El primero es el que traiga la ventana.
                 let mut all = vec![String::new()];
-                all.extend(font::installed());
+                all.extend(window::installed());
                 let at = all.iter().position(|name| *name == self.config.font.name);
                 set("font", "name", quoted(&all[self::turn(at, all.len(), forward)]))
             }
@@ -276,6 +360,8 @@ impl App {
         match look {
             Look::Frames => self.config.visualizer.fps.to_string(),
             Look::FontSize => self.config.font.size.to_string(),
+            Look::Strength => self.config.background.strength.to_string(),
+            Look::Background => self.config.background.image.clone(),
             _ => self.config.font.name.clone(),
         }
     }
@@ -286,6 +372,9 @@ impl App {
         self.config.set(&match look {
             Look::Frames => Setting::new("visualizer", "fps", number()?),
             Look::FontSize => Setting::new("font", "size", number()?),
+            Look::Strength => Setting::new("background", "strength", number()?),
+            // El Explorador de Windows copia las rutas entre comillas.
+            Look::Background => Setting::new("background", "image", quoted(text.trim_matches('"'))),
             _ => Setting::new("font", "name", quoted(text)),
         })?;
         self.configured();
@@ -325,6 +414,9 @@ impl App {
         if self.config.font != self.asked_font {
             self.asked_font.clone_from(&self.config.font);
             self.font = Some(self.asked_font.clone());
+            if window::SUPPORTED && !self.own_window {
+                self.notice = Some(NOT_HERE.into());
+            }
         }
     }
 

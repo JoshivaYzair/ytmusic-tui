@@ -12,6 +12,8 @@ use super::{Error, Filter, Page, Parts, Request, Stream, parse, playlist, stream
 
 /// El servidor de Google para la misma API que usa music.youtube.com.
 const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
+/// Donde están las miniaturas de los vídeos.
+const COVERS: &str = "https://i.ytimg.com/vi/";
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Lo que puede tardar el servidor de audio en empezar a responder.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -23,6 +25,7 @@ const MAX_PART: u64 = 2 * 1024 * 1024;
 pub struct Client {
     agent: Agent,
     api: String,
+    covers: String,
     /// Identificador anónimo que YouTube da con la primera respuesta y espera en las siguientes.
     visitor: OnceLock<String>,
     /// En esta red, YouTube deja de dar los archivos de audio cerca del primer minuto.
@@ -41,6 +44,7 @@ impl Client {
         Self {
             agent: agent(api.starts_with("https:")),
             api: api.into(),
+            covers: if api == API { COVERS.into() } else { format!("{api}vi/") },
             visitor: OnceLock::new(),
             limited: AtomicBool::new(false),
         }
@@ -98,6 +102,14 @@ impl Client {
             Ok(_) => Err(Error::Connection("respuesta vacía".into())),
             Err(e) => Err(error(ureq::Error::Io(e))),
         }
+    }
+
+    /// La miniatura de un vídeo, en JPEG de 320×180. En las canciones de un álbum, la portada está en
+    /// el centro.
+    pub fn cover(&self, video: &str) -> Result<Vec<u8>, Error> {
+        let mut out = Vec::new();
+        self.read_part(&format!("{}{video}/mqdefault.jpg", self.covers), &mut out)?;
+        Ok(out)
     }
 
     /// Los trozos de una canción, desde la dirección que da `stream`.

@@ -4,7 +4,7 @@
 # un nombre ("cyan"), "reset" (el de la terminal) u otro del tema: "text", "dim" o "accent". border_active,
 # progress y visualizer admiten un degradado: ["#ff5a50", "#fabd2f"].
 #
-# También puede llevar [layout], [symbols], [animations] y [visualizer], que se escriben igual que en
+# También puede llevar [layout], [symbols], [animations], [visualizer] y [background], que se escriben igual que en
 # config.toml. Lo que ponga config.toml manda sobre el tema.
 
 [theme]

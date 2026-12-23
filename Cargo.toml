@@ -1,6 +1,6 @@
 [package]
 name = "ytmusic-tui"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -24,6 +24,11 @@ cpal = "0.18.2"
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 getrandom = "0.4.4"
 sha2 = { version = "0.11.3", default-features = false }
+
+# Las portadas (JPEG) y las imágenes de fondo.
+zune-jpeg = { version = "0.5.17", default-features = false, features = ["std", "x86", "neon"] }
+png = "0.18.1"
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 
 # Ya viene con crossterm. Administrador de credenciales y abrir el navegador.
 [target.'cfg(windows)'.dependencies]

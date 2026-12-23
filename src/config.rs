@@ -14,8 +14,10 @@ use crate::theme::{self, BUILT_IN, Theme};
 
 pub const DEFAULT: &str = include_str!("../config/default.toml");
 
+/// La carpeta de las imágenes de fondo, junto a la de los temas.
+pub const BACKGROUNDS: &str = "fondos";
 /// Las secciones que puede llevar un tema: todo lo que es aspecto.
-const LOOK: [&str; 5] = ["theme", "layout", "symbols", "animations", "visualizer"];
+const LOOK: [&str; 6] = ["theme", "layout", "symbols", "animations", "visualizer", "background"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -28,6 +30,8 @@ struct Raw {
     player: Player,
     audio: Audio,
     visualizer: Visualizer,
+    background: Background,
+    window: Window,
     font: Font,
     cache: Cache,
     keys: Table,
@@ -75,7 +79,24 @@ pub struct Visualizer {
     pub fps: u32,
 }
 
-/// El tipo de letra: sin nombre, o con tamaño 0, el de la terminal.
+/// La imagen que se ve detrás de todo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Background {
+    /// Vacío, ninguna. Sin la carpeta, se busca junto al archivo de configuración.
+    pub image: String,
+    pub strength: u8,
+    pub fps: u32,
+}
+
+/// La ventana propia, en Windows.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Window {
+    pub own: bool,
+}
+
+/// El tipo de letra de la ventana propia: sin nombre, o con tamaño 0, el que traiga.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Font {
@@ -99,6 +120,8 @@ pub struct Config {
     pub player: Player,
     pub audio: Audio,
     pub visualizer: Visualizer,
+    pub background: Background,
+    pub window: Window,
     pub font: Font,
     pub cache: Cache,
     pub keys: KeyMap,
@@ -144,6 +167,8 @@ impl Config {
             player: raw.player,
             audio: raw.audio,
             visualizer: raw.visualizer,
+            background: raw.background,
+            window: raw.window,
             font: raw.font,
             cache: raw.cache,
             path: path.map(Path::to_owned),
@@ -222,6 +247,33 @@ impl Config {
         own.sort_unstable();
         all.append(&mut own);
         all
+    }
+
+    /// El archivo de la imagen de fondo, si hay una.
+    pub fn background_file(&self) -> Option<PathBuf> {
+        let image = &self.background.image;
+        // `with_file_name` deja como está una ruta completa.
+        (!image.is_empty()).then(|| self.path.as_ref().map_or(image.into(), |path| path.with_file_name(image)))
+    }
+
+    /// Las imágenes de la carpeta `fondos`, tal como se escriben en la configuración.
+    pub fn backgrounds(&self) -> Vec<String> {
+        let files = self.path.iter().flat_map(|path| fs::read_dir(path.with_file_name(BACKGROUNDS)));
+        let names = files.flatten().flatten().filter_map(|file| file.file_name().into_string().ok());
+        let image = |name: &String| {
+            let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
+            matches!(kind.as_deref(), Some("jpg" | "jpeg" | "png" | "gif"))
+        };
+        let mut all: Vec<String> = names.filter(image).map(|name| format!("{BACKGROUNDS}/{name}")).collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Crea la carpeta `fondos` y dice dónde está.
+    pub fn create_backgrounds(&self) -> Result<PathBuf, String> {
+        let folder = self.path.as_ref().ok_or("No hay carpeta de configuración")?.with_file_name(BACKGROUNDS);
+        fs::create_dir_all(&folder).map_err(|e| format!("No se ha podido crear la carpeta: {e}"))?;
+        Ok(folder)
     }
 
     /// El archivo del tema elegido, si no es uno de los incluidos.
@@ -386,6 +438,8 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
         ("visualizer.bar_width", (1..=8).contains(&v.bar_width), "1-8"),
         ("visualizer.bar_gap", v.bar_gap <= 4, "0-4"),
         ("visualizer.fps", (5..=240).contains(&v.fps), "5-240"),
+        ("background.strength", (5..=100).contains(&raw.background.strength), "5-100"),
+        ("background.fps", (1..=30).contains(&raw.background.fps), "1-30"),
         ("font.size", raw.font.size == 0 || (6..=72).contains(&raw.font.size), "6-72, o ser 0"),
         ("cache.pages", raw.cache.pages <= 200, "0-200"),
     ] {
@@ -593,7 +647,7 @@ mod tests {
     fn defaults_are_valid() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.player.initial_volume, 70);
-        assert!(!c.ui.show_covers && !c.animations.enabled && !c.visualizer.enabled);
+        assert!(c.ui.show_covers && c.background_file().is_none() && !c.animations.enabled && !c.visualizer.enabled);
     }
 
     #[test]

@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use ytmusic_tui::app::{App, Focus, Look};
 use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::{Config, Font};
+use ytmusic_tui::image::{Picture, Tone};
 use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
+use ytmusic_tui::pictures::{self, Film, Source};
 use ytmusic_tui::ui;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
@@ -738,18 +740,29 @@ fn some_values_can_be_written() {
     assert_eq!(s.read("config.toml"), "[visualizer]\nfps = 144\n");
     s.press(KeyCode::Enter).press(KeyCode::Esc).shows(&["Personalizar", " 144 "]);
 
-    // La letra es cosa de la terminal, salvo en Windows. Al abrir se pide la que hay guardada.
+    // La letra es cosa de la terminal, salvo en la ventana propia. Al abrir se pide la que hay guardada.
     assert_eq!(s.app.font.take(), Some(Font::default()));
     to(&mut s, Look::Font);
     s.press(KeyCode::Enter);
     if !cfg!(windows) {
         s.shows(&["la letra se cambia en los ajustes de la terminal"]);
         assert!(s.app.font.is_none());
+        s.press(KeyCode::Up).press(KeyCode::Enter).shows(&["La ventana propia solo está en Windows"]);
+        assert!(!s.app.reopen);
         return;
     }
     write(&mut s, "Cascadia Code");
-    s.shows(&["Cascadia Code"]);
+    s.shows(&["Cascadia Code", "La letra se verá en la ventana propia"]);
     assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 0 }));
+    // Las flechas la dejan para la próxima vez, y Enter la abre ya.
+    s.press(KeyCode::Up).press(KeyCode::Right).shows(&["con Enter, ahora"]);
+    assert!(s.app.config.window.own && !s.app.reopen);
+    s.press(KeyCode::Right).press(KeyCode::Enter);
+    assert!(s.app.config.window.own && std::mem::take(&mut s.app.reopen));
+    s.app.own_window = true;
+    s.press(KeyCode::Enter).shows(&["Será así al volver a abrirla"]);
+    assert!(!s.app.config.window.own && !s.app.reopen);
+    s.press(KeyCode::Down);
     s.press(KeyCode::Down).press(KeyCode::Right).shows(&["8 puntos"]);
     assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 8 }));
     s.press(KeyCode::Up).press(KeyCode::Enter);
@@ -891,4 +904,148 @@ fn changes_made_in_the_files_are_applied_without_closing() {
     // Lo cambiado con el teclado no cuenta como un cambio de fuera.
     s.file("themes/mio.toml", "").write("t");
     assert!(!s.app.reload());
+}
+
+#[test]
+fn the_cover_of_the_song_is_in_the_sidebar() {
+    let mut s = Screen::with_songs(120, 34);
+    s.shows(&["Playlists ─"]);
+    assert!(s.app.ask_pictures().is_empty());
+    s.press(KeyCode::Enter).text();
+    let asked = s.app.ask_pictures();
+    let [cover] = &*asked else { panic!("{asked:?}") };
+    assert_eq!((&cover.source, cover.width, cover.height), (&Source::Cover("Luz".into()), 22, 11));
+    // Se pide una vez, y otra si cambia la canción o el hueco.
+    s.text();
+    assert!(s.app.ask_pictures().is_empty());
+    let film = || Ok(Arc::new(picture(22, 11)));
+    assert!(s.app.picture(pictures::Reply { wanted: cover.clone(), film: film() }));
+    assert_eq!(s.color("▌"), Color::Rgb(250, 10, 10));
+    s.write("n").hides("▌");
+    let next = s.app.ask_pictures().remove(0);
+    assert_eq!(next.source, Source::Cover("Faro".into()));
+    // La que llega tarde ya no vale, y la que falla no deja un hueco sin explicar.
+    assert!(!s.app.picture(pictures::Reply { wanted: cover.clone(), film: film() }));
+    s.hides("▌").hides("Sin portada");
+    assert!(s.app.picture(pictures::Reply { wanted: next, film: Err("no".into()) }));
+    s.shows(&["Sin portada"]);
+    // Un vídeo, que no tiene álbum, es apaisado.
+    let video = Track {
+        id: "Vídeo".into(),
+        title: "Vídeo".into(),
+        artist: "Marea Alta".into(),
+        album: "".into(),
+        duration: None,
+    };
+    let mut s = Screen::new(120, 34);
+    s.reply(Ok(Page { items: vec![Item::Track(Arc::new(video))], more: None }));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).text();
+    let wide = s.app.ask_pictures().remove(0);
+    assert_eq!((wide.width, wide.height), (22, 6));
+
+    // Con poco sitio se queda la lista, y se puede quitar.
+    let mut s = Screen::with_songs(100, 20);
+    s.press(KeyCode::Enter).text();
+    assert!(s.app.ask_pictures().is_empty());
+    let mut s = Screen::with(120, 34, "[ui]\nshow_covers = false");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["Playlists ─"]);
+    assert!(s.app.ask_pictures().is_empty());
+}
+
+#[test]
+fn an_image_can_be_behind_everything() {
+    let mut s = Screen::on_disk(100, 30, "");
+    s.press(KeyCode::Tab).write("o");
+    let to = |s: &mut Screen, look: Look| {
+        s.press(KeyCode::Home);
+        for _ in 0..Look::ALL.iter().position(|(l, _)| *l == look).unwrap() {
+            s.press(KeyCode::Down);
+        }
+    };
+    to(&mut s, Look::Background);
+    // Sin ninguna, dice dónde ponerlas; con ellas, las recorre.
+    s.press(KeyCode::Right).shows(&["Pon imágenes en", "ninguna"]);
+    s.file("fondos/b.gif", "").file("fondos/a.PNG", "").file("fondos/notas.txt", "");
+    s.press(KeyCode::Right).shows(&[" a.PNG "]).press(KeyCode::Right).shows(&[" b.gif "]);
+    assert_eq!(Config::parse(&s.read("config.toml")).unwrap().background.image, "fondos/b.gif");
+    let wanted = s.app.ask_pictures().remove(0);
+    let Source::File { path, tone, fps } = &wanted.source else { panic!("{wanted:?}") };
+    assert_eq!(*path, s.folder.0.join("fondos/b.gif"));
+    assert_eq!((wanted.width, wanted.height, tone.strength, *fps), (100, 30, 35, 10));
+    s.press(KeyCode::Right).shows(&["ninguna"]);
+    assert!(s.app.ask_pictures().is_empty());
+    // Se puede escribir una ruta, como la copia el Explorador.
+    s.press(KeyCode::Enter).write("\"C:\\Fotos\\mi gato.gif\"").press(KeyCode::Enter).shows(&[" mi gato.gif "]);
+    assert_eq!(Config::parse(&s.read("config.toml")).unwrap().background.image, "C:\\Fotos\\mi gato.gif");
+    s.press(KeyCode::Down).press(KeyCode::Right).shows(&["50 %"]).press(KeyCode::Esc);
+
+    // Lo que hay encima se lee aunque el tema use los colores de la terminal.
+    let wanted = s.app.ask_pictures().remove(0);
+    let mut film = picture(100, 30);
+    film.0.extend(picture(100, 30).0);
+    assert!(s.app.picture(pictures::Reply { wanted: wanted.clone(), film: Ok(Arc::new(film)) }));
+    s.text();
+    let cells = &s.terminal.backend().buffer().content;
+    // Las que faltan son las que tapa «夜の電車», que ocupa dos celdas por letra.
+    assert_eq!(cells.iter().filter(|c| c.fg == Color::Reset || c.bg == Color::Reset).count(), 4);
+    let text = cells.iter().find(|c| c.symbol() == "L").unwrap();
+    assert_eq!((text.fg, text.bg), (Color::Cyan, Color::Rgb(10, 10, 250)));
+    assert_eq!(s.app.margin(), Color::Rgb(10, 10, 250));
+    // La fila elegida no deja ver la imagen.
+    assert_eq!(cells.iter().filter(|c| c.symbol() == "▌" && c.modifier.contains(Modifier::REVERSED)).count(), 0);
+
+    // Un GIF solo se mueve con la música.
+    assert_eq!(s.app.next_update(s.now), None);
+    s.press(KeyCode::Enter).sound();
+    assert!(s.app.animate(s.now, |_| 44_100));
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_millis(80)));
+    s.press(KeyCode::Char(' '));
+    assert_eq!(s.app.next_update(s.now), None);
+    // Si el archivo no vale, se dice y queda el fondo del tema.
+    assert!(s.app.picture(pictures::Reply { wanted, film: Err("es un vídeo".into()) }));
+    s.shows(&["No se puede usar la imagen de fondo: es un vídeo"]).hides("▌");
+    assert_eq!(s.app.margin(), Color::Reset);
+}
+
+#[test]
+fn a_theme_can_leave_the_background_to_the_terminal() {
+    let mut s = Screen::on_disk(100, 30, "[theme]\nname = \"nord\"\n");
+    s.press(KeyCode::Tab).write("o");
+    for _ in 0..Look::ALL.iter().position(|(l, _)| *l == Look::Ground).unwrap() {
+        s.press(KeyCode::Down);
+    }
+    s.shows(&["el del tema"]).press(KeyCode::Right).shows(&["el de la terminal"]);
+    assert_eq!((s.app.margin(), s.app.config.theme.text), (Color::Reset, Color::Reset));
+    // Los demás colores son los del tema, también al cambiar a otro.
+    assert_eq!(s.app.config.theme.accent().fg, Some(Color::Rgb(0x88, 0xc0, 0xd0)));
+    s.press(KeyCode::Right).shows(&["el del tema"]);
+    assert_eq!(s.app.margin(), Color::Rgb(0x2e, 0x34, 0x40));
+    // Usarlo muchas veces no llena el archivo de líneas.
+    let file = s.read("config.toml");
+    s.press(KeyCode::Right).press(KeyCode::Right);
+    assert_eq!((s.read("config.toml"), s.app.config.overrides("background")), (file, false));
+
+    let mut s = Screen::on_disk(100, 30, "");
+    s.press(KeyCode::Tab).write("o");
+    for _ in 0..Look::ALL.iter().position(|(l, _)| *l == Look::Ground).unwrap() {
+        s.press(KeyCode::Down);
+    }
+    s.press(KeyCode::Enter).shows(&["Este tema ya usa el fondo de la terminal"]);
+}
+
+/// Una imagen con la mitad izquierda de cada celda roja y la otra azul.
+fn picture(width: u16, height: u16) -> Film {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, u32::from(width) * 2, u32::from(height) * 4);
+    encoder.set_color(png::ColorType::Rgb);
+    let points = usize::from(width) * usize::from(height) * 4;
+    encoder.write_header().unwrap().write_image_data(&[250, 10, 10, 10, 10, 250].repeat(points)).unwrap();
+    let mut film = Film::default();
+    ytmusic_tui::image::open(&file, [0; 3], |image, _| {
+        film.0.push((Picture::new(image, width, height, Tone::FULL, false), Duration::from_millis(80)));
+        true
+    })
+    .unwrap();
+    film
 }

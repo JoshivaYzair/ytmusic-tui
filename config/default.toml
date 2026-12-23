@@ -64,7 +64,7 @@ titles = true               # los títulos que no caben en el reproductor se des
 lists = true                # las listas aparecen fila a fila
 
 [ui]
-show_covers = false         # portadas: sin efecto todavía (llega después de la Fase 4)
+show_covers = true          # la portada de lo que suena, debajo de la barra lateral
 
 [player]
 initial_volume = 70         # 0-100
@@ -86,12 +86,22 @@ bar_gap = 1                 # celdas entre barras (0-4)
 fps = 60                    # fotogramas por segundo (5-240): con más, gasta más CPU. La terminal no enseña
                             # más de los que da la pantalla
 
+[background]
+# Una imagen detrás de todo: JPG, PNG o GIF. Con ruta completa ('C:\Imágenes\gato.gif', entre comillas
+# simples) o de la carpeta "fondos", junto a este archivo: "fondos/gato.gif".
+image = ""                  # vacío, ninguna
+strength = 35               # cuánto se nota (5-100): con mucho, cuesta más leer lo que hay encima
+fps = 10                    # fotogramas por segundo de un GIF, como mucho (1-30). Solo se mueve con la música
+
+[window]
+# Abrir la aplicación en una ventana suya y no en la terminal. Solo en Windows. Ahí todo el fondo es de la
+# aplicación y se puede elegir la letra; en una terminal, el margen y la letra son de la terminal.
+own = false
+
 [font]
-# Solo en Windows; en los demás sistemas se cambia en los ajustes de la terminal. En Windows Terminal la
-# usa el perfil "YouTube Music", que crea la aplicación: se ve al cerrar todas las ventanas de la terminal
-# y abrir la aplicación con doble clic.
-name = ""                   # por ejemplo "Cascadia Code"; vacío, el tipo de letra de la terminal
-size = 0                    # tamaño en puntos (6-72); 0, el de la terminal
+# La letra de la ventana propia. En una terminal se cambia en los ajustes de esa terminal.
+name = ""                   # por ejemplo "Cascadia Code"; vacío, la que traiga la ventana
+size = 0                    # tamaño en puntos (6-72); 0, el que traiga la ventana
 
 [cache]
 pages = 20                  # páginas recientes que se guardan en memoria (0-200); 0 la desactiva
