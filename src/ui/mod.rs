@@ -22,6 +22,7 @@ use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus, Input};
+use crate::image::Picture;
 use crate::keys::Action;
 use crate::layout::{Panel, PlayerSize, Row};
 use crate::theme::Theme;
@@ -41,6 +42,8 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     app.room.set(0);
     app.lively.set(false);
     app.pictures.cover_room.set((0, 0));
+    app.pictures.placed.borrow_mut().clear();
+    app.pictures.missing.borrow_mut().clear();
     app.pictures.screen.set((area.width, area.height));
     let background = app.background();
     if let Some((picture, ..)) = background {
@@ -274,6 +277,11 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
     }
 }
 
+/// Dibuja una portada, o le deja el sitio si la terminal sabe pintarla.
+fn cover_at(area: Rect, buf: &mut Buffer, app: &App, picture: &Picture) {
+    picture.place(area, app.config.theme.background, buf, &mut app.pictures.placed.borrow_mut());
+}
+
 /// Pinta una zona entera, sin lo que hubiera dibujado: puede haber una imagen de fondo.
 fn fill(area: Rect, buf: &mut Buffer, style: Style) {
     for y in area.y..area.bottom() {
@@ -295,8 +303,23 @@ fn row_style(theme: &Theme, selected: bool, active: bool, playing: bool) -> Styl
 
 /// Mueve `offset` lo justo para que se vea `selected` y no sobre hueco al final.
 fn scroll(offset: &Cell<usize>, selected: usize, height: usize, len: usize) -> usize {
-    let low = (selected + 1).saturating_sub(height);
-    let at = offset.get().clamp(low, selected.max(low)).min(len.saturating_sub(height));
+    scroll_by(offset, selected, height, len, |_| 1)
+}
+
+/// Lo mismo con filas de distinta altura, que da `tall`.
+fn scroll_by(offset: &Cell<usize>, selected: usize, height: usize, len: usize, tall: impl Fn(usize) -> usize) -> usize {
+    let last = len.saturating_sub(1);
+    // La primera desde la que se ve otra entera.
+    let first = |to: usize| {
+        let mut used = 0;
+        let fits = |i: &usize| {
+            used += tall(*i);
+            used <= height
+        };
+        if len == 0 { 0 } else { (0..=to).rev().take_while(fits).last().unwrap_or(to) }
+    };
+    let selected = selected.min(last);
+    let at = offset.get().clamp(first(selected), selected).min(first(last));
     offset.set(at);
     at
 }
@@ -316,6 +339,12 @@ mod tests {
         // La ventana crece: no queda hueco debajo de la última fila.
         assert_eq!(scroll(&offset, 14, 18, 20), 2);
         assert_eq!(scroll(&offset, 0, 5, 0), 0);
+        // Con filas de tres y un título de una cada cinco.
+        let tall = |i: usize| if i.is_multiple_of(5) { 1 } else { 3 };
+        assert_eq!(scroll_by(&offset, 3, 10, 20, tall), 0);
+        assert_eq!(scroll_by(&offset, 4, 10, 20, tall), 2);
+        assert_eq!(scroll_by(&offset, 19, 10, 20, tall), 17);
+        assert_eq!(scroll_by(&offset, 2, 2, 20, tall), 2);
     }
 
     #[test]

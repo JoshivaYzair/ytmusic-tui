@@ -5,6 +5,7 @@ mod look;
 mod pictures;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use crate::library::Library;
 use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
 use crate::spectrum::Spectrum;
-use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request};
+use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request, is_group};
 pub use account::{Choice, Connect, Step};
 pub use look::Look;
 pub use pictures::Pictures;
@@ -63,6 +64,9 @@ pub const TABS: [&str; 4] = ["Canciones", "Artistas", "Álbumes", "Playlists"];
 
 /// Filas que se cargan como mucho en una lista.
 const MAX_ROWS: usize = 1000;
+/// Canciones que se usan para recomendar otras, y las que se enseñan de cada una.
+const SEEDS: usize = 6;
+const PER_SEED: usize = 10;
 /// Con la selección a esta distancia del final se piden las filas siguientes.
 const LOAD_AHEAD: usize = 10;
 
@@ -678,7 +682,7 @@ impl App {
 
     fn load_more(&mut self) -> bool {
         let view = self.view();
-        let near_end = view.selected + LOAD_AHEAD >= self.len();
+        let near_end = view.selected + LOAD_AHEAD.max(self.page.get()) >= self.len();
         let ready = view.list().is_some_and(|l| matches!(l.load, Load::Ready) && l.more.is_some());
         if near_end && ready {
             self.load();
@@ -687,7 +691,7 @@ impl App {
     }
 
     /// Entrega una respuesta a la lista que la pidió, si sigue abierta. Devuelve si se ve.
-    pub fn receive(&mut self, reply: Reply) -> bool {
+    pub fn receive(&mut self, mut reply: Reply) -> bool {
         let wanted = |l: &&mut List| matches!(l.load, Load::Loading(id) if id == reply.id);
         if let Some(list) = self.mine.as_mut().filter(wanted) {
             list.receive(reply.result);
@@ -710,8 +714,18 @@ impl App {
                 if list.items.is_empty() && depth == 0 {
                     self.born = self.frame;
                 }
+                let for_you = matches!(list.request, Request::ForYou { .. });
+                if let Ok(page) = &mut reply.result
+                    && for_you
+                {
+                    only_new(page, &list.items, &self.library.history());
+                }
                 list.receive(reply.result);
                 view.skip_headings(true);
+                if for_you && depth == 0 {
+                    // Un grupo puede no llenar la pantalla, o haberse quedado sin nada.
+                    self.load_more();
+                }
                 return depth == 0;
             }
         }
@@ -792,7 +806,7 @@ impl App {
 
     fn open_section(&mut self, section: Section) {
         let content = match section {
-            Section::Home => Content::List(List::new(Request::home())),
+            Section::Home => Content::List(List::new(self.home())),
             Section::Explore => Content::List(List::new(Request::explore())),
             Section::Liked => {
                 let songs = self.library.liked();
@@ -828,6 +842,12 @@ impl App {
         self.side = index;
         self.focus = focus;
         self.load();
+    }
+
+    /// El inicio: primero, canciones parecidas a las que se escuchan.
+    fn home(&self) -> Request {
+        let seeds = if self.config.ui.for_you { self.library.favorites(SEEDS) } else { Vec::new() };
+        if seeds.is_empty() { Request::home() } else { Request::ForYou { seeds: seeds.into(), at: 0 } }
     }
 
     /// Lo que hay en una sección de la biblioteca de este PC.
@@ -1244,6 +1264,28 @@ impl App {
         if let Err(e) = self.library.played(&track) {
             self.notice = Some(format!("No se ha podido guardar el historial: {e}"));
         }
+    }
+}
+
+/// Deja en un grupo de recomendaciones las primeras que no se han escuchado ni están ya en la lista.
+/// Lo que no son recomendaciones, el inicio de YouTube Music, se queda como está.
+fn only_new(page: &mut Page, shown: &[Item], heard: &[Arc<Track>]) {
+    if !page.more.as_deref().is_some_and(is_group) {
+        return;
+    }
+    let mut seen: HashSet<&str> = heard.iter().map(|t| &*t.id).collect();
+    seen.extend(shown.iter().filter_map(|item| if let Item::Track(t) = item { Some(&*t.id) } else { None }));
+    let mut left = PER_SEED;
+    page.items.retain(|item| match item {
+        Item::Track(t) if left > 0 && !seen.contains(&*t.id) => {
+            left -= 1;
+            true
+        }
+        Item::Track(_) => false,
+        _ => true,
+    });
+    if left == PER_SEED {
+        page.items.clear();
     }
 }
 

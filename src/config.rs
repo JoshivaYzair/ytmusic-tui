@@ -41,6 +41,10 @@ struct Raw {
 #[serde(deny_unknown_fields)]
 pub struct Ui {
     pub show_covers: bool,
+    /// Filas que ocupa cada canción en una lista, con su portada al lado; 0, una y sin portada.
+    pub list_covers: u16,
+    pub sharp_images: bool,
+    pub for_you: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,6 +434,7 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
     for (name, ok, range) in [
         ("layout.sidebar_width", sidebar == 0 || (12..=80).contains(&sidebar), "12-80, o ser 0"),
         ("animations.fps", (1..=30).contains(&raw.animations.fps), "1-30"),
+        ("ui.list_covers", raw.ui.list_covers == 0 || (2..=6).contains(&raw.ui.list_covers), "2-6, o ser 0"),
         ("player.initial_volume", p.initial_volume <= 100, "0-100"),
         ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
         ("player.seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),

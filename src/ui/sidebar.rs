@@ -3,7 +3,7 @@ use std::cell::Cell;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
-use super::{fill, panel, put, row_style, scroll, split_y};
+use super::{cover_at, fill, panel, put, row_style, scroll, split_y};
 use crate::app::{App, Focus, Section};
 
 /// Filas de la portada más pequeña que se enseña.
@@ -65,7 +65,7 @@ fn cover(area: Rect, buf: &mut Buffer, app: &App) {
     if let Some(picture) = app.cover() {
         let (width, height) = (picture.width.min(inner.width), picture.height().min(inner.height));
         let (x, y) = (inner.x + (inner.width - width) / 2, inner.y + (inner.height - height) / 2);
-        picture.draw(Rect { x, y, width, height }, buf);
+        cover_at(Rect { x, y, width, height }, buf, app, picture);
     } else if app.pictures.no_cover.is_some() {
         put(buf, inner.x + 1, inner.y, inner.width - 2, "Sin portada", app.config.theme.dim());
     }

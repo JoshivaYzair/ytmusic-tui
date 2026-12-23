@@ -10,9 +10,10 @@ mod stream;
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use crate::model::Item;
+use crate::model::{Item, Track};
 pub use client::Client;
 pub(crate) use client::{agent, error};
 pub use playlist::Parts;
@@ -38,6 +39,12 @@ pub enum Request {
         filter: Filter,
     },
     Browse(Box<str>),
+    /// Un grupo de canciones parecidas a cada una de `seeds`, desde la posición `at`, y al final el
+    /// inicio de YouTube Music.
+    ForYou {
+        seeds: Arc<[Arc<Track>]>,
+        at: usize,
+    },
     /// Las filas que siguen; `token` lo da la página anterior.
     More {
         search: bool,
@@ -59,6 +66,11 @@ pub enum Mine {
     Songs(Box<str>),
 }
 
+/// Si lo que sigue a una página de `ForYou` dice que era un grupo de recomendaciones.
+pub fn is_group(more: &str) -> bool {
+    more.bytes().all(|c| c.is_ascii_digit())
+}
+
 impl Request {
     pub fn home() -> Self {
         Self::Browse("FEmusic_home".into())
@@ -74,10 +86,14 @@ impl Request {
 
     /// La continuación de la página que devolvió esta petición.
     pub fn more(&self, token: Box<str>) -> Self {
-        if let Self::Mine { what, .. } = self {
-            return Self::Mine { what: what.clone(), token: Some(token) };
+        match self {
+            Self::Mine { what, .. } => Self::Mine { what: what.clone(), token: Some(token) },
+            // Con un número siguen las recomendaciones; con otra cosa, el inicio de YouTube Music.
+            Self::ForYou { seeds, .. } if is_group(&token) => {
+                Self::ForYou { seeds: seeds.clone(), at: token.parse().unwrap_or(seeds.len()) }
+            }
+            _ => Self::More { search: matches!(self, Self::Search { .. } | Self::More { search: true, .. }), token },
         }
-        Self::More { search: matches!(self, Self::Search { .. } | Self::More { search: true, .. }), token }
     }
 }
 

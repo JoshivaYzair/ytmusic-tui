@@ -14,6 +14,7 @@ pub mod library;
 pub mod model;
 pub mod pictures;
 pub mod player;
+pub mod sixel;
 pub mod spectrum;
 pub mod theme;
 pub mod timer;

@@ -1,11 +1,14 @@
-//! La portada de lo que suena y la imagen de fondo: qué hace falta, qué ha llegado y qué
-//! fotograma toca.
+//! Las portadas y la imagen de fondo: qué hace falta, qué ha llegado y qué fotograma toca.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
 
 use ratatui::style::Color;
 
 use super::*;
 use crate::image::{Picture, Tone};
 use crate::pictures::{Film, Reply, Source, Wanted};
+use crate::sixel::{CellSize, Placed};
 
 /// Lo que se ha pedido y lo que se ve.
 #[derive(Debug, Default)]
@@ -19,13 +22,26 @@ pub struct Pictures {
     /// Celdas que hay para la portada y para el fondo; las fija el dibujo.
     pub cover_room: Cell<(u16, u16)>,
     pub screen: Cell<(u16, u16)>,
+    /// Los puntos que mide una celda, si la terminal sabe pintar imágenes.
+    pub cell: Option<CellSize>,
+    /// Las que hay que pintar encima del último dibujo.
+    pub placed: RefCell<Vec<Placed>>,
     cover: Asked,
     /// Por qué no hay portada.
     pub no_cover: Option<String>,
     background: Asked,
     frame: usize,
     due: Option<Instant>,
+    /// Las canciones que se ven en una lista y no tienen portada todavía; las apunta el dibujo.
+    pub missing: RefCell<Vec<Box<str>>>,
+    /// Las que ya está buscando el hilo.
+    coming: Vec<Box<str>>,
+    /// Las portadas de las últimas canciones vistas; `None`, la que no se ha podido leer.
+    songs: VecDeque<(Box<str>, Option<Picture>)>,
 }
+
+/// Portadas de canciones que se guardan. Con sus puntos, cada una ocupa unos 4 KB.
+const MAX_SONGS: usize = 120;
 
 /// Los colores con los que se lee encima de una imagen si el tema usa los de la terminal, que no se
 /// saben: fondo y texto.
@@ -51,7 +67,45 @@ impl App {
             self.pictures.background.wanted.clone_from(&background);
             new.extend(background);
         }
+        let missing = self.pictures.missing.take();
+        if missing.iter().any(|id| !self.pictures.coming.contains(id)) {
+            self.pictures.coming.clone_from(&missing);
+            let height = self.config.ui.list_covers;
+            new.push(Wanted { source: Source::List(missing), width: height * 2, height, cell: self.sharp() });
+        }
         new
+    }
+
+    /// Lo que mide una celda, si las portadas se pintan con sus puntos.
+    fn sharp(&self) -> Option<CellSize> {
+        self.pictures.cell.filter(|_| self.config.ui.sharp_images)
+    }
+
+    /// La portada de una canción de una lista. Si no se ha pedido, la apunta.
+    pub fn song_cover(&self, id: &str) -> Option<&Picture> {
+        let height = self.config.ui.list_covers;
+        // Al cambiar el tamaño o la forma de pintarlas, las de antes no valen.
+        let sharp = self.sharp().is_some();
+        let same = |picture: &Picture| picture.height() == height && picture.sharp.is_some() == sharp;
+        let fits = |picture: &Option<Picture>| picture.as_ref().is_none_or(same);
+        let found = self.pictures.songs.iter().rev().find(|(song, picture)| **song == *id && fits(picture));
+        if found.is_none() {
+            self.pictures.missing.borrow_mut().push(id.into());
+        }
+        found?.1.as_ref()
+    }
+
+    /// Guarda la portada de una canción de una lista. Devuelve si sirve.
+    fn keep_song(&mut self, id: &str, film: Result<Arc<Film>, String>) -> bool {
+        self.pictures.coming.retain(|song| **song != *id);
+        let picture = film.ok().and_then(|film| film.0.first().map(|(picture, _)| picture.clone()));
+        let songs = &mut self.pictures.songs;
+        songs.retain(|(song, _)| **song != *id);
+        songs.push_back((id.into(), picture));
+        if songs.len() > MAX_SONGS {
+            songs.pop_front();
+        }
+        true
     }
 
     fn wanted_cover(&self) -> Option<Wanted> {
@@ -66,7 +120,8 @@ impl App {
             let height = height.min(width / 2);
             (height * 2, height)
         };
-        (width > 0 && height > 0).then(|| Wanted { source: Source::Cover(track.id.clone()), width, height })
+        let source = Source::Cover(track.id.clone());
+        (width > 0 && height > 0).then(|| Wanted { source, width, height, cell: self.sharp() })
     }
 
     fn wanted_background(&self) -> Option<Wanted> {
@@ -75,7 +130,7 @@ impl App {
         let path = self.config.background_file()?;
         let tone = Tone { base: self.picture_colors().0, strength: background.strength };
         let source = Source::File { path, tone, fps: background.fps };
-        (width > 0 && height > 0).then_some(Wanted { source, width, height })
+        (width > 0 && height > 0).then_some(Wanted { source, width, height, cell: None })
     }
 
     /// Los colores del fondo y del texto encima de una imagen.
@@ -93,6 +148,10 @@ impl App {
 
     /// Guarda una imagen. Devuelve si hay algo que volver a dibujar.
     pub fn picture(&mut self, reply: Reply) -> bool {
+        if let Source::List(songs) = &reply.wanted.source {
+            let fits = reply.wanted.height == self.config.ui.list_covers && reply.wanted.cell == self.sharp();
+            return fits && self.keep_song(&songs[0], reply.film);
+        }
         let cover = matches!(reply.wanted.source, Source::Cover(_));
         let asked = if cover { &mut self.pictures.cover } else { &mut self.pictures.background };
         // Puede llegar tarde: la canción ya es otra, o la ventana ha cambiado de tamaño.

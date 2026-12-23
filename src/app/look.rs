@@ -20,6 +20,8 @@ pub enum Look {
     Background,
     Strength,
     Cover,
+    ListCovers,
+    Sharp,
     Borders,
     Sidebar,
     SidebarWidth,
@@ -37,7 +39,7 @@ pub enum Look {
 }
 
 impl Look {
-    pub const ALL: [(Self, &str); 22] = [
+    pub const ALL: [(Self, &str); 24] = [
         (Self::Theme, "Tema"),
         (Self::Colors, "Cambiar los colores…"),
         (Self::NewTheme, "Crear un tema a partir de este…"),
@@ -45,7 +47,9 @@ impl Look {
         (Self::Ground, "Fondo"),
         (Self::Background, "Imagen de fondo"),
         (Self::Strength, "Fuerza de la imagen"),
-        (Self::Cover, "Portada"),
+        (Self::Cover, "Portada de lo que suena"),
+        (Self::ListCovers, "Portadas en las listas"),
+        (Self::Sharp, "Portadas nítidas"),
         (Self::Borders, "Bordes"),
         (Self::Sidebar, "Barra lateral"),
         (Self::SidebarWidth, "Ancho de la barra lateral"),
@@ -91,6 +95,8 @@ const GRADIENTS: [&str; 4] =
 const FRAMES: [u32; 9] = [15, 24, 30, 45, 60, 90, 120, 144, 240];
 /// Los tamaños de letra que recorren las flechas; el 0 es el que traiga la ventana.
 const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
+/// Lo que ocupa una canción en una lista con portadas; en el archivo puede ser más.
+const COVERS: [(u16, &str); 4] = [(0, "no"), (2, "pequeñas"), (3, "medianas"), (4, "grandes")];
 /// Lo que se puede notar la imagen de fondo.
 const STRENGTHS: [u8; 7] = [10, 20, 35, 50, 65, 80, 100];
 const ELSEWHERE: &str = "En este sistema, la letra se cambia en los ajustes de la terminal";
@@ -116,6 +122,12 @@ impl App {
             },
             Look::Strength => format!("{} %", self.config.background.strength),
             Look::Cover => if self.config.ui.show_covers { "sí" } else { "no" }.into(),
+            Look::ListCovers => {
+                let rows = self.config.ui.list_covers;
+                COVERS.iter().find(|(n, _)| *n == rows).map_or(format!("{rows} filas"), |(_, name)| (*name).into())
+            }
+            Look::Sharp if self.pictures.cell.is_none() => "tu terminal no puede".into(),
+            Look::Sharp => if self.config.ui.sharp_images { "sí" } else { "no" }.into(),
             Look::Borders => {
                 let named = Borders::ALL.iter().find(|(name, ..)| *name == layout.borders.name);
                 named.map_or("los tuyos", |(_, text, _)| text).into()
@@ -276,6 +288,15 @@ impl App {
                 set("background", "strength", near(&STRENGTHS, self.config.background.strength, forward).to_string())
             }
             Look::Cover => set("ui", "show_covers", (!self.config.ui.show_covers).to_string()),
+            Look::ListCovers => {
+                let rows = near(&COVERS.map(|(n, _)| n), self.config.ui.list_covers, forward);
+                set("ui", "list_covers", rows.to_string())
+            }
+            Look::Sharp if self.pictures.cell.is_none() => {
+                self.notice = Some("Hace falta una terminal que pinte imágenes, como Windows Terminal 1.22".into());
+                return;
+            }
+            Look::Sharp => set("ui", "sharp_images", (!self.config.ui.sharp_images).to_string()),
             Look::Borders => {
                 let at = Borders::ALL.iter().position(|(name, ..)| *name == layout.borders.name);
                 let (name, ..) = Borders::ALL[self::turn(at, Borders::ALL.len(), forward)];

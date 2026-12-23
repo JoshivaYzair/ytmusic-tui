@@ -16,6 +16,9 @@ pub fn page(v: &Value) -> Result<Page, Error> {
         return Ok(page);
     }
     let contents = &v["contents"];
+    if let Some(rows) = queue(contents) {
+        return Ok(Page { items: rows.iter().filter_map(queued).collect(), more: None });
+    }
     let tab = |name: &str| &contents[name]["tabs"][0]["tabRenderer"]["content"];
     let two = &contents["twoColumnBrowseResultsRenderer"];
     let sections =
@@ -70,6 +73,34 @@ pub fn page(v: &Value) -> Result<Page, Error> {
         page.items.remove(0);
     }
     Ok(page)
+}
+
+/// Lo que sigue a una canción.
+fn queue(contents: &Value) -> Option<&Vec<Value>> {
+    let next = &contents["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"];
+    let tab = &next["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"];
+    tab["musicQueueRenderer"]["content"]["playlistPanelRenderer"]["contents"].as_array()
+}
+
+fn queued(row: &Value) -> Option<Item> {
+    // Si la canción también tiene vídeo, llegan los dos: el primero es el que elige la web.
+    let both = &row["playlistPanelVideoWrapperRenderer"]["primaryRenderer"];
+    let row = [row, both].into_iter().map(|r| &r["playlistPanelVideoRenderer"]).find(|r| r.is_object())?;
+    let (id, title) = (row["videoId"].as_str()?, text(&row["title"]));
+    if title.is_empty() || row["unplayableText"].is_object() {
+        return None;
+    }
+    let by = &row["longBylineText"];
+    let artist: String = runs(by).map(run_text).take_while(|t| *t != SEPARATOR).collect();
+    let is_album = |run: &&Value| browse_id(&run["navigationEndpoint"]).and_then(kind) == Some(CollectionKind::Album);
+    let album = runs(by).find(is_album).map(run_text).unwrap_or_default();
+    Some(Item::Track(Arc::new(Track {
+        id: id.into(),
+        title: title.into(),
+        artist: clean(&artist).into(),
+        album: clean(album).into(),
+        duration: duration(&text(&row["lengthText"])),
+    })))
 }
 
 /// Las dos formas en que llegan las filas siguientes.
@@ -311,6 +342,19 @@ mod tests {
         let v = json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [row, end] } }] });
         let page = page(&v).unwrap();
         assert_eq!((page.items.len(), page.more.as_deref()), (1, Some("sigue")));
+    }
+
+    #[test]
+    fn songs_like_another_one() {
+        let page = sample("next");
+        assert_eq!(
+            lines(&page),
+            [
+                "Face to Face | Daft Punk | Discovery | Some(241)",
+                "lock / unlock (con benny blanco) | j-hope y Nile Rodgers | HOPE ON THE STREET VOL.1 | Some(182)",
+            ]
+        );
+        assert_eq!(page.more, None);
     }
 
     #[test]

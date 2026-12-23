@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,6 +22,11 @@ const MAX_SONGS: usize = 5000;
 const MAX_HISTORY: usize = 200;
 /// El historial solo crece: al arrancar se recorta si pasa de este tamaño, unas 2500 líneas.
 const BIG_HISTORY: u64 = 512 * 1024;
+
+/// Lo que se lee del final del historial para saber qué se escucha ahora: unas 300 canciones.
+const RECENT: u64 = 64 * 1024;
+/// Lo que cuenta cada canción del historial respecto a la siguiente: hace 23, la mitad.
+const FADE: f32 = 0.97;
 
 const LIKED: &str = "liked.jsonl";
 const HISTORY: &str = "history.jsonl";
@@ -133,6 +138,27 @@ impl Library {
         songs.iter().rev().filter(|t| seen.insert(&*t.id)).take(MAX_HISTORY).cloned().collect()
     }
 
+    /// Las canciones que más dicen de lo que se escucha ahora, `max` como mucho y de artistas
+    /// distintos: las que más suenan, contando más las últimas y las que tienen me gusta.
+    pub fn favorites(&self, max: usize) -> Vec<Arc<Track>> {
+        let songs: Vec<Track> = self.dir().and_then(|d| tail(&d.join(HISTORY), RECENT)).unwrap_or_default();
+        let mut all: Vec<(f32, Track)> = Vec::new();
+        let mut weight = 1.0;
+        for song in songs.into_iter().rev() {
+            let points = if self.is_liked(&song.id) { 1.5 * weight } else { weight };
+            match all.iter_mut().find(|(_, other)| other.id == song.id) {
+                Some((sum, _)) => *sum += points,
+                None => all.push((points, song)),
+            }
+            weight *= FADE;
+        }
+        // Con los mismos puntos, la última que ha sonado.
+        all.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        let mut artists = HashSet::new();
+        all.retain(|(_, song)| artists.insert(song.artist.clone()));
+        all.into_iter().take(max).map(|(_, song)| Arc::new(song)).collect()
+    }
+
     pub fn playlists(&self) -> &[Playlist] {
         &self.playlists
     }
@@ -237,10 +263,19 @@ fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<Arc<T>>> {
 /// Las líneas que se entienden; la cabecera de una playlist no es una canción y se salta. Si el
 /// archivo no existe, ninguna.
 fn lines<T: DeserializeOwned>(path: &Path) -> io::Result<Vec<T>> {
-    let text = match fs::read(path) {
+    tail(path, u64::MAX)
+}
+
+/// Las líneas que hay en los últimos `max` bytes; la primera, si está a medias, no se entiende.
+fn tail<T: DeserializeOwned>(path: &Path, max: u64) -> io::Result<Vec<T>> {
+    let mut file = match File::open(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        text => text?,
+        file => file?,
     };
+    let size = file.metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(max)))?;
+    let mut text = Vec::with_capacity(size.min(max) as usize);
+    file.read_to_end(&mut text)?;
     Ok(text.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect())
 }
 
@@ -322,6 +357,33 @@ mod tests {
         assert_eq!(ids(&l.liked().unwrap()), "dca");
         assert!(l.is_liked("a") && !l.is_liked("b"));
         assert_eq!(l.liked().unwrap()[0], song("d"));
+    }
+
+    #[test]
+    fn favorites_are_what_sounds_the_most_lately() {
+        let dir = Dir::new("favorites");
+        let mut l = dir.open();
+        assert!(l.favorites(3).is_empty());
+        let play = |l: &mut Library, id: &str, artist: &str| {
+            let song = Track { artist: artist.into(), ..Arc::into_inner(song(id)).unwrap() };
+            l.played(&song).unwrap();
+            song
+        };
+        // Hace mucho sonó dos veces; ahora, una de cada, salvo «c».
+        for id in ["v", "a", "v"] {
+            play(&mut l, id, "Viejo");
+        }
+        for n in 0..80 {
+            play(&mut l, &format!("relleno {n}"), "Relleno");
+        }
+        for (id, artist) in [("c", "C"), ("d", "D"), ("c", "C"), ("otra de C", "C"), ("e", "E")] {
+            play(&mut l, id, artist);
+        }
+        assert_eq!(ids(&l.favorites(3)), "ced");
+        let liked = play(&mut l, "f", "F");
+        l.like(&liked, true).unwrap();
+        assert_eq!(ids(&l.favorites(3)), "cfe");
+        assert_eq!(l.favorites(100).len(), 6);
     }
 
     #[test]

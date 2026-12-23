@@ -65,6 +65,11 @@ lists = true                # las listas aparecen fila a fila
 
 [ui]
 show_covers = true          # la portada de lo que suena, debajo de la barra lateral
+list_covers = 3             # la portada de cada canción, en las listas: las filas que ocupa (2-6); 0, ninguna.
+                            # Va donde estaría el número
+sharp_images = true         # portadas nítidas en las terminales que saben pintar imágenes, como Windows Terminal
+                            # desde la versión 1.22; en las demás, o con false, se hacen con caracteres
+for_you = true              # el inicio empieza con canciones parecidas a las que escuchas en este PC
 
 [player]
 initial_volume = 70         # 0-100

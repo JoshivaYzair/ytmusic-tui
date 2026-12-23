@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{animated, fill, loading, panel, put, row_style, scroll};
+use super::{animated, cover_at, fill, loading, panel, put, row_style, scroll_by};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::layout::Column;
@@ -13,6 +13,8 @@ use crate::theme::Theme;
 /// Ancho desde el que cabe la columna de álbum.
 const WITH_ALBUM: u16 = 62;
 const GAP: u16 = 2;
+/// Ancho desde el que caben las portadas de las canciones.
+const WITH_COVERS: u16 = 50;
 
 /// Dónde empieza cada columna y lo que mide.
 struct Columns(Vec<(Column, u16, u16)>);
@@ -94,8 +96,21 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {status} "), theme.notice);
     }
 
-    let cols = Columns::new(inner, &app.config.layout.columns);
     let items = view.items();
+    let is_song = |i: usize| items.is_none_or(|items| matches!(items[i], Item::Track(_)));
+    // Con portadas, cada canción ocupa varias filas.
+    let covers = app.config.ui.list_covers;
+    let has_covers = covers > 0 && inner.width >= WITH_COVERS && (0..app.len()).any(is_song);
+    let tall = |i: usize| if has_covers && is_song(i) { covers } else { 1 };
+    let mut columns = app.config.layout.columns.clone();
+    let mut texts = inner;
+    if has_covers {
+        // La portada va donde estaría el número.
+        columns.retain(|c| *c != Column::Number);
+        texts.x += 2 * covers + 1;
+        texts.width -= 2 * covers + 1;
+    }
+    let cols = Columns::new(texts, &columns);
     let head = match items {
         Some(items) if !items.iter().any(|i| matches!(i, Item::Track(_))) => ["Nombre", "Detalle", "", "Tipo"],
         _ => ["Título", "Artista", "Álbum", "Duración"],
@@ -105,20 +120,29 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
 
     let list = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
     let height = list.height as usize;
-    app.page.set(height);
-    let mut first = scroll(&view.offset, view.selected, height, app.len());
+    let mut first = scroll_by(&view.offset, view.selected, height, app.len(), |i| tall(i).into());
     // Al subir hasta la primera fila de un grupo se ve también su título.
     let titled = first > 0 && matches!(items.and_then(|i| i.get(first - 1)), Some(Item::Heading(_)));
-    if titled && first == view.selected && height > 1 {
+    if titled && first == view.selected && height > tall(first).into() {
         first -= 1;
         view.offset.set(first);
     }
-    for (y, i) in (list.y..list.bottom()).zip(first..app.len()).take(app.appeared(height)) {
+    let mut next = list.y;
+    let mut whole = 0;
+    for i in (first..app.len()).take(app.appeared(height)) {
+        let place = Rect { y: next, height: tall(i), ..list }.intersection(list);
+        if place.is_empty() {
+            break;
+        }
+        next += tall(i);
+        whole += usize::from(next <= list.bottom());
+        // Los textos, a media altura de la portada.
+        let y = (place.y + (tall(i) - 1) / 2).min(place.bottom() - 1);
         let selected = i == view.selected;
         let mut line = |number: usize, playing: bool, cells: [&str; 4]| {
             let style = row_style(theme, selected, active, playing);
             if selected && active {
-                fill(Rect { y, height: 1, ..list }, buf, style);
+                fill(place, buf, style);
             }
             let mut number = if number > 0 { number.to_string() } else { String::new() };
             let marked;
@@ -129,17 +153,23 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
                 let sounds = app.player.is_playing();
                 number = if sounds { animated(app, &app.config.animations.playing, still) } else { still }.into();
                 // Sin la columna de los números, la marca va con el título.
-                if !app.config.layout.columns.contains(&Column::Number) {
+                if !columns.contains(&Column::Number) {
                     marked = format!("{number} {}", cells[0]);
                     cells[0] = &marked;
                 }
             }
             row(buf, y, &cols, &number, cells, style);
         };
+        let cover = |t: &Track, buf: &mut Buffer| {
+            if has_covers && let Some(picture) = app.song_cover(&t.id) {
+                cover_at(Rect { x: place.x + 1, width: 2 * covers, ..place }, buf, app, picture);
+            }
+        };
         let Some(items) = items else {
             let Some(t) = app.player.queue.get(i) else { break };
             let current = app.player.track().is_some() && i == app.player.queue.position();
             track(app, t, |cells| line(i + 1, current, cells));
+            cover(t, buf);
             continue;
         };
         // Cada grupo empieza a contar en 1.
@@ -152,9 +182,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
             Item::Track(t) => {
                 let playing = app.player.track().is_some_and(|p| p.id == t.id);
                 track(app, t, |cells| line(number, playing, cells));
+                cover(t, buf);
             }
         }
     }
+    app.page.set(whole.max(1));
 }
 
 /// Qué pasa con la carga de una lista, si hay algo que decir.

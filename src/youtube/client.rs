@@ -9,6 +9,7 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 
 use super::{Error, Filter, Page, Parts, Request, Stream, parse, playlist, stream};
+use crate::model::Item;
 
 /// El servidor de Google para la misma API que usa music.youtube.com.
 const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
@@ -51,7 +52,23 @@ impl Client {
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
-        let (endpoint, body) = body(request, &version(SystemTime::now()));
+        let Request::ForYou { seeds, at } = request else { return self.ask(request, None) };
+        for (i, seed) in seeds.iter().enumerate().skip(*at) {
+            let mut items = match self.ask(request, Some(&seed.id)) {
+                Ok(page) => page.items,
+                // Una canción sin parecidas no corta la lista.
+                Err(Error::NotFound | Error::Unexpected) => continue,
+                Err(e) => return Err(e),
+            };
+            items.insert(0, Item::Heading(format!("Porque escuchaste {}", seed.title).into()));
+            return Ok(Page { items, more: Some((i + 1).to_string().into()) });
+        }
+        self.ask(&Request::home(), None)
+    }
+
+    /// Una petición a la API; con `like`, las canciones parecidas a esa.
+    fn ask(&self, request: &Request, like: Option<&str>) -> Result<Page, Error> {
+        let (endpoint, body) = body(request, like, &version(SystemTime::now()));
         let value = self.post(endpoint, &body, &[("Origin", "https://music.youtube.com")])?;
         if let Some(visitor) = value["responseContext"]["visitorData"].as_str() {
             let _ = self.visitor.set(visitor.into());
@@ -181,8 +198,13 @@ pub fn error(e: ureq::Error) -> Error {
     }
 }
 
-fn body(request: &Request, version: &str) -> (&'static str, Value) {
+fn body(request: &Request, like: Option<&str>, version: &str) -> (&'static str, Value) {
     let (endpoint, mut body) = match request {
+        // Lo que la web pone a continuación de una canción: la lista «RDAMVM» y su identificador.
+        Request::ForYou { .. } => {
+            let list = format!("RDAMVM{}", like.unwrap_or_default());
+            ("next", json!({ "playlistId": list, "isAudioOnly": true }))
+        }
         Request::Search { query, filter } => ("search", json!({ "query": query, "params": params(*filter) })),
         Request::Browse(id) => ("browse", json!({ "browseId": id })),
         Request::More { search, token } => {
@@ -234,9 +256,9 @@ mod tests {
     #[test]
     fn a_continuation_goes_to_the_endpoint_it_came_from() {
         let search = Request::Search { query: "a".into(), filter: Filter::Songs };
-        assert_eq!(body(&search.more("t".into()), "1").0, "search");
-        assert_eq!(body(&search.more("t".into()).more("u".into()), "1").0, "search");
-        assert_eq!(body(&Request::home().more("t".into()), "1").0, "browse");
+        assert_eq!(body(&search.more("t".into()), None, "1").0, "search");
+        assert_eq!(body(&search.more("t".into()).more("u".into()), None, "1").0, "search");
+        assert_eq!(body(&Request::home().more("t".into()), None, "1").0, "browse");
     }
 
     /// Contra el servicio real: `cargo test -- --ignored --nocapture`.
@@ -244,6 +266,7 @@ mod tests {
     #[ignore = "necesita Internet"]
     fn live() {
         use crate::model::{CollectionKind, Item};
+        use std::sync::Arc;
         use std::time::Instant;
         let client = Client::default();
         let get = |r: Request| {
@@ -258,6 +281,14 @@ mod tests {
         assert!(songs.items.iter().all(|i| matches!(i, Item::Track(t) if t.duration.is_some())));
         let next = get(search(Filter::Songs).more(songs.more.expect("hay más canciones")));
         assert_ne!(next.items[0], songs.items[0]);
+        // Las parecidas a una canción, y después el inicio.
+        let Item::Track(song) = &songs.items[0] else { panic!() };
+        let like = Request::ForYou { seeds: Arc::new([song.clone()]), at: 0 };
+        let group = get(like.clone());
+        assert!(group.items.len() > 10 && group.items[1..].iter().all(|i| matches!(i, Item::Track(_))));
+        group.items[..4].iter().for_each(|item| println!("{item:?}"));
+        let home = get(like.more(group.more.expect("después va el inicio")));
+        assert!(matches!(home.items[0], Item::Heading(_)));
         for (filter, kind) in [
             (Filter::Artists, CollectionKind::Artist),
             (Filter::Albums, CollectionKind::Album),

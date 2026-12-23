@@ -56,6 +56,16 @@ abierta también se pueden usar.
 `l` y `g` se refieren a la canción seleccionada en el panel central o, desde la barra lateral, a la
 que suena.
 
+### Lo que recomienda
+
+«Home» empieza con canciones parecidas a las que escuchas, agrupadas por la que las trae: «Porque
+escuchaste…». Elige hasta seis canciones de tu historial, de artistas distintos: cuentan más las que más
+se repiten, las últimas y las que tienen «me gusta». De cada una pide a YouTube Music la lista que él pondría
+a continuación y quita lo que ya has escuchado. Detrás va el inicio de YouTube Music.
+
+No hace falta la cuenta: el historial es el de la carpeta `library` y a YouTube solo le llega el
+identificador de esas canciones. Con `for_you = false` en `[ui]`, Home es solo el inicio de YouTube Music.
+
 ### Tu biblioteca
 
 ![Your Library](docs/biblioteca.png)
@@ -178,21 +188,29 @@ listas. Están apagadas por defecto y solo se mueven mientras algo suena o carga
 nada. Lo que más escribe en la terminal es el borde (unos 100 KB por segundo); `border = false` lo deja
 quieto.
 
-### Portada y fondo
+### Portadas y fondo
 
-![Una imagen de fondo y la portada](docs/fondo.png)
+En las listas, cada canción lleva su portada a la izquierda, donde estaría el número. En la fila «Portadas en
+las listas» del menú se elige el tamaño, o ninguna para que quepan más canciones; en `config.toml` es
+`list_covers`. Solo se piden las de las canciones que se ven.
 
 Debajo de la barra lateral se ve la portada de lo que suena, si hay sitio: en las canciones, el centro
 cuadrado de la miniatura que da YouTube, y en los vídeos, la miniatura entera. Se quita en el menú o con
 `show_covers = false` en `[ui]`.
+
+Las portadas son imágenes de verdad en las terminales que saben pintarlas (Sixel): Windows Terminal desde
+la versión 1.22, WezTerm, foot, Konsole y otras. La aplicación se lo pregunta a la terminal al abrirse; si no
+puede, las hace con caracteres, cuatro puntos por celda, y con la letra más pequeña salen más nítidas. La
+fila «Portadas nítidas» del menú dice qué puede la tuya.
+
+![Una imagen de fondo y la portada, con caracteres](docs/fondo.png)
 
 Detrás de todo puede haber una imagen JPG o PNG, o un GIF. Pon los archivos en la carpeta `fondos`, junto a
 `config.toml`, y elige uno en la fila «Imagen de fondo» del menú; con `Enter` se puede escribir la ruta de
 otro sitio. En `[background]` se cambia también cuánto se nota y a cuántos fotogramas va un GIF, que solo
 se mueve mientras suena algo.
 
-Las imágenes se dibujan con caracteres, cuatro puntos por celda, para que se vean en cualquier terminal: con
-la letra más pequeña salen más nítidas. Los vídeos no valen: habría que decodificarlos todo el rato, y eso
+El fondo se hace siempre con caracteres, para poder escribir encima. Los vídeos no valen: habría que decodificarlos todo el rato, y eso
 gasta mucho más que la música. Un trozo corto convertido a GIF hace lo mismo.
 
 En la fila «Fondo» se elige entre el del tema y el de la terminal, que deja los demás colores del tema.
@@ -249,9 +267,9 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
   memoria, con la FFT de Symphonia. `timer.rs` pide a Windows esperas de 1 ms mientras se mueve: sin eso
   no pasaría de unos 30 fotogramas por segundo.
-- `pictures.rs`: el hilo que prepara la portada y el fondo, que solo existe si hacen falta; de cada imagen
+- `pictures.rs`: el hilo que prepara las portadas y el fondo, que solo existe si hacen falta; de cada imagen
   queda en memoria lo que ocupa en pantalla (16 MB como mucho en un GIF). `image.rs` las lee y las convierte
-  en caracteres.
+  en caracteres, y `sixel.rs` pregunta a la terminal si las sabe pintar y le manda solo las que cambian.
 - `window.rs`: la ventana propia y el tipo de letra, en Windows.
 - `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
   sin tocar las demás líneas del archivo. `theme.rs`, `layout.rs` y `keys.rs`: colores, disposición y
@@ -263,17 +281,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 23-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -289,7 +307,16 @@ Con la 0.8.0, lo que añaden las imágenes mientras suena algo:
 | Imagen de fondo y visualizador a 60 | 5,4 % | 30,4 MB | 6 700 |
 | En pausa, con cualquiera de ellos | 0,00 % | 30,4 MB | 0 |
 
-Eso es lo que gasta la aplicación; dibujar un GIF también le da trabajo a la terminal. Leer JPG, PNG y GIF
+Con la 0.9.0, las portadas de las listas (tres filas por canción, 50 canciones):
+
+| | Quieta | Bajando sin parar, 30 veces por segundo | Sonando |
+|---|---:|---:|---:|
+| Sin portadas | 0,00 %, 18,1 MB | 1,9 %, 56 KB/s | 2,0 %, 24,9 MB |
+| Hechas con caracteres | 0,00 %, 17,2 MB | 5,6 %, 102 KB/s | 2,0 %, 23,9 MB |
+| Nítidas | 0,00 %, 17,4 MB | 9,4 %, 653 KB/s | 1,8 %, 24,5 MB |
+
+Eso es lo que gasta la aplicación; dibujar un GIF o muchas portadas también le da trabajo a la terminal.
+Leer JPG, PNG y GIF
 añade unos 600 KB al ejecutable.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;

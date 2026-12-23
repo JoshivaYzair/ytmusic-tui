@@ -15,6 +15,7 @@ use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::library::Library;
 use ytmusic_tui::pictures;
+use ytmusic_tui::sixel;
 use ytmusic_tui::timer::Timer;
 use ytmusic_tui::ui::{self, margin};
 use ytmusic_tui::window;
@@ -140,6 +141,10 @@ enum Message {
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
 /// otro fotograma del visualizador. Parado o en pausa no despierta nunca por su cuenta.
 fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
+    // Lo primero, que se vea algo.
+    terminal.draw(|frame| ui::draw(frame, &app, Instant::now()))?;
+    app.pictures.cell = sixel::ask();
+    let mut images_shown = sixel::Screen::default();
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
     let (jobs, inbox) = mpsc::channel();
@@ -214,7 +219,8 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         let now = Instant::now();
         redraw |= app.animate(now, |out| engine.listen(out));
         if redraw {
-            terminal.draw(|frame| ui::draw(frame, &app, now))?;
+            let drawn = terminal.draw(|frame| ui::draw(frame, &app, now))?;
+            images_shown.update(drawn.buffer, app.pictures.placed.take(), &mut io::stdout())?;
         }
         redraw = false;
         for wanted in app.ask_pictures() {

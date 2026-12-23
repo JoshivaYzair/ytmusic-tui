@@ -1,6 +1,7 @@
 //! Las imágenes que se ven, la portada y el fondo, se preparan en un hilo que solo existe si hacen
 //! falta. De cada una solo queda en memoria lo que ocupa en pantalla.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -8,6 +9,7 @@ use std::time::Duration;
 use std::{fs, mem};
 
 use crate::image::{Picture, Tone, open};
+use crate::sixel::CellSize;
 use crate::youtube::Client;
 
 /// Lo que puede ocupar un fondo animado. Si no cabe entero, se salta fotogramas.
@@ -21,12 +23,16 @@ pub struct Wanted {
     pub source: Source,
     pub width: u16,
     pub height: u16,
+    /// Lo que mide una celda, si la imagen se quiere con sus puntos y no con caracteres.
+    pub cell: Option<CellSize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
     /// La portada de una canción.
     Cover(Box<str>),
+    /// Las de las canciones de una lista, por orden. Cada una llega por su lado.
+    List(Vec<Box<str>>),
     /// Un archivo, apagado para que se lea lo que lleva encima, con tantos fotogramas por segundo
     /// como mucho.
     File { path: PathBuf, tone: Tone, fps: u32 },
@@ -44,22 +50,31 @@ pub struct Reply {
 
 /// Prepara lo que se le pide hasta que se cierra el canal. De cada clase solo importa lo último.
 pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> bool) {
-    let (mut cover, mut file) = (None, None);
+    let (mut cover, mut list, mut file) = (None, VecDeque::new(), None);
     // La última portada, por si solo cambia de tamaño.
     let mut last: (Box<str>, Vec<u8>) = Default::default();
     loop {
-        let new = if cover.is_none() && file.is_none() { jobs.recv().ok() } else { None };
+        let idle = cover.is_none() && list.is_empty() && file.is_none();
+        let new = if idle { jobs.recv().ok() } else { None };
         let mut any = new.is_some();
         for job in new.into_iter().chain(jobs.try_iter()) {
             any = true;
+            let (width, height, cell) = (job.width, job.height, job.cell);
             match job.source {
                 Source::Cover(_) => cover = Some(job),
+                Source::List(songs) => {
+                    let one = |song| Wanted { source: Source::List(vec![song]), width, height, cell };
+                    list = songs.into_iter().map(one).collect();
+                }
                 Source::File { .. } => file = Some(job),
             }
         }
-        let Some(wanted) = cover.take().or_else(|| file.take()) else { if any { continue } else { return } };
+        let next = cover.take().or_else(|| list.pop_front()).or_else(|| file.take());
+        let Some(wanted) = next else { if any { continue } else { return } };
         let film = match &wanted.source {
             Source::Cover(video) => cover_of(client, video, &wanted, &mut last),
+            // Aquí ya es una lista de una.
+            Source::List(songs) => cover_of(client, &songs[0], &wanted, &mut last),
             Source::File { path, tone, fps } => {
                 let period = Duration::from_secs(1) / (*fps).max(1);
                 // Una animación larga tarda en prepararse: mientras, se ve su primera imagen.
@@ -81,8 +96,11 @@ fn cover_of(client: &Client, video: &str, wanted: &Wanted, last: &mut (Box<str>,
         *last = (video.into(), client.cover(video).map_err(|e| e.to_string())?);
     }
     let mut film = Film::default();
+    let Wanted { source, width, height, cell } = wanted;
+    // En una lista van una debajo de otra.
+    let margin = if let (Source::List(_), Some((_, tall))) = (source, cell) { tall / 10 } else { 0 };
     open(&last.1, [0; 3], |image, _| {
-        film.0.push((Picture::new(image, wanted.width, wanted.height, Tone::FULL, false), Duration::ZERO));
+        film.0.push((Picture::sharp(image, *width, *height, *cell, margin), Duration::ZERO));
         false
     })?;
     Ok(film)
@@ -162,6 +180,7 @@ mod tests {
             source: Source::File { path: folder.join(name), tone: Tone::FULL, fps },
             width: 10,
             height: 5,
+            cell: None,
         };
         let (tx, rx) = mpsc::channel();
         for job in [wanted("no.gif", 10), wanted("a.gif", 50), wanted("a.gif", 10)] {
@@ -210,7 +229,7 @@ mod tests {
         });
         let mut last = Default::default();
         let mut ask = |video: &str, width| {
-            let wanted = Wanted { source: Source::Cover(video.into()), width, height: 2 };
+            let wanted = Wanted { source: Source::Cover(video.into()), width, height: 2, cell: None };
             cover_of(&client, video, &wanted, &mut last)
         };
         for width in [4, 6] {

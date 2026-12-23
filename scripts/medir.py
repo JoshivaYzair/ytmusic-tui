@@ -20,11 +20,19 @@ def spawn():
     return pid, fd
 
 
+def read(fd):
+    """Lo que escribe el programa. Si pregunta por las imágenes, contesta como Windows Terminal."""
+    data = os.read(fd, 65536)
+    if b"\x1b[c" in data:
+        os.write(fd, b"\x1b[6;20;10t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42;52c")
+    return data
+
+
 def drain(fd, seconds):
     end, size = time.time() + seconds, 0
     while (left := end - time.time()) > 0:
         if select.select([fd], [], [], left)[0]:
-            size += len(os.read(fd, 65536))
+            size += len(read(fd))
     return size
 
 
@@ -32,9 +40,12 @@ def startup():
     t = time.perf_counter()
     pid, fd = spawn()
     seen = b""
-    while "Nada en reproducción".encode() not in seen:
-        seen += os.read(fd, 65536)
-    ms = (time.perf_counter() - t) * 1000
+    ms = None
+    # Antes de contestar a la pregunta, la «q» se perdería.
+    while ms is None or b"\x1b[c" not in seen:
+        seen += read(fd)
+        if ms is None and "Nada en reproducción".encode() in seen:
+            ms = (time.perf_counter() - t) * 1000
     os.write(fd, b"q")
     os.waitpid(pid, 0)
     os.close(fd)
@@ -52,7 +63,7 @@ def search(fd, query):
         if time.perf_counter() - t > 20:
             sys.exit("la búsqueda no responde")
         if select.select([fd], [], [], 1)[0]:
-            seen += os.read(fd, 65536)
+            seen += read(fd)
     return time.perf_counter() - t
 
 

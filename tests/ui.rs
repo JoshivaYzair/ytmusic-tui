@@ -17,7 +17,7 @@ use ytmusic_tui::config::{Config, Font};
 use ytmusic_tui::image::{Picture, Tone};
 use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
-use ytmusic_tui::pictures::{self, Film, Source};
+use ytmusic_tui::pictures::{self, Film, Source, Wanted};
 use ytmusic_tui::ui;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
@@ -833,7 +833,8 @@ fn any_arrangement_draws_at_any_size() {
 
 #[test]
 fn animations_only_wake_while_something_plays_or_loads() {
-    let on = "[animations]\nenabled = true\nfps = 10\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]";
+    let on = "[animations]\nenabled = true\nfps = 10\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]\n\
+              [ui]\nlist_covers = 0";
     let mut s = Screen::with(120, 34, on);
     // Mientras carga gira; cuando llega, la lista aparece y todo se queda quieto.
     assert_eq!(s.run(30), 30);
@@ -862,7 +863,7 @@ fn animations_only_wake_while_something_plays_or_loads() {
     assert_eq!(s.text(), paused);
     // Apagadas, solo queda el reloj.
     let mut s = Screen::with_songs(120, 34);
-    s.press(KeyCode::Enter).sound().shows(&["▶  Luz"]);
+    s.press(KeyCode::Enter).sound().shows(&["▶ Luz"]);
     assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
 }
 
@@ -908,7 +909,9 @@ fn changes_made_in_the_files_are_applied_without_closing() {
 
 #[test]
 fn the_cover_of_the_song_is_in_the_sidebar() {
-    let mut s = Screen::with_songs(120, 34);
+    let mut s = Screen::with(120, 34, "[ui]\nlist_covers = 0");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab);
     s.shows(&["Playlists ─"]);
     assert!(s.app.ask_pictures().is_empty());
     s.press(KeyCode::Enter).text();
@@ -937,20 +940,118 @@ fn the_cover_of_the_song_is_in_the_sidebar() {
         album: "".into(),
         duration: None,
     };
-    let mut s = Screen::new(120, 34);
+    let mut s = Screen::with(120, 34, "[ui]\nlist_covers = 0");
     s.reply(Ok(Page { items: vec![Item::Track(Arc::new(video))], more: None }));
     s.press(KeyCode::Tab).press(KeyCode::Enter).text();
     let wide = s.app.ask_pictures().remove(0);
     assert_eq!((wide.width, wide.height), (22, 6));
 
     // Con poco sitio se queda la lista, y se puede quitar.
-    let mut s = Screen::with_songs(100, 20);
-    s.press(KeyCode::Enter).text();
+    let mut s = Screen::with(100, 20, "[ui]\nlist_covers = 0");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).text();
     assert!(s.app.ask_pictures().is_empty());
-    let mut s = Screen::with(120, 34, "[ui]\nshow_covers = false");
+    let mut s = Screen::with(120, 34, "[ui]\nshow_covers = false\nlist_covers = 0");
     s.reply(Ok(songs()));
     s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["Playlists ─"]);
     assert!(s.app.ask_pictures().is_empty());
+}
+
+#[test]
+fn every_song_of_a_list_has_its_cover_beside() {
+    let mut s = Screen::with(120, 34, "[ui]\nshow_covers = false");
+    s.reply(Ok(Page { items: (0..20).map(|i| song(&format!("Canción {i}."), 60)).collect(), more: None }));
+    s.press(KeyCode::Tab);
+    let row = |s: &mut Screen, text: &str| s.text().lines().position(|l| l.contains(text));
+    assert_eq!([row(&mut s, "Canción 0."), row(&mut s, "Canción 1.")], [Some(6), Some(9)]);
+    // Solo se piden las que se ven, y una vez.
+    let [wanted] = &*s.app.ask_pictures() else { panic!() };
+    let Source::List(ids) = &wanted.source else { panic!("{wanted:?}") };
+    assert_eq!((ids.len(), &*ids[0], wanted.width, wanted.height), (8, "Canción 0.", 6, 3));
+    s.text();
+    assert!(s.app.ask_pictures().is_empty());
+    let arrives = |s: &mut Screen, wanted: &Wanted, id: &str, ok: bool| {
+        let film = if ok { Ok(Arc::new(picture(wanted.width, wanted.height))) } else { Err("no".into()) };
+        s.app.picture(pictures::Reply {
+            wanted: Wanted { source: Source::List(vec![id.into()]), ..wanted.clone() },
+            film,
+        })
+    };
+    assert!(arrives(&mut s, wanted, "Canción 0.", true) && arrives(&mut s, wanted, "Canción 2.", true));
+    assert!(arrives(&mut s, wanted, "Canción 1.", false));
+    let covers = |s: &mut Screen| {
+        let text = s.text();
+        text.lines().enumerate().filter(|(_, l)| l.contains("▌▌▌▌")).map(|(y, _)| y).collect::<Vec<_>>()
+    };
+    assert_eq!(covers(&mut s), [5, 6, 7, 11, 12, 13]);
+    // La que suena se marca junto al título, porque no hay números.
+    s.press(KeyCode::Enter).sound().shows(&["▌ ▶ Canción 0."]);
+    // Al bajar se piden las nuevas, y la última fila se ve entera.
+    (0..8).for_each(|_| {
+        s.press(KeyCode::Down);
+    });
+    s.shows(&["Canción 8."]).hides("Canción 1.");
+    let next = s.app.ask_pictures();
+    assert!(
+        matches!(&next[..], [Wanted { source: Source::List(ids), .. }] if ids.iter().any(|id| **id == *"Canción 8."))
+    );
+    // De otro tamaño ya no valen.
+    s.app.config.ui.list_covers = 2;
+    s.press(KeyCode::Home);
+    assert!(covers(&mut s).is_empty());
+    let small = s.app.ask_pictures().remove(0);
+    assert_eq!((small.width, small.height), (4, 2));
+    assert!(!arrives(&mut s, wanted, "Canción 0.", true) && arrives(&mut s, &small, "Canción 0.", true));
+    // Ni las hechas con caracteres si la terminal sabe pintarlas.
+    s.app.pictures.cell = Some((10, 20));
+    s.text();
+    assert_eq!(s.app.ask_pictures().remove(0).cell, Some((10, 20)));
+    s.app.config.ui.sharp_images = false;
+    assert_eq!(covers(&mut s), [5, 6]);
+    // Sin sitio, sin canciones o sin quererlas, la lista es la de siempre.
+    let plain = |width, config, page| {
+        let mut s = Screen::with(width, 34, config);
+        s.reply(Ok(page));
+        s.press(KeyCode::Tab).shows(&["#"]);
+        assert!(s.app.ask_pictures().is_empty());
+    };
+    plain(50, "", songs());
+    plain(120, "", Page { items: vec![collection(CollectionKind::Album, "Última estación")], more: None });
+    plain(120, "[ui]\nlist_covers = 0", songs());
+}
+
+#[test]
+fn the_home_starts_with_songs_like_the_ones_that_sound() {
+    let mut s = Screen::with_songs(120, 60);
+    assert!(s.app.outbox.is_empty());
+    // Suenan «Luz» y «Faro», del mismo artista, y otra de otro.
+    s.press(KeyCode::Enter).sound().press(KeyCode::Down).press(KeyCode::Enter).sound();
+    let other =
+        Track { id: "Otra".into(), title: "Otra".into(), artist: "Otro".into(), album: "".into(), duration: None };
+    s.app.library.played(&other).unwrap();
+    s.restart();
+    let group = |name: &str, ids: std::ops::Range<usize>, next: &str| {
+        let songs = ids.map(|i| song(&format!("Nueva {i}."), 60));
+        let items = std::iter::once(Item::Heading(format!("Porque escuchaste {name}").into())).chain(songs);
+        Ok(Page { items: items.chain([song("Luz", 214)]).collect(), more: Some(next.into()) })
+    };
+    let first = s.reply(group("Otra", 0..15, "1"));
+    let Request::ForYou { seeds, at: 0 } = &first else { panic!("{first:?}") };
+    assert_eq!(seeds.iter().map(|t| &*t.title).collect::<Vec<_>>(), ["Otra", "Faro"]);
+    // Diez de cada una, sin las ya escuchadas ni las repetidas; y como cabe más, se pide más.
+    s.shows(&["Porque escuchaste Otra", "Nueva 9."]).hides("Nueva 10.").hides("Luz");
+    assert!(matches!(s.reply(group("Faro", 5..12, "2")), Request::ForYou { at: 1, .. }));
+    s.press(KeyCode::Tab).press(KeyCode::End).shows(&["Porque escuchaste Faro", "Nueva 10."]);
+    // Después, el inicio de siempre, entero, que sigue por donde diga.
+    let rest = Page { more: Some("Cg4t".into()), ..home() };
+    assert!(matches!(s.reply(Ok(rest)), Request::ForYou { at: 2, .. }));
+    s.press(KeyCode::End).shows(&["Vagón 9", "Última estación"]);
+    assert!(matches!(s.reply(Ok(songs())), Request::More { search: false, .. }));
+    s.press(KeyCode::End).shows(&["Luz"]);
+    // Se puede quitar.
+    s.app.config.ui.for_you = false;
+    s.go(0);
+    assert_eq!(s.app.outbox.pop().unwrap().request, Request::home());
 }
 
 #[test]

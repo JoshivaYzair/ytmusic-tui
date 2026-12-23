@@ -4,16 +4,19 @@
 //! carácter que menos se aparta de la imagen. Encima se puede escribir: queda el color del fondo.
 
 use std::io::Cursor;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-type Rgb = [u8; 3];
+use crate::sixel::{CellSize, Placed, Sharp, UNDER};
+
+pub type Rgb = [u8; 3];
 
 /// El carácter que rellena esos cuartos de la celda: 1, arriba a la izquierda; 2, arriba a la
 /// derecha; 4 y 8, abajo.
@@ -48,6 +51,43 @@ pub struct Pixels {
     rgb: Vec<u8>,
 }
 
+impl Pixels {
+    #[cfg(test)]
+    pub fn from_rgb(width: usize, height: usize, rgb: Vec<u8>) -> Self {
+        Self { width, height, rgb }
+    }
+
+    /// Los colores de la imagen reducida a `columns`×`rows` puntos, por su sitio. `shown` son las
+    /// proporciones con las que se ve; lo que sobra se recorta por los lados.
+    pub fn scaled(&self, columns: usize, rows: usize, shown: (usize, usize)) -> impl Fn(usize, usize) -> Rgb {
+        let (shown_w, shown_h) = (shown.0.max(1), shown.1.max(1));
+        let (w, h) = (self.width, self.height);
+        let (crop_w, crop_h) = if w * shown_h > h * shown_w {
+            ((h * shown_w / shown_h).max(1), h)
+        } else {
+            (w, (w * shown_h / shown_w).max(1))
+        };
+        let (left, top) = ((w - crop_w) / 2, (h - crop_h) / 2);
+        move |x, y| {
+            let span = |i: usize, n: usize, len: usize, start: usize| {
+                let from = i * len / n;
+                (start + from, start + ((i + 1) * len / n).max(from + 1))
+            };
+            let ((x0, x1), (y0, y1)) = (span(x, columns, crop_w, left), span(y, rows, crop_h, top));
+            let mut sum = [0u32; 3];
+            for y in y0..y1 {
+                for color in self.rgb[(y * w + x0) * 3..(y * w + x1) * 3].chunks_exact(3) {
+                    for (total, value) in sum.iter_mut().zip(color) {
+                        *total += u32::from(*value);
+                    }
+                }
+            }
+            let count = ((x1 - x0) * (y1 - y0)) as u32;
+            sum.map(|total| (total / count) as u8)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cell {
     quarters: u8,
@@ -60,6 +100,8 @@ struct Cell {
 pub struct Picture {
     pub width: u16,
     cells: Box<[Cell]>,
+    /// La de verdad, si la terminal sabe pintarla.
+    pub sharp: Option<Arc<Sharp>>,
 }
 
 impl Picture {
@@ -73,37 +115,23 @@ impl Picture {
     pub fn new(image: &Pixels, width: u16, height: u16, tone: Tone, coarse: bool) -> Self {
         let (columns, rows) = (usize::from(width) * 2, usize::from(height) * 2);
         // Un cuarto de celda es el doble de alto que de ancho.
-        let (shown_w, shown_h) = (columns.max(1), (rows * 2).max(1));
-        let (w, h) = (image.width, image.height);
-        let (crop_w, crop_h) = if w * shown_h > h * shown_w {
-            ((h * shown_w / shown_h).max(1), h)
-        } else {
-            (w, (w * shown_h / shown_w).max(1))
-        };
-        let (left, top) = ((w - crop_w) / 2, (h - crop_h) / 2);
+        let scaled = image.scaled(columns, rows, (columns, rows * 2));
         let point = |x: usize, y: usize| {
-            let span = |i: usize, n: usize, len: usize, start: usize| {
-                let from = i * len / n;
-                (start + from, start + ((i + 1) * len / n).max(from + 1))
-            };
-            let ((x0, x1), (y0, y1)) = (span(x, columns, crop_w, left), span(y, rows, crop_h, top));
-            let mut sum = [0u32; 3];
-            for y in y0..y1 {
-                for color in image.rgb[(y * w + x0) * 3..(y * w + x1) * 3].chunks_exact(3) {
-                    for (total, value) in sum.iter_mut().zip(color) {
-                        *total += u32::from(*value);
-                    }
-                }
-            }
-            let count = ((x1 - x0) * (y1 - y0)) as u32;
-            let color = tone.apply(sum.map(|total| (total / count) as u8));
+            let color = tone.apply(scaled(x, y));
             if coarse { color.map(|value| value & 0xfc | value >> 6) } else { color }
         };
         let cell = |i: usize| {
             let (x, y) = (i % usize::from(width) * 2, i / usize::from(width) * 2);
             Cell::new([point(x, y), point(x + 1, y), point(x, y + 1), point(x + 1, y + 1)])
         };
-        Self { width, cells: (0..usize::from(width) * usize::from(height)).map(cell).collect() }
+        Self { width, cells: (0..usize::from(width) * usize::from(height)).map(cell).collect(), sharp: None }
+    }
+
+    /// Lo mismo, y también con sus puntos si se sabe lo que mide una celda, dejando `margin` libres
+    /// alrededor.
+    pub fn sharp(image: &Pixels, width: u16, height: u16, cell: Option<CellSize>, margin: u16) -> Self {
+        let sharp = cell.map(|cell| Arc::new(Sharp::new(image, width, height, cell, margin)));
+        Self { sharp, ..Self::new(image, width, height, Tone::FULL, false) }
     }
 
     pub fn height(&self) -> u16 {
@@ -118,11 +146,24 @@ impl Picture {
             for (x, cell) in (area.x..area.right()).zip(row) {
                 let color = |[r, g, b]: Rgb| Color::Rgb(r, g, b);
                 buf[(x, y)]
+                    // Sin lo que tuviera la celda: la fila seleccionada cambia los colores de sitio.
+                    .set_style(Style::reset())
                     .set_symbol(QUARTERS[usize::from(cell.quarters)])
                     .set_fg(color(cell.front))
                     .set_bg(color(cell.back));
             }
         }
+    }
+
+    /// Le deja el sitio en `area`, donde se pintará después del texto, o la dibuja con caracteres si
+    /// la terminal no puede.
+    pub fn place(&self, area: Rect, under: Color, buf: &mut Buffer, placed: &mut Vec<Placed>) {
+        let Some(sharp) = &self.sharp else { return self.draw(area, buf) };
+        let area = area.intersection(buf.area);
+        for at in area.positions() {
+            buf[at].set_style(Style::reset()).set_symbol(UNDER).set_bg(under);
+        }
+        placed.push(Placed { area, image: sharp.clone() });
     }
 
     /// El color medio del borde.
