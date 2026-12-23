@@ -4,11 +4,16 @@
 //! la terminal solo las celdas que cambian. De cada lista solo se recorren las filas visibles.
 
 mod content;
+mod cover;
 mod dialog;
+mod loader;
 pub mod margin;
 mod player;
+mod scene;
 mod sidebar;
 mod spectrum;
+mod stage;
+mod volume;
 
 use std::cell::Cell;
 use std::time::Instant;
@@ -21,11 +26,14 @@ use ratatui::symbols::border;
 use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Focus, Input};
+use crate::app::{App, Dialog, Focus, Input};
 use crate::image::Picture;
 use crate::keys::Action;
 use crate::layout::{Panel, PlayerSize, Row};
 use crate::theme::Theme;
+pub use crate::ui::stage::Stage;
+use dialog::popup;
+use stage::Part;
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 14;
@@ -38,10 +46,13 @@ const TWO_PANELS: u16 = 72;
 pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let area = frame.area();
     let (theme, layout) = (&app.config.theme, &app.config.layout);
-    frame.buffer_mut().set_style(area, Style::new().bg(theme.background).fg(theme.text));
+    let ground = scene::ground(app);
+    frame.buffer_mut().set_style(area, Style::new().bg(ground).fg(theme.text));
     app.room.set(0);
     app.lively.set(false);
     app.pictures.cover_room.set((0, 0));
+    app.pictures.sample_room.set((0, 0));
+    app.dialog_area.set(Rect::ZERO);
     app.pictures.placed.borrow_mut().clear();
     app.pictures.missing.borrow_mut().clear();
     app.pictures.screen.set((area.width, area.height));
@@ -54,6 +65,8 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         frame.render_widget(Paragraph::new(text), area);
         return;
     }
+    let mut stage = app.stage.borrow_mut();
+    stage.begin(app, area, now);
     // Las cuentas se hacen a mano: `Layout` de ratatui resuelve ecuaciones, y se llevaba más de la
     // mitad del tiempo de cada dibujo.
     let has = |row| layout.rows.contains(&row);
@@ -76,6 +89,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     }
     let buf = frame.buffer_mut();
     let mut cursor = None;
+    let mut middle = area;
     let mut rest = area;
     let mut take = |height| {
         let (row, below) = split_y(rest, height);
@@ -88,16 +102,38 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     for row in &layout.rows {
         match row {
             Row::Search => cursor = search_box(take(SEARCH_HEIGHT), buf, app),
-            Row::Panels => panels(take(free - bars), buf, app),
+            Row::Panels => {
+                middle = take(free - bars);
+                let content = panels(middle, buf, app);
+                stage.apply(Part::Content, content, buf, app, now);
+            }
             Row::Visualizer if bars == 0 => {}
             Row::Visualizer => {
                 let row = take(bars);
                 spectrum::draw(Rect { x: row.x + 1, width: row.width - 2, ..row }, buf, app);
             }
-            Row::Player => player::draw(take(player_height), buf, app, now),
+            Row::Player => {
+                let row = take(player_height);
+                player::draw(row, buf, app, now);
+                stage.apply(Part::Player, row, buf, app, now);
+            }
         }
     }
-    let cursor = app.dialog.as_ref().map_or(cursor, |d| dialog::draw(area, buf, app, d));
+    let picture = background.map(|(picture, ..)| picture);
+    scene::draw(area, buf, app, picture);
+    if app.shows_volume(now) {
+        volume::large(middle, buf, app);
+    }
+    let cursor = match &app.dialog {
+        // Deja a la vista el reproductor.
+        Some(Dialog::Cover) => {
+            cover::draw(middle, buf, app);
+            None
+        }
+        Some(dialog) => dialog::draw(area, buf, app, dialog),
+        None => cursor,
+    };
+    stage.apply(Part::Dialog, app.dialog_area.get(), buf, app, now);
     // Los colores de la terminal pueden no leerse encima de una imagen: se cambian por otros.
     if let Some((_, back, text)) = background {
         for cell in &mut buf.content {
@@ -109,13 +145,18 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
             }
         }
     }
+    stage.apply(Part::Screen, area, buf, app, now);
+    stage.end(buf, app, now);
+    // Las imágenes no se pueden mezclar: esperan a que lo que las rodea deje de moverse.
+    let mut placed = app.pictures.placed.borrow_mut();
+    placed.retain(|placed| !stage.moving().any(|area| area.intersects(placed.area)));
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
     }
 }
 
-/// La barra lateral y la lista, o solo el panel activo si no caben los dos.
-fn panels(area: Rect, buf: &mut Buffer, app: &App) {
+/// La barra lateral y la lista, o solo el panel activo si no caben los dos. Devuelve dónde está la lista.
+fn panels(area: Rect, buf: &mut Buffer, app: &App) -> Rect {
     let layout = &app.config.layout;
     let side = layout.panels.iter().position(|p| *p == Panel::Sidebar);
     let mut main = area;
@@ -145,6 +186,7 @@ fn panels(area: Rect, buf: &mut Buffer, app: &App) {
         let style = app.config.theme.notice;
         put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), style);
     }
+    main
 }
 
 /// Parte un rectángulo en dos; el primero mide `width`.
@@ -279,7 +321,7 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
 
 /// Dibuja una portada, o le deja el sitio si la terminal sabe pintarla.
 fn cover_at(area: Rect, buf: &mut Buffer, app: &App, picture: &Picture) {
-    picture.place(area, app.config.theme.background, buf, &mut app.pictures.placed.borrow_mut());
+    picture.place(area, scene::ground(app), buf, &mut app.pictures.placed.borrow_mut());
 }
 
 /// Pinta una zona entera, sin lo que hubiera dibujado: puede haber una imagen de fondo.

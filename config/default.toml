@@ -26,6 +26,8 @@ selected_text = "background"
 progress = "accent"         # admite un degradado
 progress_rest = "dim"
 visualizer = "accent"       # admite un degradado, de abajo arriba
+volume = "accent"           # admite un degradado: ["#a3be8c", "#fabd2f", "#ff5a50"], de poco a mucho
+scene = "accent"            # el dibujo que se mueve detrás; admite un degradado
 notice = "accent"           # avisos y pistas sobre los bordes
 
 [layout]
@@ -55,20 +57,39 @@ progress_rest = "─"
 progress_head = ""          # el punto por el que va la canción, por ejemplo "●"
 
 [animations]
-enabled = false             # solo hay movimiento mientras algo suena o carga; en pausa no gasta nada
+enabled = false             # solo hay movimiento mientras algo suena, carga o cambia; en pausa no gasta nada
 fps = 12                    # fotogramas por segundo (1-30)
 playing = ["▁", "▃", "▅", "▇", "▅", "▃"]  # junto a la canción que suena; [] deja el símbolo quieto
 loading = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 border = true               # da vueltas el degradado de border_active, si tiene uno
 titles = true               # los títulos que no caben en el reproductor se desplazan
-lists = true                # las listas aparecen fila a fila
+# Lo que se ve mientras carga una sección: "cassette", "vinyl", "equalizer", "wave", "radar", "skeleton" (la
+# lista en gris), "none" (solo el símbolo de arriba) u "own", el tuyo, con los fotogramas de loader_frames.
+loader = "cassette"
+loader_frames = []          # cada uno, un texto con sus líneas: ["(^_^)\n /|\\ ", "(-_-)\n /|\\ "]
+
+[transitions]
+# Lo que se ve al pasar de una cosa a otra, con las animaciones encendidas. Cada uno puede ser "wipe" (barrido),
+# "curtain" (cortina), "blinds" (persiana), "slide" (deslizar), "rise" (subir), "dissolve" (disolver),
+# "decode" (descifrar), "rain" (lluvia de código), "glitch" (interferencia), "iris" (círculo), "fire" (fuego),
+# "type" (máquina de escribir), "random" (al azar) o "none".
+section = "curtain"         # al abrir una sección, un álbum, un artista o una playlist, y al volver
+tab = "slide"               # al cambiar de pestaña en los resultados
+load = "decode"             # cuando llega lo que se estaba cargando
+dialog = "iris"             # al abrir, cambiar y cerrar un cuadro
+song = "glitch"             # al cambiar de canción, en el reproductor
+theme = "dissolve"          # al cambiar de tema, en toda la pantalla
+duration = 350              # milisegundos (50-3000)
+fps = 30                    # fotogramas por segundo (5-120)
+characters = ""             # las letras de "wipe", "decode", "rain"…; vacío, las de cada uno
 
 [ui]
 show_covers = true          # la portada de lo que suena, debajo de la barra lateral
 list_covers = 3             # la portada de cada canción, en las listas: las filas que ocupa (2-6); 0, ninguna.
                             # Va donde estaría el número
-sharp_images = true         # portadas nítidas en las terminales que saben pintar imágenes, como Windows Terminal
-                            # desde la versión 1.22; en las demás, o con false, se hacen con caracteres
+sharp_images = true         # las portadas y la imagen de fondo, con todos sus puntos en las terminales que saben
+                            # pintarlas, como Windows Terminal desde la versión 1.22; en las demás, o con false,
+                            # se hacen con caracteres
 for_you = true              # el inicio empieza con canciones parecidas a las que escuchas en este PC
 
 [player]
@@ -91,20 +112,49 @@ bar_gap = 1                 # celdas entre barras (0-4)
 fps = 60                    # fotogramas por segundo (5-240): con más, gasta más CPU. La terminal no enseña
                             # más de los que da la pantalla
 
+[volume]
+# "stairs" (cada línea, más alta que la anterior), "bars" (líneas), "blocks" (bloques), "slider" (con un mando),
+# "dots" (puntos), "ascii" (de texto) o "text", solo el número.
+style = "stairs"
+width = 16                  # celdas que ocupa en el reproductor (4-40)
+percent = true              # también con número
+filled = ""                 # tus caracteres para lo que suena y lo que falta: "#" y "-"; con varios, se
+empty = ""                  # reparten: "░▒▓█". Vacío, los de cada estilo
+popup = true                # en grande, un momento, al cambiarlo
+
 [background]
 # Una imagen detrás de todo: JPG, PNG o GIF. Con ruta completa ('C:\Imágenes\gato.gif', entre comillas
-# simples) o de la carpeta "fondos", junto a este archivo: "fondos/gato.gif".
+# simples) o de la carpeta "fondos", junto a este archivo: "fondos/gato.gif". La que eliges desde la aplicación
+# se guarda en el archivo del tema, así que cada tema tiene la suya; la que pongas aquí vale para todos.
 image = ""                  # vacío, ninguna
 strength = 35               # cuánto se nota (5-100): con mucho, cuesta más leer lo que hay encima
 fps = 10                    # fotogramas por segundo de un GIF, como mucho (1-30). Solo se mueve con la música
+native = true               # en la ventana propia la pinta Windows Terminal, con toda su calidad (y un GIF se
+                            # mueve siempre). Con false, y en las demás terminales, se hace con caracteres
+
+[scene]
+# Un dibujo hecho con letras que se mueve detrás de todo: "matrix", "rain", "snow", "stars", "warp", "waves",
+# "fire", "plasma", "bubbles", "notes" o uno tuyo: un archivo .txt de la carpeta "fondos" ("fondos/gato.txt"),
+# con sus fotogramas separados por una línea que solo tenga "---". También va con cada tema.
+name = ""                   # vacío, ninguno
+fps = 10                    # fotogramas por segundo (1-60)
+strength = 50               # cuánto se nota (5-100)
+density = 50                # cuánto hay (1-100)
+characters = ""             # sus letras; vacío, las de cada uno
+always = false              # con false, solo se mueve con la música y en pausa no gasta nada
 
 [window]
-# Abrir la aplicación en una ventana suya y no en la terminal. Solo en Windows. Ahí todo el fondo es de la
-# aplicación y se puede elegir la letra; en una terminal, el margen y la letra son de la terminal.
+# La letra, su tamaño, el margen y la transparencia son de la terminal, y un programa no los puede cambiar
+# desde dentro. Con la ventana propia, la aplicación se abre en una ventana de Windows Terminal con un perfil
+# suyo, "YouTube Music", y ahí sí: los cambios se ven al momento. Solo en Windows. Los demás perfiles no se tocan.
 own = false
+opacity = 100               # con menos, se ve lo que hay detrás de la ventana (20-100)
+blur = false                # desenfoca lo que se ve detrás, como un cristal
+retro = false               # como un monitor antiguo, con sus líneas
+padding = 0                 # el margen, en puntos (0-60)
 
 [font]
-# La letra de la ventana propia. En una terminal se cambia en los ajustes de esa terminal.
+# La letra de la ventana propia. En otra terminal se cambia en los ajustes de esa terminal.
 name = ""                   # por ejemplo "Cascadia Code"; vacío, la que traiga la ventana
 size = 0                    # tamaño en puntos (6-72); 0, el que traiga la ventana
 
@@ -138,6 +188,7 @@ queue_remove = "d"          # también quita de tus playlists y de la biblioteca
 queue_show = "c"
 save = "g"
 rename = "e"
+full_cover = "f"
 visualizer = "v"
 theme = "t"
 customize = "o"

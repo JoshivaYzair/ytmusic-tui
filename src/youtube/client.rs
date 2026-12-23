@@ -121,12 +121,17 @@ impl Client {
         }
     }
 
-    /// La miniatura de un vídeo, en JPEG de 320×180. En las canciones de un álbum, la portada está en
-    /// el centro.
-    pub fn cover(&self, video: &str) -> Result<Vec<u8>, Error> {
+    /// La miniatura de un vídeo, en JPEG de 320×180 o, si `large`, de 1280×720 cuando la hay. En las
+    /// canciones de un álbum, la portada está en el centro.
+    pub fn cover(&self, video: &str, large: bool) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
-        self.read_part(&format!("{}{video}/mqdefault.jpg", self.covers), &mut out)?;
-        Ok(out)
+        let mut read = |name: &str| self.read_part(&format!("{}{video}/{name}.jpg", self.covers), &mut out);
+        // Los vídeos antiguos no tienen la grande.
+        let found = match large.then(|| read("maxresdefault")) {
+            None | Some(Err(Error::Cut(_))) => read("mqdefault"),
+            Some(answer) => answer,
+        };
+        found.map(|()| out)
     }
 
     /// Los trozos de una canción, desde la dirección que da `stream`.

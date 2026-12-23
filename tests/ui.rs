@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Color, Modifier};
 use ytmusic_tui::app::{App, Focus, Look};
@@ -19,6 +20,7 @@ use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::pictures::{self, Film, Source, Wanted};
 use ytmusic_tui::ui;
+use ytmusic_tui::window::Place;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
 fn song(title: &str, secs: u64) -> Item {
@@ -174,6 +176,20 @@ impl Screen {
         self
     }
 
+    /// Abre el menú de personalizar en una fila.
+    fn row(&mut self, look: Look) -> &mut Self {
+        self.app.dialog = None;
+        self.write("o");
+        let (group, row) = look.place();
+        (0..group).for_each(|_| {
+            self.press(KeyCode::Tab);
+        });
+        (0..row).for_each(|_| {
+            self.press(KeyCode::Down);
+        });
+        self.shows(&[look.name()])
+    }
+
     fn wait(&mut self, secs: u64) -> &mut Self {
         self.now += Duration::from_secs(secs);
         self
@@ -257,7 +273,7 @@ fn first_screen_has_the_three_areas() {
         "Detenido",
         "Shuffle: no",
         "Repeat: no",
-        "Vol: 70%",
+        "▇▇██  70%",
         "Nada en reproducción",
     ]);
 }
@@ -303,7 +319,7 @@ fn the_visualizer_only_works_while_there_is_sound() {
         44_100
     };
     let frame = Duration::from_millis(34);
-    s.press(KeyCode::Enter).sound().hides("▁");
+    s.press(KeyCode::Enter).sound().hides("▁▁ ▁▁");
     // Apagado, solo se despierta para el reloj.
     assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
     assert!(!s.app.animate(s.now, noise));
@@ -324,12 +340,12 @@ fn the_visualizer_only_works_while_there_is_sound() {
         frames += 1;
     }
     assert!((5..40).contains(&frames), "{frames} fotogramas");
-    s.shows(&["En pausa", "▁▁ ▁▁"]).hides("██");
-    s.write("v").shows(&["Visualizador: no"]).hides("▁");
+    s.shows(&["En pausa", "▁▁ ▁▁"]).hides("██ ██");
+    s.write("v").shows(&["Visualizador: no"]).hides("▁▁ ▁▁");
     // Donde no cabe, lo dice y tampoco despierta.
     let mut s = Screen::with(100, 17, "[visualizer]\nenabled = true");
     s.reply(Ok(songs()));
-    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().hides("▁");
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().hides("▁▁ ▁▁");
     assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
     s.write("vv").shows(&["hace falta una ventana más alta"]);
 }
@@ -383,8 +399,8 @@ fn groups_are_titled_and_play_on_their_own() {
 #[test]
 fn modes_volume_and_likes() {
     let mut s = Screen::with_songs(120, 34);
-    s.write("srr+-").shows(&["Shuffle: sí", "Repeat: una", "Vol: 70%"]);
-    s.write("---").shows(&["Vol: 55%"]);
+    s.write("srr+-").shows(&["Shuffle: sí", "Repeat: una", "▇▇██  70%"]);
+    s.write("---").shows(&[" 55%"]);
     s.press(KeyCode::Down).write("l").shows(&["♥ Faro"]);
     s.write("l").shows(&["Ya no te gusta: Faro"]).press(KeyCode::Down).hides("♥ Faro");
 }
@@ -398,7 +414,7 @@ fn every_shortcut_says_what_it_did() {
         ("r", "Repetir: todo"),
         ("R", "Repetir: una"),
         ("s", "Aleatorio: sí"),
-        ("+", "Volumen: 75%"),
+        ("+", "Volumen 75%"),
         (" ", "No hay nada que reproducir"),
         ("n", "No hay nada que reproducir"),
         ("l", "Elige una canción"),
@@ -644,7 +660,7 @@ fn own_themes_are_files_and_come_after_the_others() {
 #[test]
 fn colors_changed_in_the_menu_make_a_theme_of_your_own() {
     let mut s = Screen::on_disk(120, 40, "[theme]\nname = \"nord\"\n");
-    s.write("o").shows(&["Personalizar", "Tema", "nord", "Animaciones"]);
+    s.write("o").shows(&["Personalizar", "Tema", "nord", "Animación"]);
     s.press(KeyCode::Down).press(KeyCode::Enter).shows(&["Colores de nord", "Fondo", "#2e3440"]);
     (0..3).for_each(|_| {
         s.press(KeyCode::Down);
@@ -664,7 +680,10 @@ fn colors_changed_in_the_menu_make_a_theme_of_your_own() {
     s.press(KeyCode::Delete).shows(&["#88c0d0"]);
     assert!(s.read("themes/mi-tema.toml").contains("\n# accent = \"#ff8800\""));
     // Las flechas recorren los colores, también los degradados.
-    s.press(KeyCode::End).press(KeyCode::Up);
+    s.press(KeyCode::End);
+    (0..3).for_each(|_| {
+        s.press(KeyCode::Up);
+    });
     s.press(KeyCode::Left).press(KeyCode::Left).press(KeyCode::Left).shows(&["#1db954, #fabd2f, #ff5a50"]);
     assert!(s.read("themes/mi-tema.toml").contains("\nvisualizer = [\"#1db954\", \"#fabd2f\", \"#ff5a50\"]"));
     s.press(KeyCode::Esc).shows(&["Personalizar"]).press(KeyCode::Esc).hides("Personalizar");
@@ -674,13 +693,16 @@ fn colors_changed_in_the_menu_make_a_theme_of_your_own() {
 fn every_row_of_the_menu_changes_something_and_goes_back() {
     let mut s = Screen::on_disk(120, 40, "");
     let before = s.text();
-    s.write("v").write("o");
-    for (look, name) in Look::ALL {
-        // Los colores, el tema nuevo y el archivo no tienen valores que recorrer.
-        if matches!(look, Look::Colors | Look::NewTheme | Look::File) {
-            s.press(KeyCode::Down);
+    s.write("v").file("fondos/a.png", "").file("fondos/dibujo.txt", "(-_-)");
+    s.app.pictures.cell = Some((10, 20));
+    // Como en la ventana propia: así se puede cambiar todo.
+    s.app.place = Place::Own;
+    for (look, name) in Look::GROUPS.into_iter().flat_map(|(_, rows)| rows).copied() {
+        // Los colores, el tema nuevo y el archivo no tienen valores que recorrer; la ventana se prueba aparte.
+        if matches!(look, Look::Colors | Look::NewTheme | Look::File | Look::Window) {
             continue;
         }
+        s.row(look);
         let mut seen = vec![s.app.look(look)];
         loop {
             s.press(KeyCode::Right).shows(&[name]);
@@ -698,8 +720,8 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
                 break;
             }
         }
-        s.press(KeyCode::Down);
     }
+    s.app.place = Place::Terminal;
     s.press(KeyCode::Esc).write("v").press(KeyCode::Down).press(KeyCode::Up);
     let after = s.text();
     // Lo que hay detrás de un carácter doble no se ve.
@@ -713,15 +735,7 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
 #[test]
 fn some_values_can_be_written() {
     let mut s = Screen::on_disk(100, 30, "[visualizer]\nfps = 50\n");
-    let to = |s: &mut Screen, look: Look| {
-        let row = Look::ALL.iter().position(|(l, _)| *l == look).unwrap();
-        s.press(KeyCode::Home);
-        for _ in 0..row {
-            s.press(KeyCode::Down);
-        }
-    };
-    s.write("o");
-    to(&mut s, Look::Frames);
+    s.row(Look::Frames);
     // Las flechas van al siguiente de los suyos aunque se parta de otro.
     s.press(KeyCode::Right).shows(&["Fotogramas por segundo", " 60 "]).press(KeyCode::Left).shows(&[" 45 "]);
     s.press(KeyCode::Enter).shows(&["Un número entre 5 y 240"]);
@@ -740,35 +754,207 @@ fn some_values_can_be_written() {
     assert_eq!(s.read("config.toml"), "[visualizer]\nfps = 144\n");
     s.press(KeyCode::Enter).press(KeyCode::Esc).shows(&["Personalizar", " 144 "]);
 
-    // La letra es cosa de la terminal, salvo en la ventana propia. Al abrir se pide la que hay guardada.
-    assert_eq!(s.app.font.take(), Some(Font::default()));
-    to(&mut s, Look::Font);
-    s.press(KeyCode::Enter);
+    // Lo que va con cada tema se guarda en él.
+    s.row(Look::SceneDensity).press(KeyCode::Enter);
+    write(&mut s, "77");
+    s.shows(&["Personalizar", " 77 % "]);
+    assert!(s.read("themes/terminal.toml").contains("\n[scene]\ndensity = 77\n"));
+}
+
+#[test]
+fn the_font_belongs_to_the_own_window() {
+    let mut s = Screen::on_disk(110, 34, "");
+    // En una terminal cualquiera se explica por qué no se puede y se ofrece la ventana.
+    s.row(Look::Font).shows(&["de la terminal"]).press(KeyCode::Right);
     if !cfg!(windows) {
-        s.shows(&["la letra se cambia en los ajustes de la terminal"]);
-        assert!(s.app.font.is_none());
-        s.press(KeyCode::Up).press(KeyCode::Enter).shows(&["La ventana propia solo está en Windows"]);
+        s.shows(&["eso se cambia en los ajustes de la terminal"]);
+        s.row(Look::Window).press(KeyCode::Enter).shows(&["La ventana propia solo está en Windows"]);
         assert!(!s.app.reopen);
-        return;
+    } else {
+        s.shows(&["Ventana propia", "los pone tu terminal", "Enter: abrirla"]);
+        s.press(KeyCode::Esc);
+        assert!(!s.app.reopen && !s.app.config.window.own);
+        s.row(Look::Window).press(KeyCode::Enter).press(KeyCode::Enter);
+        assert!(s.app.config.window.own && std::mem::take(&mut s.app.reopen));
     }
-    write(&mut s, "Cascadia Code");
-    s.shows(&["Cascadia Code", "La letra se verá en la ventana propia"]);
-    assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 0 }));
-    // Las flechas la dejan para la próxima vez, y Enter la abre ya.
-    s.press(KeyCode::Up).press(KeyCode::Right).shows(&["con Enter, ahora"]);
-    assert!(s.app.config.window.own && !s.app.reopen);
-    s.press(KeyCode::Right).press(KeyCode::Enter);
-    assert!(s.app.config.window.own && std::mem::take(&mut s.app.reopen));
-    s.app.own_window = true;
-    s.press(KeyCode::Enter).shows(&["Será así al volver a abrirla"]);
-    assert!(!s.app.config.window.own && !s.app.reopen);
-    s.press(KeyCode::Down);
-    s.press(KeyCode::Down).press(KeyCode::Right).shows(&["8 puntos"]);
-    assert_eq!(s.app.font.take(), Some(Font { name: "Cascadia Code".into(), size: 8 }));
-    s.press(KeyCode::Up).press(KeyCode::Enter);
-    write(&mut s, &"x".repeat(32));
-    s.shows(&["font.name"]);
-    assert!(s.app.font.is_none());
+    // En ella, cada cambio se manda a la ventana.
+    s.app.place = Place::Own;
+    s.app.restyle = false;
+    s.row(Look::FontSize).shows(&["automático"]).press(KeyCode::Right).shows(&["8 puntos"]);
+    assert!(std::mem::take(&mut s.app.restyle));
+    s.row(Look::Font).press(KeyCode::Enter).write("Cascadia Code").press(KeyCode::Enter).shows(&["Cascadia Code"]);
+    assert_eq!(s.app.style().font, Font { name: "Cascadia Code".into(), size: 8 });
+    s.press(KeyCode::Enter).write(&"x".repeat(32)).press(KeyCode::Enter).shows(&["font.name"]).press(KeyCode::Esc);
+    s.row(Look::Opacity).press(KeyCode::Left).shows(&["90 %"]);
+    assert_eq!(s.app.style().window.opacity, 90);
+    // Al decir que no, se quita el perfil.
+    s.app.config.window.own = true;
+    s.row(Look::Window).press(KeyCode::Right);
+    assert_eq!(s.app.forget, cfg!(windows));
+}
+
+#[test]
+fn the_own_window_paints_the_background_itself() {
+    let mut s = Screen::on_disk(100, 30, "[theme]\nname = \"nord\"\n[background]\nstrength = 50\n");
+    s.file("fondos/a.png", "").row(Look::Background).press(KeyCode::Right).press(KeyCode::Esc);
+    let asks = |s: &mut Screen| {
+        s.text();
+        s.app.ask_pictures().iter().any(|wanted| matches!(wanted.source, Source::File { .. }))
+    };
+    assert!(asks(&mut s));
+    s.app.place = Place::Own;
+    assert!(!asks(&mut s));
+    let style = s.app.style();
+    assert_eq!((style.background, style.strength), (Some([0x2e, 0x34, 0x40]), 50));
+    assert_eq!(style.image, Some(s.folder.0.join("fondos/a.png")));
+    // Un color de fondo la taparía.
+    // La fila elegida va con los colores al revés.
+    let covers = |cell: &&Cell| cell.bg != Color::Reset && !cell.modifier.contains(Modifier::REVERSED);
+    // Las que tapa «夜の電車» se quedan como estaban.
+    s.text();
+    assert_eq!(s.terminal.backend().buffer().content.iter().filter(covers).count(), 4);
+    s.app.config.background.native = false;
+    assert!(asks(&mut s));
+    assert_eq!(s.app.style().image, None);
+}
+
+#[test]
+fn the_volume_is_drawn_and_shown_large_for_a_moment() {
+    let mut s = Screen::with_songs(110, 34);
+    s.shows(&["▁▁▂▂▃▃▄▄▅▅▆▆▇▇██  70%"]).hides("Volumen");
+    s.write("+").shows(&["Volumen 75%", " 75%"]);
+    let left = s.app.next_update(s.now).unwrap();
+    s.now += left;
+    s.hides("Volumen 75%");
+    assert_eq!(s.app.next_update(s.now), None);
+    let lit = |style: &str, volume: u8| {
+        let mut s =
+            Screen::with(110, 34, &format!("[player]\ninitial_volume = {volume}\n[volume]\npopup = false\n{style}"));
+        let text = s.text();
+        text.lines().find(|line| line.contains("Detenido")).unwrap().to_owned()
+    };
+    for (style, volume, expected) in [
+        ("style = \"bars\"\nwidth = 10", 50, "┃┃┃┃┃╎╎╎╎╎  50%"),
+        ("style = \"blocks\"\nwidth = 10", 45, "████▌░░░░░  45%"),
+        ("style = \"slider\"\nwidth = 10", 30, "━━●───────  30%"),
+        ("style = \"dots\"\nwidth = 10", 100, "●●●●●●●●●● 100%"),
+        ("style = \"ascii\"\nwidth = 5", 0, "[-----]   0%"),
+        ("style = \"ascii\"\nwidth = 10\npercent = false", 1, "[#---------] ╮"),
+        ("style = \"text\"", 40, "Vol: 40%"),
+        ("filled = \"░▒▓█\"\nempty = \" \"\nwidth = 4", 75, "░▒▓   75%"),
+    ] {
+        let line = lit(style, volume);
+        assert!(line.contains(expected), "{style}: {line}");
+    }
+    // Donde no cabe, queda el número.
+    let mut s = Screen::with(45, 30, "");
+    s.shows(&["V:70%"]);
+}
+
+#[test]
+fn the_background_is_chosen_with_a_sample() {
+    let mut s = Screen::on_disk(110, 34, "[theme]\nname = \"nord\"\n");
+    s.file("fondos/a.png", "").file("fondos/b.gif", "");
+    s.row(Look::Background).press(KeyCode::Enter).shows(&["Imagen del tema nord", "Ninguna", "✓", "a.png", "b.gif"]);
+    s.press(KeyCode::Down).shows(&["Abriendo la imagen"]);
+    let wanted = s.app.ask_pictures().remove(0);
+    assert_eq!(wanted.source, Source::Sample(s.folder.0.join("fondos/a.png")));
+    let film = picture(wanted.width, wanted.height);
+    s.app.picture(pictures::Reply { wanted, film: Ok(Arc::new(film)) });
+    s.shows(&["▌▌▌"]).press(KeyCode::Down).hides("▌▌▌");
+    let wanted = s.app.ask_pictures().remove(0);
+    s.app.picture(pictures::Reply { wanted, film: Err("está roto".into()) });
+    s.shows(&["No se puede usar: está roto"]).press(KeyCode::Up).press(KeyCode::Enter);
+    s.shows(&["El tema nord se queda con esta imagen"]).press(KeyCode::Right).shows(&["50 %"]);
+    let file = s.read("themes/nord.toml");
+    assert!(file.contains("image = \"fondos/a.png\"") && file.contains("strength = 50"), "{file}");
+    // Cada tema tiene la suya.
+    s.press(KeyCode::Esc).shows(&["Personalizar", "a.png"]).press(KeyCode::Esc).write("t");
+    s.row(Look::Background).shows(&["ninguna"]);
+    // Una del equipo se copia en la carpeta.
+    s.file("fotos/playa.png", "x");
+    let photo = s.folder.0.join("fotos/playa.png");
+    s.app.browsed(&photo);
+    s.shows(&["El tema dracula se queda con esta imagen", "playa.png"]);
+    assert_eq!(
+        (s.app.config.background.image.as_str(), s.read("fondos/playa.png").as_str()),
+        ("fondos/playa.png", "x")
+    );
+}
+
+#[test]
+fn transitions_go_from_one_thing_to_another() {
+    let options = "[ui]\nlist_covers = 0\n[animations]\nenabled = true\nfps = 10\nborder = false\nplaying = []\n\
+                   [transitions]\nfps = 20\nduration = 400\nsection = \"wipe\"\ntab = \"slide\"\nload = \"type\"\n\
+                   dialog = \"dissolve\"\nsong = \"wipe\"\ntheme = \"wipe\"";
+    let mut s = Screen::with(100, 30, options);
+    // Al abrirla no hay nada de antes.
+    s.shows(&["Cargando"]);
+    s.reply(Ok(songs()));
+    // El último de sus fotogramas es igual que sin animaciones, y después no despierta más.
+    let quiet = |s: &mut Screen| {
+        let frames = s.run(40);
+        assert!((5..12).contains(&frames), "{frames} fotogramas");
+        assert_eq!(s.app.next_update(s.now), None);
+    };
+    s.shows(&["Luz"]).hides("Faro");
+    quiet(&mut s);
+    s.shows(&["Luz", "Faro"]).hides("███");
+    // Otra sección: a la izquierda ya está la nueva, y a la derecha sigue la de antes.
+    s.go(6).shows(&["▓█▓", "3:34"]);
+    quiet(&mut s);
+    s.hides("3:34").hides("▓").shows(&["Nueva playlist"]);
+    // Un cuadro que se abre y se cierra.
+    s.write("?");
+    quiet(&mut s);
+    s.shows(&["Ir al principio"]).press(KeyCode::Esc);
+    s.text();
+    quiet(&mut s);
+    s.hides("Ir al principio");
+    // Un cambio de tema en mitad de otro, y otro tamaño de ventana.
+    s.write("t").text();
+    s.write("t").text();
+    s.terminal.backend_mut().resize(80, 24);
+    s.text();
+    assert_eq!(s.app.next_update(s.now), None);
+    // Apagadas no hay ni un fotograma de más.
+    let mut s = Screen::with_songs(100, 30);
+    s.go(6).shows(&["Nueva playlist"]).write("t").write("?").text();
+    assert_eq!(s.app.next_update(s.now), None);
+}
+
+#[test]
+fn something_can_move_behind() {
+    let mut s =
+        Screen::with(100, 30, "[ui]\nlist_covers = 0\n[scene]\nname = \"plasma\"\ndensity = 50\ncharacters = \"@\"");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab);
+    let marks = |s: &mut Screen| s.text().matches('@').count();
+    // Quieto sin música, y nunca pegado a un texto.
+    assert!(marks(&mut s) > 300);
+    assert_eq!(s.app.next_update(s.now), None);
+    let text = s.text();
+    assert!(!text.contains("@Luz") && !text.contains("Luz@") && !text.contains("@│"), "{text}");
+    s.press(KeyCode::Enter).sound();
+    assert!(s.app.animate(s.now, noise));
+    let before = s.text();
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_millis(100)));
+    s.now += Duration::from_millis(100);
+    assert!(s.app.animate(s.now, noise));
+    assert_ne!(s.text(), before);
+    s.press(KeyCode::Char(' ')).text();
+    assert_eq!(s.app.next_update(s.now), None);
+    // Si se pide, se mueve siempre.
+    let mut s = Screen::with(100, 30, "[scene]\nname = \"snow\"\nalways = true");
+    s.reply(Ok(songs()));
+    assert_eq!(s.run(10), 10);
+    // Uno de la persona; si no vale, se dice.
+    let mut s = Screen::on_disk(100, 30, "");
+    s.file("fondos/gato.txt", "(=^.^=)\n---\n(=-.-=)").row(Look::Scene).press(KeyCode::Left).shows(&["gato.txt"]);
+    s.press(KeyCode::Esc).shows(&["(=^.^=)"]);
+    s.file("fondos/gato.txt", "");
+    assert!(s.app.reload());
+    s.shows(&["No se puede usar fondos/gato.txt: el archivo está vacío"]).hides("(=^.^=)");
 }
 
 #[test]
@@ -834,13 +1020,14 @@ fn any_arrangement_draws_at_any_size() {
 #[test]
 fn animations_only_wake_while_something_plays_or_loads() {
     let on = "[animations]\nenabled = true\nfps = 10\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]\n\
-              [ui]\nlist_covers = 0";
+              [ui]\nlist_covers = 0\n[transitions]\nsong = \"none\"";
     let mut s = Screen::with(120, 34, on);
-    // Mientras carga gira; cuando llega, la lista aparece y todo se queda quieto.
+    // Mientras carga se mueve su dibujo; cuando llega, la lista aparece y todo se queda quieto.
+    s.shows(&["|  A ", "Cargando"]);
     assert_eq!(s.run(30), 30);
     s.reply(Ok(Page { items: (0..20).map(|i| song(&format!("Canción {i}"), 60)).collect(), more: None }));
-    s.shows(&["Canción 0"]).hides("Canción 19");
-    assert!((2..6).contains(&s.run(30)));
+    s.hides("Canción 19");
+    assert!((5..15).contains(&s.run(30)));
     s.shows(&["Canción 19"]);
     assert_eq!(s.app.next_update(s.now), None);
     // Sonando se mueven la marca y el borde.
@@ -887,7 +1074,7 @@ fn changes_made_in_the_files_are_applied_without_closing() {
     s.file("themes/mio.toml", "[theme]\nbase = \"claro\"\n");
     s.file("config.toml", "[theme]\nname = \"mio\"\n[player]\nvolume_step = 20\n[visualizer]\nenabled = true\n");
     assert!(s.app.reload());
-    s.shows(&["Se han aplicado los cambios", "▁▁ ▁▁"]).write("+").shows(&["Vol: 90%"]);
+    s.shows(&["Se han aplicado los cambios", "▁▁ ▁▁"]).write("+").shows(&["Volumen 90%"]);
     assert_eq!(s.app.config.theme.background, Color::Rgb(0xfa, 0xf6, 0xee));
     assert!(!s.app.reload());
     // También los de un tema o de su base.
@@ -1057,19 +1244,12 @@ fn the_home_starts_with_songs_like_the_ones_that_sound() {
 #[test]
 fn an_image_can_be_behind_everything() {
     let mut s = Screen::on_disk(100, 30, "");
-    s.press(KeyCode::Tab).write("o");
-    let to = |s: &mut Screen, look: Look| {
-        s.press(KeyCode::Home);
-        for _ in 0..Look::ALL.iter().position(|(l, _)| *l == look).unwrap() {
-            s.press(KeyCode::Down);
-        }
-    };
-    to(&mut s, Look::Background);
-    // Sin ninguna, dice dónde ponerlas; con ellas, las recorre.
-    s.press(KeyCode::Right).shows(&["Pon imágenes en", "ninguna"]);
+    s.press(KeyCode::Tab).row(Look::Background);
+    // Sin ninguna, enseña cómo ponerlas; con ellas, las recorre.
+    s.press(KeyCode::Right).shows(&["Escribir la ruta", "Abrir la carpeta"]).press(KeyCode::Esc);
     s.file("fondos/b.gif", "").file("fondos/a.PNG", "").file("fondos/notas.txt", "");
     s.press(KeyCode::Right).shows(&[" a.PNG "]).press(KeyCode::Right).shows(&[" b.gif "]);
-    assert_eq!(Config::parse(&s.read("config.toml")).unwrap().background.image, "fondos/b.gif");
+    assert_eq!(s.app.config.background.image, "fondos/b.gif");
     let wanted = s.app.ask_pictures().remove(0);
     let Source::File { path, tone, fps } = &wanted.source else { panic!("{wanted:?}") };
     assert_eq!(*path, s.folder.0.join("fondos/b.gif"));
@@ -1077,9 +1257,10 @@ fn an_image_can_be_behind_everything() {
     s.press(KeyCode::Right).shows(&["ninguna"]);
     assert!(s.app.ask_pictures().is_empty());
     // Se puede escribir una ruta, como la copia el Explorador.
-    s.press(KeyCode::Enter).write("\"C:\\Fotos\\mi gato.gif\"").press(KeyCode::Enter).shows(&[" mi gato.gif "]);
-    assert_eq!(Config::parse(&s.read("config.toml")).unwrap().background.image, "C:\\Fotos\\mi gato.gif");
-    s.press(KeyCode::Down).press(KeyCode::Right).shows(&["50 %"]).press(KeyCode::Esc);
+    s.press(KeyCode::Enter).press(KeyCode::End).press(KeyCode::Up).press(KeyCode::Enter);
+    s.write("\"C:\\Fotos\\mi gato.gif\"").press(KeyCode::Enter).shows(&[" mi gato.gif "]);
+    assert_eq!(s.app.config.background.image, "C:\\Fotos\\mi gato.gif");
+    s.press(KeyCode::Right).shows(&["50 %"]).press(KeyCode::Esc).press(KeyCode::Esc);
 
     // Lo que hay encima se lee aunque el tema use los colores de la terminal.
     let wanted = s.app.ask_pictures().remove(0);
@@ -1112,10 +1293,7 @@ fn an_image_can_be_behind_everything() {
 #[test]
 fn a_theme_can_leave_the_background_to_the_terminal() {
     let mut s = Screen::on_disk(100, 30, "[theme]\nname = \"nord\"\n");
-    s.press(KeyCode::Tab).write("o");
-    for _ in 0..Look::ALL.iter().position(|(l, _)| *l == Look::Ground).unwrap() {
-        s.press(KeyCode::Down);
-    }
+    s.press(KeyCode::Tab).row(Look::Ground);
     s.shows(&["el del tema"]).press(KeyCode::Right).shows(&["el de la terminal"]);
     assert_eq!((s.app.margin(), s.app.config.theme.text), (Color::Reset, Color::Reset));
     // Los demás colores son los del tema, también al cambiar a otro.
@@ -1128,10 +1306,7 @@ fn a_theme_can_leave_the_background_to_the_terminal() {
     assert_eq!((s.read("config.toml"), s.app.config.overrides("background")), (file, false));
 
     let mut s = Screen::on_disk(100, 30, "");
-    s.press(KeyCode::Tab).write("o");
-    for _ in 0..Look::ALL.iter().position(|(l, _)| *l == Look::Ground).unwrap() {
-        s.press(KeyCode::Down);
-    }
+    s.press(KeyCode::Tab).row(Look::Ground);
     s.press(KeyCode::Enter).shows(&["Este tema ya usa el fondo de la terminal"]);
 }
 
@@ -1149,4 +1324,29 @@ fn picture(width: u16, height: u16) -> Film {
     })
     .unwrap();
     film
+}
+
+#[test]
+fn the_cover_can_be_seen_large() {
+    use ytmusic_tui::pictures::Source;
+    let mut s = Screen::with_songs(120, 34);
+    s.write("f").shows(&["No hay nada que reproducir"]);
+    s.press(KeyCode::Enter).sound().write("f");
+    s.shows(&["Suena ahora", "Costa Norte", "Después", "Corriente · Marea Alta", "n: otra canción", "Reproduciendo"]);
+    // Solo se pide la grande, y con la forma de la portada de un álbum.
+    let covers = |s: &mut Screen| {
+        let all = s.app.ask_pictures();
+        let covers = all.into_iter().filter(|wanted| matches!(wanted.source, Source::Cover(_)));
+        covers.map(|wanted| (wanted.width, wanted.height)).collect::<Vec<_>>()
+    };
+    assert_eq!(covers(&mut s), [(48, 24)]);
+    // Sigue abierta mientras se maneja la música, y cambia con ella.
+    s.write("n").sound().shows(&["Suena ahora"]);
+    assert_eq!(covers(&mut s), [(48, 24)]);
+    s.write("+ s").shows(&["Suena ahora", "En pausa", " 75%", "Aleatorio: sí"]);
+    // Al volver, la de siempre; y lo que abre otra cosa la quita.
+    s.write("f").hides("Suena ahora");
+    let small = covers(&mut s);
+    assert!(small.len() == 1 && small[0].1 < 24, "{small:?}");
+    s.write("f").write("?").hides("Suena ahora").shows(&["Ayuda", "Ver la portada en grande"]);
 }

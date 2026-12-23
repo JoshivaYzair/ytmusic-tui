@@ -8,8 +8,9 @@ use serde::Deserialize;
 use toml::{Table, Value};
 
 use crate::keys::{Action, Key, KeyMap};
-use crate::layout::{Animations, Bars, Layout, Symbols};
+use crate::layout::{Animations, Bars, Layout, Scene, Symbols, Transitions, Volume, check_characters};
 use crate::player::Repeat;
+use crate::scene;
 use crate::theme::{self, BUILT_IN, Theme};
 
 pub const DEFAULT: &str = include_str!("../config/default.toml");
@@ -17,7 +18,8 @@ pub const DEFAULT: &str = include_str!("../config/default.toml");
 /// La carpeta de las imágenes de fondo, junto a la de los temas.
 pub const BACKGROUNDS: &str = "fondos";
 /// Las secciones que puede llevar un tema: todo lo que es aspecto.
-const LOOK: [&str; 6] = ["theme", "layout", "symbols", "animations", "visualizer", "background"];
+const LOOK: [&str; 10] =
+    ["theme", "layout", "symbols", "animations", "transitions", "visualizer", "volume", "background", "scene", "font"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,11 +28,14 @@ struct Raw {
     layout: Layout,
     symbols: Symbols,
     animations: Animations,
+    transitions: Transitions,
     ui: Ui,
     player: Player,
     audio: Audio,
     visualizer: Visualizer,
+    volume: Volume,
     background: Background,
+    scene: Scene,
     window: Window,
     font: Font,
     cache: Cache,
@@ -91,6 +96,8 @@ pub struct Background {
     pub image: String,
     pub strength: u8,
     pub fps: u32,
+    /// En la ventana propia la pinta la terminal, con todos sus puntos.
+    pub native: bool,
 }
 
 /// La ventana propia, en Windows.
@@ -98,6 +105,13 @@ pub struct Background {
 #[serde(deny_unknown_fields)]
 pub struct Window {
     pub own: bool,
+    /// De 20 a 100: con menos, se ve lo que hay detrás.
+    pub opacity: u8,
+    pub blur: bool,
+    /// Como un monitor antiguo.
+    pub retro: bool,
+    /// El margen, en puntos.
+    pub padding: u16,
 }
 
 /// El tipo de letra de la ventana propia: sin nombre, o con tamaño 0, el que traiga.
@@ -120,11 +134,14 @@ pub struct Config {
     pub layout: Layout,
     pub symbols: Symbols,
     pub animations: Animations,
+    pub transitions: Transitions,
     pub ui: Ui,
     pub player: Player,
     pub audio: Audio,
     pub visualizer: Visualizer,
+    pub volume: Volume,
     pub background: Background,
+    pub scene: Scene,
     pub window: Window,
     pub font: Font,
     pub cache: Cache,
@@ -149,10 +166,7 @@ impl Config {
         let here = |e: String| path.map_or(e.clone(), |path| format!("{}: {e}", short(path)));
         let mut table: Table = DEFAULT.parse().map_err(|e| format!("default.toml: {e}"))?;
         let mut user = parse_toml(&text).map_err(here)?;
-        // La versión 0.1 escribía esta opción, que nunca llegó a usarse.
-        if let Some(Value::Table(cache)) = user.get_mut("cache") {
-            cache.remove("max_mb");
-        }
+        forget_old(&mut user);
         let chosen = |table: &Table| Some(table.get("theme")?.get("name")?.as_str()?.to_owned());
         let name = chosen(&user).or_else(|| chosen(&table)).unwrap_or_default();
         let mut read: Vec<_> = path.iter().map(|path| (path.to_path_buf(), text.clone())).collect();
@@ -167,11 +181,14 @@ impl Config {
             layout: raw.layout,
             symbols: raw.symbols,
             animations: raw.animations,
+            transitions: raw.transitions,
             ui: raw.ui,
             player: raw.player,
             audio: raw.audio,
             visualizer: raw.visualizer,
+            volume: raw.volume,
             background: raw.background,
+            scene: raw.scene,
             window: raw.window,
             font: raw.font,
             cache: raw.cache,
@@ -256,21 +273,66 @@ impl Config {
     /// El archivo de la imagen de fondo, si hay una.
     pub fn background_file(&self) -> Option<PathBuf> {
         let image = &self.background.image;
+        (!image.is_empty()).then(|| self.file_of(image))
+    }
+
+    /// La ruta de un archivo escrito en la configuración.
+    pub fn file_of(&self, name: &str) -> PathBuf {
         // `with_file_name` deja como está una ruta completa.
-        (!image.is_empty()).then(|| self.path.as_ref().map_or(image.into(), |path| path.with_file_name(image)))
+        self.path.as_ref().map_or(name.into(), |path| path.with_file_name(name))
+    }
+
+    /// El archivo del dibujo que se mueve detrás, si es uno de la persona.
+    pub fn scene_file(&self) -> Option<PathBuf> {
+        let name = &self.scene.name;
+        scene::is_file(name).then(|| self.file_of(name))
     }
 
     /// Las imágenes de la carpeta `fondos`, tal como se escriben en la configuración.
     pub fn backgrounds(&self) -> Vec<String> {
+        self.files_like(&["jpg", "jpeg", "png", "gif"])
+    }
+
+    /// Los dibujos hechos con letras de la carpeta `fondos`.
+    pub fn scenes(&self) -> Vec<String> {
+        self.files_like(&[scene::KIND])
+    }
+
+    fn files_like(&self, kinds: &[&str]) -> Vec<String> {
         let files = self.path.iter().flat_map(|path| fs::read_dir(path.with_file_name(BACKGROUNDS)));
         let names = files.flatten().flatten().filter_map(|file| file.file_name().into_string().ok());
-        let image = |name: &String| {
+        let wanted = |name: &String| {
             let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
-            matches!(kind.as_deref(), Some("jpg" | "jpeg" | "png" | "gif"))
+            kind.is_some_and(|kind| kinds.contains(&&*kind))
         };
-        let mut all: Vec<String> = names.filter(image).map(|name| format!("{BACKGROUNDS}/{name}")).collect();
+        let mut all: Vec<String> = names.filter(wanted).map(|name| format!("{BACKGROUNDS}/{name}")).collect();
         all.sort_unstable();
         all
+    }
+
+    /// Copia una imagen en la carpeta `fondos`, para que siga ahí aunque se borre o se mueva. Devuelve
+    /// cómo se escribe en la configuración.
+    pub fn import_background(&self, image: &Path) -> Result<String, String> {
+        let folder = self.create_backgrounds()?;
+        let copy = || -> io::Result<String> {
+            let none = || io::Error::from(io::ErrorKind::InvalidFilename);
+            let (stem, kind) = (image.file_stem().ok_or_else(none)?, image.extension().ok_or_else(none)?);
+            let (stem, kind) = (stem.to_str().ok_or_else(none)?, kind.to_str().ok_or_else(none)?);
+            if image.parent().is_some_and(|from| same_file(from, &folder)) {
+                return Ok(format!("{stem}.{kind}"));
+            }
+            let bytes = fs::read(image)?;
+            for n in 1.. {
+                let name = if n == 1 { format!("{stem}.{kind}") } else { format!("{stem}-{n}.{kind}") };
+                match fs::read(folder.join(&name)) {
+                    Ok(other) if other == bytes => return Ok(name),
+                    Ok(_) => {}
+                    Err(_) => return fs::write(folder.join(&name), &bytes).map(|()| name),
+                }
+            }
+            unreachable!("siempre hay un nombre libre")
+        };
+        copy().map(|name| format!("{BACKGROUNDS}/{name}")).map_err(|e| format!("No se ha podido copiar la imagen: {e}"))
     }
 
     /// Crea la carpeta `fondos` y dice dónde está.
@@ -292,8 +354,49 @@ impl Config {
 
     /// Si el archivo de configuración cambia este color, sea cual sea el tema.
     pub fn overrides(&self, color: &str) -> bool {
+        self.has("theme", color)
+    }
+
+    /// Si el archivo de configuración pone esta opción.
+    fn has(&self, section: &str, key: &str) -> bool {
         let table: Option<Table> = self.text.parse().ok();
-        table.is_some_and(|t| t.get("theme").is_some_and(|theme| theme.get(color).is_some()))
+        table.is_some_and(|t| t.get(section).is_some_and(|section| section.get(key).is_some()))
+    }
+
+    /// Cambia opciones del tema que se está usando: así, cada uno tiene su fondo. Las de un tema
+    /// incluido van en un archivo que se llama como él y parte de él; borrándolo, vuelve a ser el de
+    /// siempre.
+    pub fn set_in_theme(&mut self, settings: &[Setting]) -> Result<(), String> {
+        let Some(path) = &self.path else { return settings.iter().try_for_each(|setting| self.set(setting)) };
+        let name = &self.theme.name;
+        let file = folder(path).join(format!("{name}.toml"));
+        let old = match read(&file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            text => Some(text.map_err(|e| format!("{}: {e}", short(&file)))?),
+        };
+        let start = || {
+            format!(
+                "# Lo que has cambiado del tema \"{name}\". Si borras este archivo, vuelve a ser el de siempre.\n\n\
+                 [theme]\nbase = {}\n",
+                quoted(name)
+            )
+        };
+        let mut new = old.clone().unwrap_or_else(start);
+        for setting in settings {
+            new = edit(&new, setting)?;
+        }
+        fs::create_dir_all(folder(path)).and_then(|()| fs::write(&file, new)).map_err(|e| e.to_string())?;
+        // La configuración manda sobre el tema: lo que pusiera ahí, lo taparía.
+        let hidden = settings.iter().filter(|s| self.has(s.section, s.key));
+        let hidden: Vec<_> = hidden.map(|s| Setting { section: s.section, key: s.key, value: None }).collect();
+        let done = Self::load(path);
+        let undo = |why: String| {
+            // Lo que no vale no se queda en el archivo.
+            let undone = old.as_ref().map_or_else(|| fs::remove_file(&file), |old| fs::write(&file, old));
+            undone.map_or_else(|e| format!("{why} ({e})"), |()| why.clone())
+        };
+        *self = done.map_err(undo)?;
+        hidden.iter().try_for_each(|setting| self.set(setting))
     }
 
     /// Crea un tema a partir del que se está usando y lo elige.
@@ -311,7 +414,7 @@ impl Config {
         if file.exists() || BUILT_IN.iter().any(|(n, _)| *n == name) {
             return Err(format!("Ya hay un tema que se llama {name}"));
         }
-        let text = new_theme(&self.theme);
+        let text = new_theme(self);
         fs::create_dir_all(folder(path)).and_then(|()| fs::write(&file, text)).map_err(|e| e.to_string())?;
         self.set(&Setting::new("theme", "name", quoted(name)))
     }
@@ -325,7 +428,8 @@ impl Config {
         }
         // Un color que no vale no puede dejar un tema nuevo por el camino.
         Self::build(with(&self.text, &setting), self.path.as_deref())?;
-        if self.theme_file().is_none() {
+        let built_in = BUILT_IN.iter().any(|(name, _)| *name == self.theme.name);
+        if built_in || self.theme_file().is_none() {
             let themes = self.themes();
             let names = (1..).map(|n| if n == 1 { "mi-tema".to_owned() } else { format!("mi-tema-{n}") });
             let name = names.into_iter().find(|name| !themes.contains(name)).unwrap_or_default();
@@ -395,6 +499,7 @@ fn add_theme(
 /// Lee el archivo de un tema: lo que pone y el tema del que parte.
 fn own_theme(text: &str) -> Result<(Table, String), String> {
     let mut look = parse_toml(text)?;
+    forget_old(&mut look);
     if let Some(other) = look.keys().find(|key| !LOOK.contains(&key.as_str())) {
         return Err(format!("{other}: en un tema solo puede haber [{}]", LOOK.join("], [")));
     }
@@ -410,6 +515,20 @@ fn own_theme(text: &str) -> Result<(Table, String), String> {
         }
     }
     Ok((look, base))
+}
+
+/// Quita las opciones de otras versiones que ya no hay, para que no den error.
+fn forget_old(table: &mut Table) {
+    for (section, key) in [("cache", "max_mb"), ("animations", "lists")] {
+        if let Some(Value::Table(section)) = table.get_mut(section) {
+            section.remove(key);
+        }
+    }
+}
+
+/// Si dos rutas llevan al mismo sitio.
+fn same_file(a: &Path, b: &Path) -> bool {
+    fs::canonicalize(a).ok().zip(fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b)
 }
 
 /// Lee un archivo TOML; si está mal escrito, dice en qué línea y qué pone en ella.
@@ -429,11 +548,24 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
     raw.layout.check()?;
     raw.symbols.check()?;
     raw.animations.check()?;
+    scene::check(&raw.scene.name)?;
+    check_characters("scene.characters", &raw.scene.characters, 64)?;
+    check_characters("transitions.characters", &raw.transitions.characters, 64)?;
+    check_characters("volume.filled", &raw.volume.filled, 40)?;
+    check_characters("volume.empty", &raw.volume.empty, 40)?;
     let (p, v) = (&raw.player, &raw.visualizer);
     let sidebar = raw.layout.sidebar_width;
     for (name, ok, range) in [
         ("layout.sidebar_width", sidebar == 0 || (12..=80).contains(&sidebar), "12-80, o ser 0"),
         ("animations.fps", (1..=30).contains(&raw.animations.fps), "1-30"),
+        ("transitions.duration", (50..=3000).contains(&raw.transitions.duration), "50-3000"),
+        ("transitions.fps", (5..=120).contains(&raw.transitions.fps), "5-120"),
+        ("scene.fps", (1..=60).contains(&raw.scene.fps), "1-60"),
+        ("scene.strength", (5..=100).contains(&raw.scene.strength), "5-100"),
+        ("scene.density", (1..=100).contains(&raw.scene.density), "1-100"),
+        ("volume.width", (4..=40).contains(&raw.volume.width), "4-40"),
+        ("window.opacity", (20..=100).contains(&raw.window.opacity), "20-100"),
+        ("window.padding", raw.window.padding <= 60, "0-60"),
         ("ui.list_covers", raw.ui.list_covers == 0 || (2..=6).contains(&raw.ui.list_covers), "2-6, o ser 0"),
         ("player.initial_volume", p.initial_volume <= 100, "0-100"),
         ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
@@ -548,13 +680,25 @@ fn template() -> String {
     DEFAULT.lines().map(comment).collect()
 }
 
-/// Un tema nuevo: parte de otro y explica lo que se puede poner.
-fn new_theme(from: &Theme) -> String {
+/// Un tema nuevo: parte del que se está usando y explica lo que se puede poner.
+fn new_theme(config: &Config) -> String {
+    let from = &config.theme;
     let mut text = format!("{}\nbase = {}\n", include_str!("../config/theme.toml").trim_end(), quoted(&from.name));
     let width = theme::PARTS.iter().zip(&from.values).map(|((key, ..), v)| key.len() + v.len()).max().unwrap_or(0);
     for ((key, name, _), value) in theme::PARTS.iter().zip(&from.values) {
         let line = format!("# {key} = {}", colors(value));
         text.push_str(&format!("{line:<w$}  # {name}\n", w = width + 7));
+    }
+    // El fondo se copia: si cambia el del otro tema, este se queda con el suyo.
+    let (background, scene) = (&config.background, &config.scene);
+    if !background.image.is_empty() {
+        let (image, strength) = (quoted(&background.image), background.strength);
+        text.push_str(&format!("\n[background]\nimage = {image}\nstrength = {strength}\n"));
+    }
+    if !scene.name.is_empty() {
+        let Scene { name, strength, density, .. } = scene;
+        let name = quoted(name);
+        text.push_str(&format!("\n[scene]\nname = {name}\nstrength = {strength}\ndensity = {density}\n"));
     }
     text
 }
@@ -719,6 +863,7 @@ mod tests {
         for (name, text) in [
             ("atardecer", include_str!("../ejemplos/atardecer.toml")),
             ("minimo", include_str!("../ejemplos/minimo.toml")),
+            ("nocturno", include_str!("../ejemplos/nocturno.toml")),
         ] {
             folder.write(&format!("themes/{name}.toml"), text);
             assert_eq!(folder.load(&format!("[theme]\nname = \"{name}\"\n")).unwrap().theme.name, name);
@@ -767,6 +912,58 @@ mod tests {
         for bad in ["", "a/b", "con", "COM1", "dos: tres", "Mi tema", "nord"] {
             assert!(c.create_theme(bad).is_err(), "{bad}");
         }
+    }
+
+    fn image(name: &str) -> Setting {
+        Setting::new("background", "image", quoted(name))
+    }
+
+    #[test]
+    fn every_theme_keeps_its_own_background() {
+        let folder = Folder::new("fondos-por-tema");
+        // La imagen que se puso con la versión 0.8.0 está en la configuración.
+        let mut c = folder.load("[theme]\nname = \"nord\"\n[background]\nimage = \"fondos/a.png\"\n").unwrap();
+        c.set_in_theme(&[image("fondos/b.png"), Setting::new("scene", "name", quoted("rain"))]).unwrap();
+        let seen = |c: &Config| (c.background.image.clone(), c.scene.name.clone());
+        assert_eq!(seen(&c), ("fondos/b.png".into(), "rain".into()));
+        assert!(fs::read_to_string(folder.file()).unwrap().contains("\n# image = \"fondos/a.png\""));
+        // Otro tema no la tiene, y al volver sigue ahí. Los colores son los de siempre.
+        c.set(&theme("dracula")).unwrap();
+        assert_eq!(seen(&c), (String::new(), String::new()));
+        c.set_in_theme(&[image("fondos/c.png")]).unwrap();
+        c.set(&theme("nord")).unwrap();
+        assert_eq!((seen(&c).0.as_str(), c.theme.background), ("fondos/b.png", Color::Rgb(0x2e, 0x34, 0x40)));
+        assert_eq!(c.themes().len(), BUILT_IN.len());
+        // Uno que parte de este empieza con su fondo, y luego cada uno va por su lado.
+        c.set_color("accent", Some(quoted("#ff8800"))).unwrap();
+        assert_eq!((c.theme.name.as_str(), seen(&c)), ("mi-tema", ("fondos/b.png".into(), "rain".into())));
+        c.set(&theme("nord")).unwrap();
+        c.set_in_theme(&[image("")]).unwrap();
+        assert_eq!(seen(&c).0, "");
+        c.set(&theme("mi-tema")).unwrap();
+        assert_eq!(seen(&c).0, "fondos/b.png");
+        // Lo que no vale no se queda.
+        let before = fs::read_to_string(folder.0.join("themes/mi-tema.toml")).unwrap();
+        assert!(c.set_in_theme(&[Setting::new("scene", "fps", "0".into())]).unwrap_err().contains("scene.fps"));
+        assert_eq!(fs::read_to_string(folder.0.join("themes/mi-tema.toml")).unwrap(), before);
+        c.set(&theme("claro")).unwrap();
+        assert!(c.set_in_theme(&[Setting::new("scene", "fps", "0".into())]).is_err());
+        assert!(!folder.0.join("themes/claro.toml").exists());
+    }
+
+    #[test]
+    fn an_image_of_anywhere_is_copied_once() {
+        let folder = Folder::new("copiar");
+        let c = folder.load("").unwrap();
+        let from = folder.write("fotos/gato.PNG", "uno");
+        assert_eq!(c.import_background(&from).unwrap(), "fondos/gato.PNG");
+        assert_eq!(c.import_background(&from).unwrap(), "fondos/gato.PNG");
+        // Otra que se llama igual no la pisa.
+        folder.write("fotos/gato.PNG", "dos");
+        assert_eq!(c.import_background(&from).unwrap(), "fondos/gato-2.PNG");
+        assert_eq!(c.import_background(&folder.0.join("fondos/gato-2.PNG")).unwrap(), "fondos/gato-2.PNG");
+        assert_eq!(c.backgrounds(), ["fondos/gato-2.PNG", "fondos/gato.PNG"]);
+        assert!(c.import_background(&folder.0.join("no.png")).is_err());
     }
 
     #[test]
@@ -856,9 +1053,12 @@ mod tests {
     }
 
     #[test]
-    fn the_file_written_by_version_0_1_still_works() {
-        let c = Config::parse("[cache]\nmax_mb = 32\n[player]\ninitial_volume = 70").unwrap();
+    fn files_of_older_versions_still_work() {
+        let c = Config::parse("[cache]\nmax_mb = 32\n[animations]\nlists = false").unwrap();
         assert_eq!(c.cache.pages, 20);
+        let folder = Folder::new("antes");
+        folder.write("themes/uno.toml", "[animations]\nenabled = true\nlists = true\n");
+        assert!(folder.load("[theme]\nname = \"uno\"\n").unwrap().animations.enabled);
     }
 
     #[test]
@@ -868,6 +1068,11 @@ mod tests {
             ("[player]\ninitial_volume = 101", "initial_volume"),
             ("[player]\nrefresh_ms = 10", "refresh_ms"),
             ("[visualizer]\nfps = 0", "visualizer.fps"),
+            ("[scene]\nname = \"lluvia\"", "matrix"),
+            ("[transitions]\ntab = \"nada\"", "dissolve"),
+            ("[transitions]\nduration = 10", "transitions.duration"),
+            ("[volume]\nfilled = \"夜\"", "volume.filled"),
+            ("[window]\nopacity = 0", "window.opacity"),
             ("[theme]\naccent = \"verde\"", "theme.accent"),
             ("[theme]\nname = \"azul\"", "tokyo-night"),
             ("[theme]\nacento = \"red\"", "border_active"),

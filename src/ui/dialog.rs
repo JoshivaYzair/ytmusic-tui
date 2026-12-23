@@ -5,14 +5,14 @@ use std::cell::Cell;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols::border;
 use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{field, fill, framed, put, row_style, scroll};
-use crate::app::{App, Choice, Dialog, Look, Naming, Playlist, Step};
+use super::{cover_at, field, fill, framed, put, row_style, scroll};
+use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::keys::Action;
 use crate::model::Menu;
 use crate::theme::PARTS;
@@ -38,7 +38,13 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Value(Look::Frames) => "Un número entre 5 y 240",
                 Naming::Value(Look::Font) => "El nombre, como Cascadia Code; vacío, la suya",
                 Naming::Value(Look::Background) => "La ruta de un JPG, PNG o GIF; vacío, ninguna",
-                Naming::Value(Look::Strength) => "Un número entre 5 y 100",
+                Naming::Value(Look::Strength | Look::SceneStrength) => "Un número entre 5 y 100",
+                Naming::Value(Look::SceneDensity) => "Un número entre 1 y 100",
+                Naming::Value(Look::SceneFrames) => "Un número entre 1 y 60",
+                Naming::Value(Look::VolumeWidth) => "Un número entre 4 y 40",
+                Naming::Value(Look::Duration) => "Milisegundos, entre 50 y 3000",
+                Naming::Value(Look::Opacity) => "Un número entre 20 y 100",
+                Naming::Value(Look::Padding) => "Un número entre 0 y 60",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
                 _ => "Enter: guardar · Esc: cancelar",
             };
@@ -58,15 +64,35 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Choice::In(Playlist::Account(c)) => ((&*c.title).into(), ACCOUNT.into()),
             });
         }
-        Dialog::Look { selected, offset } => {
-            let rows = Look::ALL.len();
-            let hint = format!("←→: cambiar · {}: elegir · {}: cerrar", key(Action::Select), key(Action::Back));
-            let inner = popup(area, buf, app, (54, rows as u16), "Personalizar", &hint);
-            list(inner, buf, app, (*selected, offset, rows), |i| {
-                let (look, name) = Look::ALL[i];
+        Dialog::Look { look, offset } => {
+            let (group, row) = look.place();
+            let rows = Look::GROUPS[group].1;
+            let next = key(Action::SwitchPanel);
+            let hint = format!("←→: cambiar · {}: elegir · {next}: siguiente grupo", key(Action::Select));
+            // Todos miden lo mismo: al pasar de uno a otro no cambia de tamaño.
+            let most = Look::GROUPS.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0) as u16;
+            let inner = popup(area, buf, app, (62, most + 2), "Personalizar", &hint);
+            let mut x = inner.x + 1;
+            for (i, (name, _)) in Look::GROUPS.iter().enumerate() {
+                let room = inner.right().saturating_sub(x);
+                // Donde no caben los nombres, al menos se lee el del elegido.
+                if i < group && inner.width < 62 {
+                    continue;
+                }
+                let style = if i == group { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
+                put(buf, x, inner.y, room, name, style);
+                x += (name.width() as u16 + 2).min(room);
+            }
+            let under = 2.min(inner.height);
+            let inner = Rect { y: inner.y + under, height: inner.height - under, ..inner };
+            list(inner, buf, app, (row, offset, rows.len()), |i| {
+                let (look, name) = rows[i];
                 (name.into(), app.look(look).into())
             });
         }
+        Dialog::Gallery { selected, offset } => gallery(area, buf, app, *selected, offset),
+        // Va en otro sitio de la pantalla.
+        Dialog::Cover => {}
         Dialog::Colors { selected, offset } => {
             let rows = PARTS.len();
             let hint = format!("←→: otro · {}: escribirlo · Supr: quitarlo", key(Action::Select));
@@ -107,6 +133,51 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
 }
 
 const ACCOUNT: &str = "En tu cuenta";
+
+/// Las imágenes de fondo que hay y, al lado, una muestra de la elegida.
+fn gallery(area: Rect, buf: &mut Buffer, app: &App, selected: usize, offset: &Cell<usize>) {
+    /// Lo que ocupa la lista, y desde qué ancho cabe la muestra.
+    const LIST: u16 = 34;
+    const WITH_SAMPLE: u16 = 74;
+    let theme = &app.config.theme;
+    let choices = app.choices_of_image();
+    let now = app.chosen_image();
+    let key = |action| app.config.keys.label(action);
+    let strength = app.config.background.strength;
+    let hint = format!("{}: elegir · ←→: se nota al {strength} % · {}: volver", key(Action::Select), key(Action::Back));
+    let title = format!("Imagen del tema {}", theme.name);
+    let wide = area.width >= WITH_SAMPLE;
+    let width = if wide { (area.width - 6).min(100) } else { 50 };
+    let height = if wide { (area.height - 4).min(22) } else { (choices.len() as u16).min(16) };
+    let inner = popup(area, buf, app, (width, height), &title, &hint);
+    let names = Rect { width: if wide { LIST } else { inner.width }, ..inner };
+    list(names, buf, app, (selected, offset, choices.len()), |i| {
+        let mark = if choices[i] == now { "✓" } else { "" };
+        (choices[i].text().into(), mark.into())
+    });
+    if !wide {
+        return;
+    }
+    let room = Rect { x: names.right() + 1, width: inner.width - LIST - 1, ..inner };
+    app.pictures.sample_room.set((room.width, room.height));
+    let say = |buf: &mut Buffer, text: &str| {
+        let lines = wrap(text, usize::from(room.width) - 2);
+        for (y, line) in (room.y + 1..room.bottom()).zip(lines) {
+            put(buf, room.x + 1, y, room.width - 2, line, theme.dim());
+        }
+    };
+    match (app.sample_picture(), &app.pictures.no_sample) {
+        (Some(picture), _) => cover_at(room, buf, app, picture),
+        (None, Some(why)) => say(buf, &format!("No se puede usar: {why}")),
+        _ => match &choices[selected.min(choices.len() - 1)] {
+            Choose::Image(_) => say(buf, "Abriendo la imagen…"),
+            Choose::None => say(buf, "Se ve solo el color del tema, o el fondo de tu terminal."),
+            Choose::Browse => say(buf, "Elige cualquier JPG, PNG o GIF. Se guarda una copia, por si luego lo mueves."),
+            Choose::Write => say(buf, "Escribe dónde está el archivo. Puedes pegar la ruta con clic derecho."),
+            Choose::Folder => say(buf, "Los JPG, PNG y GIF que pongas en esa carpeta salen en esta lista."),
+        },
+    }
+}
 
 /// Una lista en la que se elige: cada fila, con un texto a la izquierda y otro a la derecha.
 fn list<'a>(
@@ -152,11 +223,12 @@ fn text(
 }
 
 /// Un cuadro centrado para `width`×`height` celdas de contenido, si caben. Devuelve el interior.
-fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), title: &str, hint: &str) -> Rect {
+pub fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), title: &str, hint: &str) -> Rect {
     let theme = &app.config.theme;
     let right = area.right();
     let (width, height) = (area.width.min(width + 2), area.height.min(height + 2));
     let area = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+    app.dialog_area.set(area);
     Clear.render(area, buf);
     buf.set_style(area, Style::new().bg(theme.background));
     // Sin bordes se confundiría con lo que tiene detrás.
@@ -169,7 +241,9 @@ fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), t
         Some(notice) => (notice.as_str(), right - area.x - 4),
         None => (hint, area.width - 4),
     };
-    put(buf, area.x + 2, area.bottom() - 1, width, &format!(" {hint} "), theme.notice);
+    if !hint.is_empty() {
+        put(buf, area.x + 2, area.bottom() - 1, width, &format!(" {hint} "), theme.notice);
+    }
     inner
 }
 

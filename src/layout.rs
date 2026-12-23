@@ -183,7 +183,7 @@ impl Symbols {
     }
 }
 
-/// Lo que se mueve. Apagado, o sin nada que suene ni cargue, no despierta a la aplicación.
+/// Lo que se mueve. Apagado, o sin nada que suene, cargue ni cambie, no despierta a la aplicación.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Animations {
@@ -196,8 +196,10 @@ pub struct Animations {
     pub border: bool,
     /// Los títulos que no caben en el reproductor se desplazan.
     pub titles: bool,
-    /// Las listas aparecen fila a fila.
-    pub lists: bool,
+    /// El dibujo que se ve mientras carga una sección.
+    pub loader: Loader,
+    /// Los fotogramas de uno propio, cada uno con sus líneas.
+    pub loader_frames: Vec<String>,
 }
 
 impl Animations {
@@ -206,6 +208,10 @@ impl Animations {
             if frames.len() > 60 || frames.iter().any(|f| f.width() > 2 || f.contains(char::is_control)) {
                 return Err(format!("animations.{name}: hasta 60 fotogramas de dos celdas como mucho"));
             }
+        }
+        let bad = |frame: &String| frame.lines().count() > 20 || frame.lines().any(|l| l.contains(char::is_control));
+        if self.loader_frames.len() > 120 || self.loader_frames.iter().any(bad) {
+            return Err("animations.loader_frames: hasta 120 fotogramas de 20 líneas como mucho".into());
         }
         Ok(())
     }
@@ -231,6 +237,147 @@ impl Bars {
         (Self::Leds, "leds", "segmentos"),
         (Self::Line, "line", "línea"),
     ];
+}
+
+/// Una lista de opciones con su nombre en la configuración y en el menú.
+macro_rules! options {
+    ($(#[$doc:meta])* $name:ident { $($(#[$about:meta])* $option:ident: $key:literal, $text:literal;)+ }) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+        pub enum $name {
+            $($(#[$about])* #[serde(rename = $key)] $option,)+
+        }
+
+        impl $name {
+            pub const ALL: &[(Self, &str, &str)] = &[$((Self::$option, $key, $text)),+];
+        }
+    };
+}
+
+options! {
+    /// Lo que se ve al pasar de una cosa a otra.
+    Transition {
+        None: "none", "no";
+        /// Uno de los demás cada vez.
+        Random: "random", "al azar";
+        /// De izquierda a derecha, con un borde de puntos.
+        Wipe: "wipe", "barrido";
+        /// Se abre desde el centro.
+        Curtain: "curtain", "cortina";
+        Blinds: "blinds", "persiana";
+        /// Lo nuevo empuja a lo de antes hacia un lado.
+        Slide: "slide", "deslizar";
+        /// Lo mismo, hacia arriba.
+        Rise: "rise", "subir";
+        /// Celda a celda, sin orden.
+        Dissolve: "dissolve", "disolver";
+        /// Las letras cambian sin parar hasta dar con la suya.
+        Decode: "decode", "descifrar";
+        /// Caen columnas de letras.
+        Rain: "rain", "lluvia de código";
+        Glitch: "glitch", "interferencia";
+        /// Un círculo que crece.
+        Iris: "iris", "círculo";
+        /// Unas llamas que suben.
+        Fire: "fire", "fuego";
+        /// Como si se escribiera.
+        Type: "type", "máquina de escribir";
+    }
+}
+
+options! {
+    /// El dibujo que se ve mientras carga una sección.
+    Loader {
+        /// Solo el símbolo de siempre.
+        None: "none", "no";
+        Cassette: "cassette", "casete";
+        Vinyl: "vinyl", "vinilo";
+        Equalizer: "equalizer", "ecualizador";
+        Wave: "wave", "onda";
+        Radar: "radar", "radar";
+        /// Las filas que van a aparecer, en gris.
+        Skeleton: "skeleton", "lista en gris";
+        /// Los fotogramas de `loader_frames`.
+        Own: "own", "el tuyo";
+    }
+}
+
+options! {
+    /// Cómo se dibuja el volumen.
+    Meter {
+        /// Cada línea, más alta que la anterior.
+        Stairs: "stairs", "escalera";
+        Bars: "bars", "líneas";
+        Blocks: "blocks", "bloques";
+        /// Una línea con un mando.
+        Slider: "slider", "mando";
+        Dots: "dots", "puntos";
+        Ascii: "ascii", "de texto";
+        /// Solo el número.
+        Text: "text", "solo el número";
+    }
+}
+
+/// Qué se ve al pasar de una cosa a otra. Hace falta que las animaciones estén encendidas.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Transitions {
+    /// Al abrir una sección, un álbum, un artista o una playlist, y al volver.
+    pub section: Transition,
+    /// Al cambiar de pestaña en los resultados.
+    pub tab: Transition,
+    /// Cuando llega lo que se estaba cargando.
+    pub load: Transition,
+    /// Al abrir, cambiar y cerrar un cuadro.
+    pub dialog: Transition,
+    /// Al cambiar de canción, en el reproductor.
+    pub song: Transition,
+    /// Al cambiar de tema, en toda la pantalla.
+    pub theme: Transition,
+    /// En milisegundos.
+    pub duration: u32,
+    pub fps: u32,
+    /// Los que usan los que dibujan con letras; vacío, los de cada uno.
+    pub characters: String,
+}
+
+/// El volumen, en el reproductor y en grande al cambiarlo.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volume {
+    pub style: Meter,
+    /// En celdas.
+    pub width: u16,
+    pub percent: bool,
+    /// Sus caracteres, para lo que suena y para lo que falta; vacíos, los de cada estilo.
+    pub filled: String,
+    pub empty: String,
+    pub popup: bool,
+}
+
+/// Un dibujo hecho con letras que se mueve detrás de todo.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    /// Uno de `scene::ALL`, un archivo de texto o vacío, ninguno.
+    pub name: String,
+    pub fps: u32,
+    pub strength: u8,
+    pub density: u8,
+    /// Vacío, los de cada uno.
+    pub characters: String,
+    /// También sin música.
+    pub always: bool,
+}
+
+/// Comprueba los caracteres que se pueden elegir: cada uno ocupa una celda.
+pub fn check_characters(name: &str, text: &str, most: usize) -> Result<(), String> {
+    use unicode_width::UnicodeWidthChar;
+    let bad = text.chars().any(|c| c.width() != Some(1));
+    if bad || text.chars().count() > most {
+        return Err(format!("{name}: hasta {most} caracteres de una celda"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

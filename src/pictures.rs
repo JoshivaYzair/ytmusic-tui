@@ -2,14 +2,14 @@
 //! falta. De cada una solo queda en memoria lo que ocupa en pantalla.
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use std::{fs, mem};
 
 use crate::image::{Picture, Tone, open};
-use crate::sixel::CellSize;
+use crate::sixel::{CellSize, Sharp};
 use crate::youtube::Client;
 
 /// Lo que puede ocupar un fondo animado. Si no cabe entero, se salta fotogramas.
@@ -36,6 +36,8 @@ pub enum Source {
     /// Un archivo, apagado para que se lea lo que lleva encima, con tantos fotogramas por segundo
     /// como mucho.
     File { path: PathBuf, tone: Tone, fps: u32 },
+    /// Una muestra de un archivo: solo su primera imagen, como es.
+    Sample(PathBuf),
 }
 
 /// Los fotogramas y lo que dura cada uno; una imagen fija tiene uno.
@@ -50,11 +52,10 @@ pub struct Reply {
 
 /// Prepara lo que se le pide hasta que se cierra el canal. De cada clase solo importa lo último.
 pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> bool) {
-    let (mut cover, mut list, mut file) = (None, VecDeque::new(), None);
-    // La última portada, por si solo cambia de tamaño.
-    let mut last: (Box<str>, Vec<u8>) = Default::default();
+    let (mut cover, mut list, mut file, mut sample) = (None, VecDeque::new(), None, None);
+    let mut last = Cover::default();
     loop {
-        let idle = cover.is_none() && list.is_empty() && file.is_none();
+        let idle = cover.is_none() && list.is_empty() && file.is_none() && sample.is_none();
         let new = if idle { jobs.recv().ok() } else { None };
         let mut any = new.is_some();
         for job in new.into_iter().chain(jobs.try_iter()) {
@@ -67,14 +68,26 @@ pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> 
                     list = songs.into_iter().map(one).collect();
                 }
                 Source::File { .. } => file = Some(job),
+                Source::Sample(_) => sample = Some(job),
             }
         }
-        let next = cover.take().or_else(|| list.pop_front()).or_else(|| file.take());
+        let next = sample.take().or_else(|| cover.take()).or_else(|| list.pop_front()).or_else(|| file.take());
         let Some(wanted) = next else { if any { continue } else { return } };
         let film = match &wanted.source {
             Source::Cover(video) => cover_of(client, video, &wanted, &mut last),
             // Aquí ya es una lista de una.
             Source::List(songs) => cover_of(client, &songs[0], &wanted, &mut last),
+            Source::Sample(path) => {
+                let mut film = Film::default();
+                let opened = read(path).and_then(|file| {
+                    open(&file, [0; 3], |image, _| {
+                        film.0
+                            .push((Picture::sharp(image, wanted.width, wanted.height, wanted.cell, 0), Duration::ZERO));
+                        false
+                    })
+                });
+                opened.map(|()| film)
+            }
             Source::File { path, tone, fps } => {
                 let period = Duration::from_secs(1) / (*fps).max(1);
                 // Una animación larga tarda en prepararse: mientras, se ve su primera imagen.
@@ -91,33 +104,42 @@ pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> 
     }
 }
 
-fn cover_of(client: &Client, video: &str, wanted: &Wanted, last: &mut (Box<str>, Vec<u8>)) -> Result<Film, String> {
-    if *last.0 != *video {
-        *last = (video.into(), client.cover(video).map_err(|e| e.to_string())?);
+/// La última portada que se ha bajado, por si solo cambia de tamaño.
+#[derive(Default)]
+struct Cover {
+    video: Box<str>,
+    large: bool,
+    file: Vec<u8>,
+}
+
+fn cover_of(client: &Client, video: &str, wanted: &Wanted, last: &mut Cover) -> Result<Film, String> {
+    let Wanted { source, width, height, cell } = wanted;
+    // La pequeña tiene 180 puntos de alto. Con caracteres, cada celda enseña dos.
+    let large = height * cell.map_or(2, |(_, tall)| tall) > 180;
+    if *last.video != *video || large && !last.large {
+        let file = client.cover(video, large).map_err(|e| e.to_string())?;
+        *last = Cover { video: video.into(), large, file };
     }
     let mut film = Film::default();
-    let Wanted { source, width, height, cell } = wanted;
     // En una lista van una debajo de otra.
     let margin = if let (Source::List(_), Some((_, tall))) = (source, cell) { tall / 10 } else { 0 };
-    open(&last.1, [0; 3], |image, _| {
+    open(&last.file, [0; 3], |image, _| {
         film.0.push((Picture::sharp(image, *width, *height, *cell, margin), Duration::ZERO));
         false
     })?;
     Ok(film)
 }
 
-fn film(
-    path: &PathBuf,
-    tone: Tone,
-    period: Duration,
-    wanted: &Wanted,
-    first: impl Fn(Picture),
-) -> Result<Film, String> {
+fn read(path: &Path) -> Result<Vec<u8>, String> {
     let size = fs::metadata(path).map_err(|_| "no se encuentra el archivo")?.len();
     if size > MAX_FILE {
         return Err("el archivo es demasiado grande".into());
     }
-    let file = fs::read(path).map_err(|e| e.to_string())?;
+    fs::read(path).map_err(|e| e.to_string())
+}
+
+fn film(path: &Path, tone: Tone, period: Duration, wanted: &Wanted, first: impl Fn(Picture)) -> Result<Film, String> {
+    let file = read(path)?;
     let (width, height) = (wanted.width, wanted.height);
     let room = MAX_FILM / Picture::size(usize::from(width) * usize::from(height)).max(1);
     let mut all: Vec<(Picture, Duration)> = Vec::new();
@@ -138,7 +160,12 @@ fn film(
             if all.len() == 1 {
                 first(all[0].0.clone());
             }
-            all.push((Picture::new(image, width, height, tone, !time.is_zero()), time));
+            // Las que se mueven duran algo. Con sus puntos serían demasiado para la terminal.
+            let still = time.is_zero();
+            let mut picture = Picture::new(image, width, height, tone, !still);
+            picture.sharp =
+                wanted.cell.filter(|_| still).map(|cell| Arc::new(Sharp::new(image, width, height, cell, 0, tone)));
+            all.push((picture, time));
             skip = period.saturating_sub(time);
         } else if let Some((_, shown)) = all.last_mut() {
             *shown += time;
@@ -225,18 +252,25 @@ mod tests {
                 stream.write_all(body).unwrap();
                 String::from_utf8_lossy(&head[..len]).split(' ').nth(1).unwrap().to_owned()
             };
-            [answer("200 OK", &animation(3)), answer("404 Not Found", b"no")]
+            let (yes, no) = ("200 OK", "404 Not Found");
+            [(yes, 3), (no, 0), (no, 0), (yes, 3), (yes, 3)].map(|(status, frames)| answer(status, &animation(frames)))
         });
         let mut last = Default::default();
-        let mut ask = |video: &str, width| {
-            let wanted = Wanted { source: Source::Cover(video.into()), width, height: 2, cell: None };
+        let mut ask = |video: &str, width, cell| {
+            let wanted = Wanted { source: Source::Cover(video.into()), width, height: 10, cell };
             cover_of(&client, video, &wanted, &mut last)
         };
         for width in [4, 6] {
-            let cover = ask("abc", width).unwrap();
+            let cover = ask("abc", width, None).unwrap();
             assert_eq!((cover.0.len(), cover.0[0].0.width), (1, width));
         }
-        assert!(ask("def", 4).is_err());
-        assert_eq!(server.join().unwrap(), ["/vi/abc/mqdefault.jpg", "/vi/def/mqdefault.jpg"]);
+        assert!(ask("def", 4, None).is_err());
+        // Donde se ven más puntos, la grande; si no la hay, la otra. Luego sirve para todos los tamaños.
+        for cell in [Some((10, 20)), None, Some((10, 20))] {
+            assert_eq!(ask("ghi", 20, cell).unwrap().0[0].0.sharp.is_some(), cell.is_some());
+        }
+        assert!(ask("jkl", 20, Some((10, 20))).is_ok());
+        let asked = ["abc/mq", "def/mq", "ghi/maxres", "ghi/mq", "jkl/maxres"];
+        assert_eq!(server.join().unwrap(), asked.map(|name| format!("/vi/{name}default.jpg")));
     }
 }

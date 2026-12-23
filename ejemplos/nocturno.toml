@@ -1,0 +1,30 @@
+# Cópialo en la carpeta "themes", junto a config.toml, y elígelo con t.
+# Un cielo con estrellas que se mueve con la música, y un paso distinto para cada cosa.
+
+[theme]
+base = "tokyo-night"
+border_active = ["#7aa2f7", "#bb9af7", "#7dcfff"]
+volume = ["#7dcfff", "#7aa2f7", "#bb9af7"]
+scene = ["#7aa2f7", "#bb9af7"]
+
+[scene]
+name = "stars"
+strength = 70
+density = 40
+
+[animations]
+enabled = true
+loader = "vinyl"
+
+[transitions]
+section = "decode"
+tab = "slide"
+load = "rise"
+dialog = "iris"
+song = "glitch"
+theme = "rain"
+duration = 450
+
+[volume]
+style = "bars"
+width = 20

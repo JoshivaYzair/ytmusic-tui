@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 /// Lo que se puede colorear: su nombre en `[theme]`, su nombre en el menú y si admite un degradado.
 /// Las cuatro primeras son colores; las demás pueden usarlas por su nombre.
-pub const PARTS: [(&str, &str, bool); 14] = [
+pub const PARTS: [(&str, &str, bool); 16] = [
     ("background", "Fondo", false),
     ("text", "Texto", false),
     ("dim", "Texto secundario", false),
@@ -22,6 +22,8 @@ pub const PARTS: [(&str, &str, bool); 14] = [
     ("progress", "Barra de progreso", true),
     ("progress_rest", "Resto de la barra", false),
     ("visualizer", "Visualizador", true),
+    ("volume", "Volumen", true),
+    ("scene", "Dibujo que se mueve detrás", true),
     ("notice", "Avisos", false),
 ];
 
@@ -101,6 +103,8 @@ pub struct Theme {
     pub progress: Gradient,
     pub progress_rest: Style,
     pub visualizer: Gradient,
+    pub volume: Gradient,
+    pub scene: Gradient,
     /// Avisos y pistas, encima de los bordes.
     pub notice: Style,
     /// Cada color de `PARTS` tal como está escrito, y para enseñarlo.
@@ -172,6 +176,8 @@ impl Theme {
             progress: many("progress")?,
             progress_rest: one("progress_rest")?,
             visualizer: many("visualizer")?,
+            volume: many("volume")?,
+            scene: many("scene")?,
             notice: one("notice")?,
             samples: parts(|i| many(PARTS[i].0))?,
             values: lists.map(|list| list.join(", ")),

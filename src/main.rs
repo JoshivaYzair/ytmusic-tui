@@ -13,12 +13,14 @@ use ytmusic_tui::account::{self, Google, Service, browser};
 use ytmusic_tui::app::{App, Dialog};
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
+use ytmusic_tui::ground::Ground;
 use ytmusic_tui::library::Library;
+use ytmusic_tui::picker;
 use ytmusic_tui::pictures;
 use ytmusic_tui::sixel;
 use ytmusic_tui::timer::Timer;
 use ytmusic_tui::ui::{self, margin};
-use ytmusic_tui::window;
+use ytmusic_tui::window::{self, Place};
 use ytmusic_tui::youtube::{self, Client, Reply};
 
 const USAGE: &str = "\
@@ -57,6 +59,12 @@ fn start() -> Result<(), String> {
                 println!("{USAGE}");
                 return Ok(());
             }
+            // Las usa la propia aplicación.
+            Some(window::FLAG) => window::opened(),
+            Some(picker::FLAG) => {
+                print!("{}", picker::show().unwrap_or_default());
+                return Ok(());
+            }
             _ => return Err(format!("argumento desconocido: {}\n\n{USAGE}", arg.display())),
         }
     }
@@ -73,20 +81,18 @@ fn start() -> Result<(), String> {
         },
         None => Config::parse("")?,
     };
-    let mut trouble = None;
-    if config.window.own {
-        match window::open() {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(e) => trouble = Some(format!("No se ha podido abrir la ventana propia: {e}")),
-        }
-    }
     // Todo lo que guarda la aplicación está en la misma carpeta.
     let library = Library::open(path.as_ref().map(|p| p.with_file_name("library")));
     let background = config.theme.background;
     let mut app = App::new(config, library);
-    app.own_window = window::is_own();
-    app.notice = trouble;
+    app.place = window::place();
+    if app.config.window.own && app.place != Place::Own {
+        match window::open(&app.style()) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => app.notice = Some(format!("No se ha podido abrir la ventana propia: {e}")),
+        }
+    }
     if let (Some(e), Some(folder)) = (problem, path.as_ref().and_then(|p| p.parent())) {
         let text = format!(
             "{e} · Mientras tanto se usan los valores por defecto. El archivo está en {}; al arreglarlo, los cambios \
@@ -136,6 +142,8 @@ enum Message {
     Audio(audio::Reply),
     Account(account::Reply),
     Picture(pictures::Reply),
+    /// La imagen que se ha elegido en el equipo, si se ha elegido alguna.
+    Browsed(io::Result<Option<PathBuf>>),
 }
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
@@ -145,6 +153,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     terminal.draw(|frame| ui::draw(frame, &app, Instant::now()))?;
     app.pictures.cell = sixel::ask();
     let mut images_shown = sixel::Screen::default();
+    let mut ground = Ground::default();
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
     let (jobs, inbox) = mpsc::channel();
@@ -175,21 +184,39 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         }
     })?;
 
-    if app.own_window {
+    if app.place != Place::Terminal {
         execute!(io::stdout(), SetTitle("YouTube Music"))?;
     }
     let mut background = app.config.theme.background;
     let mut timer = Timer::default();
     let mut redraw = true;
     loop {
-        if let Some(Err(e)) = app.font.take().map(|new| window::apply(&new)) {
-            app.notice = Some(format!("No se ha podido cambiar la letra: {e}"));
+        if mem::take(&mut app.restyle)
+            && let Err(e) = window::apply(app.place, &app.style())
+        {
+            app.notice = Some(format!("No se ha podido cambiar la ventana: {e}"));
         }
         if mem::take(&mut app.reopen) {
-            match window::open() {
+            app.notice = Some("Abriendo la ventana…".into());
+            terminal.draw(|frame| ui::draw(frame, &app, Instant::now()))?;
+            app.notice = None;
+            match window::open(&app.style()) {
                 Ok(opened) => app.quit |= opened,
                 Err(e) => app.notice = Some(format!("No se ha podido abrir la ventana propia: {e}")),
             }
+            redraw = true;
+        }
+        if mem::take(&mut app.forget)
+            && let Err(e) = window::forget()
+        {
+            app.notice = Some(format!("No se ha podido quitar el perfil: {e}"));
+        }
+        if mem::take(&mut app.browse) {
+            let news = news.clone();
+            // Puede estar abierto mucho rato: la música y la pantalla siguen.
+            thread::Builder::new().name("elegir".into()).stack_size(128 * 1024).spawn(move || {
+                let _ = news.send(Message::Browsed(picker::ask()));
+            })?;
         }
         for link in mem::take(&mut app.links) {
             if let Err(e) = browser::open(&link) {
@@ -221,6 +248,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         if redraw {
             let drawn = terminal.draw(|frame| ui::draw(frame, &app, now))?;
             images_shown.update(drawn.buffer, app.pictures.placed.take(), &mut io::stdout())?;
+            ground.update(drawn.buffer, app.still_background(), app.is_changing(), now, &mut io::stdout())?;
         }
         redraw = false;
         for wanted in app.ask_pictures() {
@@ -241,7 +269,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         }
         app.player.outbox.drain(..).for_each(|command| engine.run(command));
         timer.set(app.is_moving(now));
-        let wait = app.next_update(now);
+        let wait = [app.next_update(now), ground.next(now)].into_iter().flatten().min();
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,
             Some(wait) => match rx.recv_timeout(wait) {
@@ -260,6 +288,14 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
                 Message::Audio(reply) => app.hear(reply, Instant::now()),
                 Message::Account(reply) => app.hear_account(reply),
                 Message::Picture(reply) => app.picture(reply),
+                Message::Browsed(image) => {
+                    match image {
+                        Ok(Some(image)) => app.browsed(&image),
+                        Ok(None) => {}
+                        Err(e) => app.notice = Some(format!("No se ha podido elegir la imagen: {e}")),
+                    }
+                    true
+                }
                 // Windows también avisa al soltar la tecla.
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),

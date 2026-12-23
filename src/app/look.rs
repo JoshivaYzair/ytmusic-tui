@@ -5,9 +5,10 @@ use ratatui::style::Color;
 
 use super::*;
 use crate::config::{colors, quoted};
-use crate::layout::{Bars, Borders, Panel, PlayerSize, Row};
+use crate::layout::{Bars, Borders, Loader, Meter, Panel, PlayerSize, Row, Transition, Transitions};
+use crate::scene;
 use crate::theme::{BASIC, PARTS};
-use crate::window;
+use crate::window::{self, Place};
 
 /// Una fila del menú de personalizar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +20,11 @@ pub enum Look {
     Ground,
     Background,
     Strength,
+    Scene,
+    SceneStrength,
+    SceneDensity,
+    SceneFrames,
+    SceneAlways,
     Cover,
     ListCovers,
     Sharp,
@@ -28,50 +34,164 @@ pub enum Look {
     Search,
     Player,
     PlayerSize,
+    Volume,
+    VolumeWidth,
+    VolumePercent,
+    VolumePopup,
     Visualizer,
     Bars,
     BarsHeight,
     Frames,
     Animations,
+    Loader,
+    Passing(Moment),
+    Duration,
     Window,
     Font,
     FontSize,
+    Opacity,
+    Blur,
+    Retro,
+    Padding,
 }
 
+/// Cuándo se pasa de una cosa a otra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    Section,
+    Tab,
+    Load,
+    Dialog,
+    Song,
+    Theme,
+}
+
+impl Moment {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Section => "section",
+            Self::Tab => "tab",
+            Self::Load => "load",
+            Self::Dialog => "dialog",
+            Self::Song => "song",
+            Self::Theme => "theme",
+        }
+    }
+
+    fn of(self, all: &Transitions) -> Transition {
+        match self {
+            Self::Section => all.section,
+            Self::Tab => all.tab,
+            Self::Load => all.load,
+            Self::Dialog => all.dialog,
+            Self::Song => all.song,
+            Self::Theme => all.theme,
+        }
+    }
+}
+
+/// Las filas del menú que van juntas.
+type Group = (&'static str, &'static [(Look, &'static str)]);
+
 impl Look {
-    pub const ALL: [(Self, &str); 24] = [
-        (Self::Theme, "Tema"),
-        (Self::Colors, "Cambiar los colores…"),
-        (Self::NewTheme, "Crear un tema a partir de este…"),
-        (Self::File, "Abrir el archivo para editarlo"),
-        (Self::Ground, "Fondo"),
-        (Self::Background, "Imagen de fondo"),
-        (Self::Strength, "Fuerza de la imagen"),
-        (Self::Cover, "Portada de lo que suena"),
-        (Self::ListCovers, "Portadas en las listas"),
-        (Self::Sharp, "Portadas nítidas"),
-        (Self::Borders, "Bordes"),
-        (Self::Sidebar, "Barra lateral"),
-        (Self::SidebarWidth, "Ancho de la barra lateral"),
-        (Self::Search, "Buscador"),
-        (Self::Player, "Reproductor"),
-        (Self::PlayerSize, "Tamaño del reproductor"),
-        (Self::Visualizer, "Visualizador"),
-        (Self::Bars, "Forma de las barras"),
-        (Self::BarsHeight, "Altura de las barras"),
-        (Self::Frames, "Fotogramas por segundo"),
-        (Self::Animations, "Animaciones"),
-        (Self::Window, "Ventana propia"),
-        (Self::Font, "Tipo de letra"),
-        (Self::FontSize, "Tamaño de la letra"),
+    pub const GROUPS: [Group; 7] = [
+        (
+            "Tema",
+            &[
+                (Self::Theme, "Tema"),
+                (Self::Colors, "Cambiar los colores…"),
+                (Self::NewTheme, "Crear un tema a partir de este…"),
+                (Self::File, "Abrir el archivo para editarlo"),
+                (Self::Ground, "Color del fondo"),
+            ],
+        ),
+        (
+            "Fondo",
+            &[
+                (Self::Background, "Imagen de fondo"),
+                (Self::Strength, "Cuánto se nota la imagen"),
+                (Self::Scene, "Dibujo que se mueve"),
+                (Self::SceneStrength, "Cuánto se nota el dibujo"),
+                (Self::SceneDensity, "Cuánto hay"),
+                (Self::SceneFrames, "Fotogramas por segundo"),
+                (Self::SceneAlways, "Se mueve también sin música"),
+            ],
+        ),
+        (
+            "Pantalla",
+            &[
+                (Self::Cover, "Portada de lo que suena"),
+                (Self::ListCovers, "Portadas en las listas"),
+                (Self::Sharp, "Imágenes nítidas"),
+                (Self::Borders, "Bordes"),
+                (Self::Sidebar, "Barra lateral"),
+                (Self::SidebarWidth, "Ancho de la barra lateral"),
+                (Self::Search, "Buscador"),
+                (Self::Player, "Reproductor"),
+                (Self::PlayerSize, "Tamaño del reproductor"),
+            ],
+        ),
+        (
+            "Volumen",
+            &[
+                (Self::Volume, "Dibujo del volumen"),
+                (Self::VolumeWidth, "Ancho"),
+                (Self::VolumePercent, "Con número"),
+                (Self::VolumePopup, "En grande al cambiarlo"),
+            ],
+        ),
+        (
+            "Barras",
+            &[
+                (Self::Visualizer, "Visualizador"),
+                (Self::Bars, "Forma de las barras"),
+                (Self::BarsHeight, "Altura de las barras"),
+                (Self::Frames, "Fotogramas por segundo"),
+            ],
+        ),
+        (
+            "Animación",
+            &[
+                (Self::Animations, "Animaciones"),
+                (Self::Loader, "Mientras carga"),
+                (Self::Passing(Moment::Section), "Al abrir una sección"),
+                (Self::Passing(Moment::Tab), "Al cambiar de pestaña"),
+                (Self::Passing(Moment::Load), "Al terminar de cargar"),
+                (Self::Passing(Moment::Dialog), "Al abrir un cuadro"),
+                (Self::Passing(Moment::Song), "Al cambiar de canción"),
+                (Self::Passing(Moment::Theme), "Al cambiar de tema"),
+                (Self::Duration, "Cuánto duran"),
+            ],
+        ),
+        (
+            "Ventana",
+            &[
+                (Self::Window, "Ventana propia"),
+                (Self::Font, "Tipo de letra"),
+                (Self::FontSize, "Tamaño de la letra"),
+                (Self::Opacity, "Opacidad"),
+                (Self::Blur, "Cristal"),
+                (Self::Retro, "Monitor antiguo"),
+                (Self::Padding, "Margen"),
+            ],
+        ),
     ];
 
-    fn row(self) -> usize {
-        Self::ALL.iter().position(|(look, _)| *look == self).unwrap_or(0)
+    /// En qué grupo está, y en qué fila de él.
+    pub fn place(self) -> (usize, usize) {
+        let row = |rows: &[(Self, &str)]| rows.iter().position(|(look, _)| *look == self);
+        let found = Self::GROUPS.iter().enumerate().find_map(|(group, (_, rows))| Some((group, row(rows)?)));
+        found.unwrap_or_default()
     }
 
     pub fn name(self) -> &'static str {
-        Self::ALL[self.row()].1
+        let (group, row) = self.place();
+        Self::GROUPS[group].1[row].1
+    }
+
+    /// Lo que solo se puede cambiar en la ventana propia.
+    fn needs_window(self) -> bool {
+        matches!(self, Self::Font | Self::FontSize | Self::Opacity | Self::Blur | Self::Retro | Self::Padding)
     }
 }
 
@@ -91,6 +211,13 @@ const BACKGROUNDS: [&str; 10] =
 const GRADIENTS: [&str; 4] =
     ["#ff5a50, #fabd2f", "#7aa2f7, #cba6f7, #ff79c6", "#88c0d0, #5e81ac", "#1db954, #fabd2f, #ff5a50"];
 
+/// Lo que recorren las flechas en lo demás.
+const SCENE_FRAMES: [u32; 7] = [4, 8, 10, 15, 20, 30, 60];
+const VOLUME_WIDTHS: [u16; 7] = [6, 8, 10, 16, 24, 32, 40];
+const DURATIONS: [u32; 8] = [150, 250, 350, 500, 750, 1000, 1500, 2500];
+const OPACITIES: [u8; 7] = [40, 50, 60, 70, 80, 90, 100];
+const PADDINGS: [u16; 6] = [0, 4, 8, 16, 24, 40];
+
 /// Los fotogramas por segundo que recorren las flechas; escribiéndolos vale cualquiera hasta 240.
 const FRAMES: [u32; 9] = [15, 24, 30, 45, 60, 90, 120, 144, 240];
 /// Los tamaños de letra que recorren las flechas; el 0 es el que traiga la ventana.
@@ -99,14 +226,14 @@ const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
 const COVERS: [(u16, &str); 4] = [(0, "no"), (2, "pequeñas"), (3, "medianas"), (4, "grandes")];
 /// Lo que se puede notar la imagen de fondo.
 const STRENGTHS: [u8; 7] = [10, 20, 35, 50, 65, 80, 100];
-const ELSEWHERE: &str = "En este sistema, la letra se cambia en los ajustes de la terminal";
-/// La letra se puede elegir, pero no en la terminal en la que está.
-const NOT_HERE: &str = "La letra se verá en la ventana propia: ábrela con Enter en su fila";
+const ELSEWHERE: &str = "En este sistema, eso se cambia en los ajustes de la terminal";
+/// Qué es la ventana propia y qué va a pasar al abrirla.
+const WINDOW: &str = "La letra y su tamaño los pone tu terminal: desde aquí dentro no se pueden cambiar. Si \
+aceptas, YouTube Music se abre en otra ventana de Windows Terminal que es solo para ella, y ahí sí cambian al \
+momento. Para eso se añade un perfil «YouTube Music» a los ajustes de Windows Terminal. Los tuyos no se tocan, y \
+se guarda una copia. Para volver, pon «no» en esta fila.";
 /// Los colores que se cambian para usar el fondo de la terminal: los que se leen sobre él.
 const GROUND: [&str; 3] = ["background", "text", "dim"];
-
-/// Fotogramas que tarda en aparecer una lista.
-const APPEAR: usize = 4;
 
 impl App {
     /// Lo que vale ahora una fila del menú.
@@ -121,13 +248,24 @@ impl App {
                 image => image.rsplit(['/', '\\']).next().unwrap_or(image).into(),
             },
             Look::Strength => format!("{} %", self.config.background.strength),
-            Look::Cover => if self.config.ui.show_covers { "sí" } else { "no" }.into(),
+            Look::Scene => match &*self.config.scene.name {
+                "" => "ninguno".into(),
+                name => {
+                    let known = scene::ALL.iter().find(|(known, _)| *known == name);
+                    known.map_or(name.rsplit(['/', '\\']).next().unwrap_or(name), |(_, text)| text).into()
+                }
+            },
+            Look::SceneStrength => format!("{} %", self.config.scene.strength),
+            Look::SceneDensity => format!("{} %", self.config.scene.density),
+            Look::SceneFrames => self.config.scene.fps.to_string(),
+            Look::SceneAlways => yes(self.config.scene.always),
+            Look::Cover => yes(self.config.ui.show_covers),
             Look::ListCovers => {
                 let rows = self.config.ui.list_covers;
                 COVERS.iter().find(|(n, _)| *n == rows).map_or(format!("{rows} filas"), |(_, name)| (*name).into())
             }
             Look::Sharp if self.pictures.cell.is_none() => "tu terminal no puede".into(),
-            Look::Sharp => if self.config.ui.sharp_images { "sí" } else { "no" }.into(),
+            Look::Sharp => yes(self.config.ui.sharp_images),
             Look::Borders => {
                 let named = Borders::ALL.iter().find(|(name, ..)| *name == layout.borders.name);
                 named.map_or("los tuyos", |(_, text, _)| text).into()
@@ -152,16 +290,26 @@ impl App {
             },
             Look::Ground if self.config.theme.background == Color::Reset => "el de la terminal".into(),
             Look::Ground => "el del tema".into(),
-            Look::Window => if self.config.window.own { "sí" } else { "no" }.into(),
-            Look::Font if self.config.font.name.is_empty() || !window::SUPPORTED => {
-                if self.own_window { "automático" } else { "la de la terminal" }.into()
-            }
+            Look::Volume => named(Meter::ALL, self.config.volume.style),
+            Look::VolumeWidth => format!("{} celdas", self.config.volume.width),
+            Look::VolumePercent => yes(self.config.volume.percent),
+            Look::VolumePopup => yes(self.config.volume.popup),
+            Look::Window => yes(self.config.window.own),
+            // Fuera de la ventana propia manda la terminal, diga lo que diga la configuración.
+            Look::Font | Look::FontSize if self.place == Place::Terminal => "de la terminal".into(),
+            look if look.needs_window() && !self.has_window(look) => "de la terminal".into(),
+            Look::Font if self.config.font.name.is_empty() => "automático".into(),
             Look::Font => self.config.font.name.clone(),
-            Look::FontSize if self.config.font.size == 0 || !window::SUPPORTED => {
-                if self.own_window { "automático" } else { "el de la terminal" }.into()
-            }
+            Look::FontSize if self.config.font.size == 0 => "automático".into(),
             Look::FontSize => format!("{} puntos", self.config.font.size),
-            Look::Animations => if self.config.animations.enabled { "sí" } else { "no" }.into(),
+            Look::Opacity => format!("{} %", self.config.window.opacity),
+            Look::Blur => yes(self.config.window.blur),
+            Look::Retro => yes(self.config.window.retro),
+            Look::Padding => format!("{} puntos", self.config.window.padding),
+            Look::Animations => yes(self.config.animations.enabled),
+            Look::Loader => named(Loader::ALL, self.config.animations.loader),
+            Look::Passing(moment) => named(Transition::ALL, moment.of(&self.config.transitions)),
+            Look::Duration => format!("{} ms", self.config.transitions.duration),
         }
     }
 
@@ -192,7 +340,33 @@ impl App {
     }
 
     pub(super) fn open_look(&mut self, look: Look) {
-        self.dialog = Some(Dialog::Look { selected: look.row(), offset: Cell::new(0) });
+        self.dialog = Some(Dialog::Look { look, offset: Cell::new(0) });
+    }
+
+    /// Si esta fila se puede cambiar donde está la aplicación. En la consola clásica, solo la letra.
+    fn has_window(&self, look: Look) -> bool {
+        match self.place {
+            Place::Own => true,
+            Place::Classic => matches!(look, Look::Font | Look::FontSize),
+            Place::Terminal => false,
+        }
+    }
+
+    /// Explica qué es la ventana propia y pregunta si se abre.
+    fn ask_window(&mut self) {
+        self.dialog = Some(Dialog::Confirm {
+            title: "Ventana propia",
+            question: WINDOW.into(),
+            accept: "abrirla",
+            what: Confirmed::Window,
+        });
+    }
+
+    /// La persona ha dicho que sí.
+    pub(super) fn open_window(&mut self) {
+        self.configure(&Setting::new("window", "own", "true".into()));
+        self.reopen = true;
+        self.open_look(Look::Window);
     }
 
     pub(super) fn open_colors(&mut self, selected: usize) {
@@ -200,9 +374,16 @@ impl App {
     }
 
     /// Una tecla en el menú. Devuelve si sigue abierto.
-    pub(super) fn look_key(&mut self, selected: &mut usize, ev: &KeyEvent, action: Option<Action>) -> bool {
-        let look = Look::ALL[*selected].0;
+    pub(super) fn look_key(&mut self, at: &mut Look, ev: &KeyEvent, action: Option<Action>) -> bool {
+        let look = *at;
+        let (group, row) = look.place();
         match (ev.code, action) {
+            (KeyCode::Tab, _) | (_, Some(Action::SwitchPanel)) => {
+                *at = Look::GROUPS[(group + 1) % Look::GROUPS.len()].1[0].0;
+            }
+            (KeyCode::BackTab, _) => {
+                *at = Look::GROUPS[(group + Look::GROUPS.len() - 1) % Look::GROUPS.len()].1[0].0;
+            }
             (KeyCode::Left, _) | (_, Some(Action::SeekBack)) => self.change(look, false),
             (KeyCode::Right, _) | (_, Some(Action::SeekForward)) => self.change(look, true),
             (_, Some(Action::Back | Action::Customize)) => return false,
@@ -215,18 +396,26 @@ impl App {
                         self.notice = Some("No hay ningún archivo de configuración".into());
                     }
                 }
-                Look::Window if window::SUPPORTED && !self.own_window => {
-                    self.configure(&Setting::new("window", "own", "true".into()));
-                    self.reopen = true;
-                }
-                Look::Font | Look::FontSize if !window::SUPPORTED => self.change(look, true),
-                Look::Background | Look::Strength | Look::Frames | Look::Font | Look::FontSize => {
-                    self.ask_name(Naming::Value(look), None)
-                }
+                Look::Background => self.open_gallery(),
+                look if look.needs_window() && !self.has_window(look) => self.change(look, true),
+                Look::Strength
+                | Look::Frames
+                | Look::Font
+                | Look::FontSize
+                | Look::SceneStrength
+                | Look::SceneDensity
+                | Look::SceneFrames
+                | Look::VolumeWidth
+                | Look::Duration
+                | Look::Opacity
+                | Look::Padding => self.ask_name(Naming::Value(look), None),
                 _ => self.change(look, true),
             },
             _ => {
-                move_in(selected, Look::ALL.len(), action);
+                let rows = Look::GROUPS[group].1;
+                let mut row = row;
+                move_in(&mut row, rows.len(), action);
+                *at = rows[row].0;
             }
         }
         self.dialog.is_none()
@@ -252,10 +441,30 @@ impl App {
     }
 
     /// Pasa al valor siguiente, o al anterior, de una fila del menú.
-    fn change(&mut self, look: Look, forward: bool) {
+    pub(super) fn change(&mut self, look: Look, forward: bool) {
         let turn = |at: usize, len: usize| turn(Some(at), len, forward);
         let layout = &self.config.layout;
         let set = |section, key, value| vec![Setting::new(section, key, value)];
+        let toggle = |section, key, now: bool| vec![Setting::new(section, key, (!now).to_string())];
+        // Lo que va con cada tema.
+        let with_theme = matches!(
+            look,
+            Look::Background
+                | Look::Strength
+                | Look::Scene
+                | Look::SceneStrength
+                | Look::SceneDensity
+                | Look::SceneFrames
+                | Look::SceneAlways
+        );
+        if look.needs_window() && !self.has_window(look) {
+            if window::SUPPORTED {
+                self.ask_window();
+            } else {
+                self.notice = Some(ELSEWHERE.into());
+            }
+            return;
+        }
         let settings = match look {
             Look::Theme => return self.change_theme(forward),
             Look::Colors | Look::NewTheme | Look::File => return,
@@ -275,11 +484,7 @@ impl App {
                 all.insert(0, String::new());
                 let now = &self.config.background.image;
                 if all.len() == 1 && now.is_empty() {
-                    self.notice = Some(match self.config.create_backgrounds() {
-                        Ok(folder) => format!("Pon imágenes en {}, o pulsa Enter y escribe la ruta", folder.display()),
-                        Err(e) => e,
-                    });
-                    return;
+                    return self.open_gallery();
                 }
                 let at = all.iter().position(|image| image == now);
                 set("background", "image", quoted(&all[self::turn(at, all.len(), forward)]))
@@ -287,7 +492,23 @@ impl App {
             Look::Strength => {
                 set("background", "strength", near(&STRENGTHS, self.config.background.strength, forward).to_string())
             }
-            Look::Cover => set("ui", "show_covers", (!self.config.ui.show_covers).to_string()),
+            Look::Scene => {
+                // El primero es no tener ninguno; al final, los de la persona.
+                let mut all = vec![String::new()];
+                all.extend(scene::ALL.iter().map(|(name, _)| (*name).into()));
+                all.extend(self.config.scenes());
+                let at = all.iter().position(|name| *name == self.config.scene.name);
+                set("scene", "name", quoted(&all[self::turn(at, all.len(), forward)]))
+            }
+            Look::SceneStrength => {
+                set("scene", "strength", near(&STRENGTHS, self.config.scene.strength, forward).to_string())
+            }
+            Look::SceneDensity => {
+                set("scene", "density", near(&STRENGTHS, self.config.scene.density, forward).to_string())
+            }
+            Look::SceneFrames => set("scene", "fps", near(&SCENE_FRAMES, self.config.scene.fps, forward).to_string()),
+            Look::SceneAlways => toggle("scene", "always", self.config.scene.always),
+            Look::Cover => toggle("ui", "show_covers", self.config.ui.show_covers),
             Look::ListCovers => {
                 let rows = near(&COVERS.map(|(n, _)| n), self.config.ui.list_covers, forward);
                 set("ui", "list_covers", rows.to_string())
@@ -296,7 +517,7 @@ impl App {
                 self.notice = Some("Hace falta una terminal que pinte imágenes, como Windows Terminal 1.22".into());
                 return;
             }
-            Look::Sharp => set("ui", "sharp_images", (!self.config.ui.sharp_images).to_string()),
+            Look::Sharp => toggle("ui", "sharp_images", self.config.ui.sharp_images),
             Look::Borders => {
                 let at = Borders::ALL.iter().position(|(name, ..)| *name == layout.borders.name);
                 let (name, ..) = Borders::ALL[self::turn(at, Borders::ALL.len(), forward)];
@@ -341,27 +562,36 @@ impl App {
                 set("visualizer", "height", height.to_string())
             }
             Look::Frames => set("visualizer", "fps", near(&FRAMES, self.config.visualizer.fps, forward).to_string()),
-            Look::Animations => set("animations", "enabled", (!self.config.animations.enabled).to_string()),
+            Look::Volume => set("volume", "style", next(Meter::ALL, self.config.volume.style, forward)),
+            Look::VolumeWidth => {
+                set("volume", "width", near(&VOLUME_WIDTHS, self.config.volume.width, forward).to_string())
+            }
+            Look::VolumePercent => toggle("volume", "percent", self.config.volume.percent),
+            Look::VolumePopup => toggle("volume", "popup", self.config.volume.popup),
+            Look::Animations => toggle("animations", "enabled", self.config.animations.enabled),
+            Look::Loader => {
+                let loader = next(Loader::ALL, self.config.animations.loader, forward);
+                // Sin fotogramas propios no hay nada que enseñar.
+                let empty = self.config.animations.loader_frames.is_empty() && loader == quoted("own");
+                let loader = if empty { next(Loader::ALL, Loader::Own, forward) } else { loader };
+                set("animations", "loader", loader)
+            }
+            Look::Passing(moment) => {
+                let effect = next(Transition::ALL, moment.of(&self.config.transitions), forward);
+                set("transitions", moment.key(), effect)
+            }
+            Look::Duration => {
+                let duration = near(&DURATIONS, self.config.transitions.duration, forward);
+                set("transitions", "duration", duration.to_string())
+            }
+            Look::Window if window::SUPPORTED && !self.config.window.own => return self.ask_window(),
             Look::Window if window::SUPPORTED => {
-                let own = !self.config.window.own;
-                if own != self.own_window {
-                    self.notice = Some(
-                        if own {
-                            "Será así al volver a abrirla; con Enter, ahora"
-                        } else {
-                            "Será así al volver a abrirla"
-                        }
-                        .into(),
-                    );
-                }
-                set("window", "own", own.to_string())
+                self.forget = true;
+                self.notice = Some("Hecho: ya no hay perfil, y la próxima vez se abre en tu terminal".into());
+                toggle("window", "own", true)
             }
             Look::Window => {
                 self.notice = Some("La ventana propia solo está en Windows".into());
-                return;
-            }
-            Look::Font | Look::FontSize if !window::SUPPORTED => {
-                self.notice = Some(ELSEWHERE.into());
                 return;
             }
             Look::Font => {
@@ -372,8 +602,41 @@ impl App {
                 set("font", "name", quoted(&all[self::turn(at, all.len(), forward)]))
             }
             Look::FontSize => set("font", "size", near(&SIZES, self.config.font.size, forward).to_string()),
+            Look::Opacity => {
+                set("window", "opacity", near(&OPACITIES, self.config.window.opacity, forward).to_string())
+            }
+            Look::Blur => toggle("window", "blur", self.config.window.blur),
+            Look::Retro => toggle("window", "retro", self.config.window.retro),
+            Look::Padding => set("window", "padding", near(&PADDINGS, self.config.window.padding, forward).to_string()),
         };
-        settings.iter().for_each(|setting| self.configure(setting));
+        if with_theme {
+            self.decorate(&settings);
+        } else {
+            settings.iter().for_each(|setting| self.configure(setting));
+        }
+        self.preview(look);
+    }
+
+    /// Enseña en el propio menú lo que se acaba de elegir.
+    fn preview(&mut self, look: Look) {
+        match look {
+            Look::Passing(moment) if self.config.animations.enabled => {
+                self.stage.borrow_mut().play(moment.of(&self.config.transitions));
+            }
+            Look::Passing(_) | Look::Loader | Look::Duration if !self.config.animations.enabled => {
+                self.notice = Some("Se verá al encender las animaciones".into());
+            }
+            Look::Duration => self.stage.borrow_mut().play(self.config.transitions.dialog),
+            _ => {}
+        }
+    }
+
+    /// Cambia lo que va con cada tema, el fondo, y lo guarda en su archivo.
+    pub(super) fn decorate(&mut self, settings: &[Setting]) {
+        if let Err(e) = self.config.set_in_theme(settings) {
+            self.notice = Some(format!("El cambio no se ha podido guardar: {e}"));
+        }
+        self.configured();
     }
 
     /// Lo que vale una fila que se puede escribir, tal como se escribe.
@@ -383,6 +646,13 @@ impl App {
             Look::FontSize => self.config.font.size.to_string(),
             Look::Strength => self.config.background.strength.to_string(),
             Look::Background => self.config.background.image.clone(),
+            Look::SceneStrength => self.config.scene.strength.to_string(),
+            Look::SceneDensity => self.config.scene.density.to_string(),
+            Look::SceneFrames => self.config.scene.fps.to_string(),
+            Look::VolumeWidth => self.config.volume.width.to_string(),
+            Look::Duration => self.config.transitions.duration.to_string(),
+            Look::Opacity => self.config.window.opacity.to_string(),
+            Look::Padding => self.config.window.padding.to_string(),
             _ => self.config.font.name.clone(),
         }
     }
@@ -390,14 +660,26 @@ impl App {
     /// Cambia una fila del menú por lo que se ha escrito.
     pub(super) fn write(&mut self, look: Look, text: &str) -> Result<(), String> {
         let number = || text.parse::<u32>().map(|n| n.to_string()).map_err(|_| "Escribe un número".to_owned());
-        self.config.set(&match look {
+        let setting = match look {
             Look::Frames => Setting::new("visualizer", "fps", number()?),
             Look::FontSize => Setting::new("font", "size", number()?),
             Look::Strength => Setting::new("background", "strength", number()?),
             // El Explorador de Windows copia las rutas entre comillas.
             Look::Background => Setting::new("background", "image", quoted(text.trim_matches('"'))),
+            Look::SceneStrength => Setting::new("scene", "strength", number()?),
+            Look::SceneDensity => Setting::new("scene", "density", number()?),
+            Look::SceneFrames => Setting::new("scene", "fps", number()?),
+            Look::VolumeWidth => Setting::new("volume", "width", number()?),
+            Look::Duration => Setting::new("transitions", "duration", number()?),
+            Look::Opacity => Setting::new("window", "opacity", number()?),
+            Look::Padding => Setting::new("window", "padding", number()?),
             _ => Setting::new("font", "name", quoted(text)),
-        })?;
+        };
+        if matches!(setting.section, "background" | "scene") {
+            self.config.set_in_theme(&[setting])?;
+        } else {
+            self.config.set(&setting)?;
+        }
         self.configured();
         Ok(())
     }
@@ -426,24 +708,19 @@ impl App {
     }
 
     /// Pone al día lo que no lee la configuración en cada dibujo.
-    fn configured(&mut self) {
+    pub(super) fn configured(&mut self) {
         self.player.configure(&self.config.player);
         let on = self.config.visualizer.enabled;
         if on != self.spectrum.is_some() {
             self.spectrum = on.then(Spectrum::default);
         }
-        if self.config.font != self.asked_font {
-            self.asked_font.clone_from(&self.config.font);
-            self.font = Some(self.asked_font.clone());
-            if window::SUPPORTED && !self.own_window {
-                self.notice = Some(NOT_HERE.into());
-            }
-        }
+        self.set_scene(false);
+        self.restyle = true;
     }
 
     /// Aplica los cambios hechos en los archivos con otro programa. Devuelve si había alguno.
     pub fn reload(&mut self) -> bool {
-        let Some(done) = self.config.reload() else { return false };
+        let Some(done) = self.config.reload() else { return self.set_scene(true) };
         self.configured();
         match done {
             Ok(()) => {
@@ -550,20 +827,25 @@ impl App {
         due
     }
 
-    /// Las filas visibles de una lista de `height` que acaba de abrirse.
-    pub fn appeared(&self, height: usize) -> usize {
-        let frames = self.frame - self.born + 1;
-        if !self.config.animations.enabled || !self.config.animations.lists || frames >= APPEAR {
-            return height;
-        }
-        self.lively.set(true);
-        (height * frames).div_ceil(APPEAR)
-    }
-
     /// Fotogramas desde que empezó la canción que suena.
     pub fn song_frame(&self) -> usize {
         self.frame - self.song_frame
     }
+}
+
+fn yes(on: bool) -> String {
+    if on { "sí" } else { "no" }.into()
+}
+
+/// El nombre en el menú de una opción.
+fn named<T: PartialEq>(all: &[(T, &str, &str)], now: T) -> String {
+    all.iter().find(|(option, ..)| *option == now).map_or("", |(.., text)| text).into()
+}
+
+/// La opción siguiente, o la anterior, tal como se escribe en el archivo.
+fn next<T: PartialEq>(all: &[(T, &str, &str)], now: T, forward: bool) -> String {
+    let at = all.iter().position(|(option, ..)| *option == now);
+    quoted(all[turn(at, all.len(), forward)].1)
 }
 
 /// El valor siguiente, o el anterior, de una lista ordenada que da la vuelta. `now` puede no estar.

@@ -23,9 +23,14 @@ def spawn():
 def read(fd):
     """Lo que escribe el programa. Si pregunta por las imágenes, contesta como Windows Terminal."""
     data = os.read(fd, 65536)
-    if b"\x1b[c" in data:
+    # La pregunta puede llegar partida.
+    if b"\x1b[c" in read.last[-2:] + data:
         os.write(fd, b"\x1b[6;20;10t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42;52c")
+    read.last = data
     return data
+
+
+read.last = b""
 
 
 def drain(fd, seconds):

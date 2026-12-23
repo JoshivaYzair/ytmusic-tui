@@ -4,7 +4,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::{cover_at, fill, panel, put, row_style, scroll, split_y};
-use crate::app::{App, Focus, Section};
+use crate::app::{App, Dialog, Focus, Section};
 
 /// Filas de la portada más pequeña que se enseña.
 const MIN_COVER: u16 = 4;
@@ -61,6 +61,10 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
 /// La portada, centrada en su cuadro.
 fn cover(area: Rect, buf: &mut Buffer, app: &App) {
     let inner = panel(area, buf, app, "", false);
+    if let Some(Dialog::Cover) = app.dialog {
+        // Ya se ve en grande, encima de esta.
+        return;
+    }
     app.pictures.cover_room.set((inner.width, inner.height));
     if let Some(picture) = app.cover() {
         let (width, height) = (picture.width.min(inner.width), picture.height().min(inner.height));

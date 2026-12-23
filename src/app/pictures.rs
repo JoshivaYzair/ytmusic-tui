@@ -9,6 +9,7 @@ use super::*;
 use crate::image::{Picture, Tone};
 use crate::pictures::{Film, Reply, Source, Wanted};
 use crate::sixel::{CellSize, Placed};
+use crate::window::Style;
 
 /// Lo que se ha pedido y lo que se ve.
 #[derive(Debug, Default)]
@@ -22,6 +23,8 @@ pub struct Pictures {
     /// Celdas que hay para la portada y para el fondo; las fija el dibujo.
     pub cover_room: Cell<(u16, u16)>,
     pub screen: Cell<(u16, u16)>,
+    /// Las que hay para la muestra de la galería.
+    pub sample_room: Cell<(u16, u16)>,
     /// Los puntos que mide una celda, si la terminal sabe pintar imágenes.
     pub cell: Option<CellSize>,
     /// Las que hay que pintar encima del último dibujo.
@@ -30,6 +33,9 @@ pub struct Pictures {
     /// Por qué no hay portada.
     pub no_cover: Option<String>,
     background: Asked,
+    sample: Asked,
+    /// Por qué no hay muestra.
+    pub no_sample: Option<String>,
     frame: usize,
     due: Option<Instant>,
     /// Las canciones que se ven en una lista y no tienen portada todavía; las apunta el dibujo.
@@ -51,7 +57,7 @@ const LIGHT: ([u8; 3], [u8; 3]) = ([0xf4; 3], [0x20; 3]);
 impl App {
     /// Las imágenes que hay que pedir desde la última vez.
     pub fn ask_pictures(&mut self) -> Vec<Wanted> {
-        let (cover, background) = (self.wanted_cover(), self.wanted_background());
+        let (cover, background, sample) = (self.wanted_cover(), self.wanted_background(), self.wanted_sample());
         let mut new = Vec::new();
         if cover != self.pictures.cover.wanted {
             self.pictures.no_cover = None;
@@ -66,6 +72,11 @@ impl App {
             // La de antes se queda hasta que llega la nueva: al cambiar de tamaño no parpadea.
             self.pictures.background.wanted.clone_from(&background);
             new.extend(background);
+        }
+        if sample != self.pictures.sample.wanted {
+            self.pictures.no_sample = None;
+            self.pictures.sample = Asked { wanted: sample.clone(), film: None };
+            new.extend(sample);
         }
         let missing = self.pictures.missing.take();
         if missing.iter().any(|id| !self.pictures.coming.contains(id)) {
@@ -108,29 +119,74 @@ impl App {
         true
     }
 
-    fn wanted_cover(&self) -> Option<Wanted> {
-        let track = self.player.track()?;
-        let (width, height) = self.pictures.cover_room.get();
-        // Las canciones de un álbum tienen una portada cuadrada, y los vídeos, una miniatura de 16:9.
-        // Una celda es el doble de alta que de ancha.
-        let (width, height) = if track.album.is_empty() {
+    /// Lo que ocupa la portada de una canción en un sitio de ese tamaño. Las de un álbum son cuadradas,
+    /// y las miniaturas de los vídeos, de 16:9. Una celda es el doble de alta que de ancha.
+    pub fn cover_size(&self, track: &Track, (width, height): (u16, u16)) -> (u16, u16) {
+        if track.album.is_empty() {
             let width = width.min((height * 32).div_ceil(9));
-            (width, (width * 9 + 16) / 32)
+            (width, ((width * 9 + 16) / 32).min(height))
         } else {
             let height = height.min(width / 2);
             (height * 2, height)
-        };
+        }
+    }
+
+    fn wanted_cover(&self) -> Option<Wanted> {
+        let track = self.player.track()?;
+        let (width, height) = self.cover_size(track, self.pictures.cover_room.get());
         let source = Source::Cover(track.id.clone());
         (width > 0 && height > 0).then(|| Wanted { source, width, height, cell: self.sharp() })
     }
 
+    fn wanted_sample(&self) -> Option<Wanted> {
+        let (width, height) = self.pictures.sample_room.get();
+        let source = Source::Sample(self.sample()?);
+        (width > 0 && height > 0).then(|| Wanted { source, width, height, cell: self.sharp() })
+    }
+
+    /// La muestra de la imagen elegida en la galería, si ya está.
+    pub fn sample_picture(&self) -> Option<&Picture> {
+        let Asked { wanted: Some(Wanted { source: Source::Sample(file), .. }), film: Some(film) } =
+            &self.pictures.sample
+        else {
+            return None;
+        };
+        // La de otra fila ya no vale, aunque la suya no haya llegado.
+        film.0.first().filter(|_| self.sample().is_some_and(|wanted| wanted == *file)).map(|(picture, _)| picture)
+    }
+
+    /// Si la imagen de fondo la pinta la ventana, con todos sus puntos.
+    pub fn has_native_image(&self) -> bool {
+        self.place == Place::Own && self.config.background.native
+    }
+
+    /// Si hay que pintar el fondo del tema. En la ventana propia ya lo pone ella, y taparía su imagen.
+    pub fn paints_ground(&self) -> bool {
+        self.place != Place::Own
+    }
+
+    /// Cómo tiene que ser la ventana propia.
+    pub fn style(&self) -> Style {
+        let exact = |color| if let Color::Rgb(r, g, b) = color { Some([r, g, b]) } else { None };
+        Style {
+            font: self.config.font.clone(),
+            window: self.config.window.clone(),
+            background: exact(self.config.theme.background),
+            image: self.config.background_file().filter(|file| self.config.background.native && file.exists()),
+            strength: self.config.background.strength,
+        }
+    }
+
     fn wanted_background(&self) -> Option<Wanted> {
+        if self.has_native_image() {
+            return None;
+        }
         let background = &self.config.background;
         let (width, height) = self.pictures.screen.get();
         let path = self.config.background_file()?;
         let tone = Tone { base: self.picture_colors().0, strength: background.strength };
         let source = Source::File { path, tone, fps: background.fps };
-        (width > 0 && height > 0).then_some(Wanted { source, width, height, cell: None })
+        (width > 0 && height > 0).then(|| Wanted { source, width, height, cell: self.sharp() })
     }
 
     /// Los colores del fondo y del texto encima de una imagen.
@@ -151,6 +207,17 @@ impl App {
         if let Source::List(songs) = &reply.wanted.source {
             let fits = reply.wanted.height == self.config.ui.list_covers && reply.wanted.cell == self.sharp();
             return fits && self.keep_song(&songs[0], reply.film);
+        }
+        if let Source::Sample(_) = reply.wanted.source {
+            let asked = &mut self.pictures.sample;
+            if asked.wanted.as_ref() != Some(&reply.wanted) {
+                return false;
+            }
+            match reply.film {
+                Ok(film) => asked.film = Some(film),
+                Err(why) => self.pictures.no_sample = Some(why),
+            }
+            return true;
         }
         let cover = matches!(reply.wanted.source, Source::Cover(_));
         let asked = if cover { &mut self.pictures.cover } else { &mut self.pictures.background };
@@ -188,6 +255,11 @@ impl App {
         let (picture, _) = film.0.get(self.pictures.frame)?;
         let ([r, g, b], text) = self.picture_colors();
         Some((picture, Color::Rgb(r, g, b), Color::Rgb(text[0], text[1], text[2])))
+    }
+
+    /// La imagen de fondo, si se puede ver con sus puntos. Con un dibujo que se mueve delante no da tiempo.
+    pub fn still_background(&self) -> Option<&Picture> {
+        self.background().filter(|_| self.scene().is_none()).map(|(picture, ..)| picture)
     }
 
     /// El color para el margen de la terminal: el del borde de la imagen o el del tema.

@@ -41,6 +41,7 @@ actions! {
     Save "save" "Guardar en una playlist o en la biblioteca"
     QueueRemove "queue_remove" "Quitar de la cola, la playlist o la biblioteca"
     Rename "rename" "Cambiar el nombre de tu playlist"
+    FullCover "full_cover" "Ver la portada en grande"
     Visualizer "visualizer" "Mostrar / ocultar el visualizador"
     Theme "theme" "Cambiar de tema"
     Customize "customize" "Personalizar: colores, disposición, animaciones"

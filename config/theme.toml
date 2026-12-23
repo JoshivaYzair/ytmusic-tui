@@ -2,9 +2,9 @@
 #
 # Quita el "#" de lo que quieras cambiar, guarda y vuelve a la terminal. Cada color puede ser "#rrggbb",
 # un nombre ("cyan"), "reset" (el de la terminal) u otro del tema: "text", "dim" o "accent". border_active,
-# progress y visualizer admiten un degradado: ["#ff5a50", "#fabd2f"].
+# progress, visualizer, volume y scene admiten un degradado: ["#ff5a50", "#fabd2f"].
 #
-# También puede llevar [layout], [symbols], [animations], [visualizer] y [background], que se escriben igual que en
-# config.toml. Lo que ponga config.toml manda sobre el tema.
+# También puede llevar [layout], [symbols], [animations], [transitions], [visualizer], [volume], [background],
+# [scene] y [font], que se escriben igual que en config.toml. Lo que ponga config.toml manda sobre el tema.
 
 [theme]

@@ -36,7 +36,7 @@ pub struct Tone {
 impl Tone {
     pub const FULL: Self = Self { base: [0; 3], strength: 100 };
 
-    fn apply(self, color: Rgb) -> Rgb {
+    pub fn apply(self, color: Rgb) -> Rgb {
         let (strength, rest) = (u32::from(self.strength), 100 - u32::from(self.strength));
         let mix = |i: usize| ((u32::from(color[i]) * strength + u32::from(self.base[i]) * rest) / 100) as u8;
         [mix(0), mix(1), mix(2)]
@@ -68,22 +68,30 @@ impl Pixels {
             (w, (w * shown_h / shown_w).max(1))
         };
         let (left, top) = ((w - crop_w) / 2, (h - crop_h) / 2);
-        move |x, y| {
-            let span = |i: usize, n: usize, len: usize, start: usize| {
-                let from = i * len / n;
-                (start + from, start + ((i + 1) * len / n).max(from + 1))
+        // Qué puntos de la imagen caen en cada uno, y cuánto de cada uno, en 256 partes.
+        let spans = |n: usize, len: usize, start: usize| -> Vec<(usize, Vec<u64>)> {
+            let span = |i: usize| {
+                let from = i * len * 256 / n;
+                let to = ((i + 1) * len * 256 / n).max(from + 1);
+                let part = |at: usize| (to.min((at + 1) * 256) - from.max(at * 256)) as u64;
+                (start + from / 256, (from / 256..to.div_ceil(256)).map(part).collect())
             };
-            let ((x0, x1), (y0, y1)) = (span(x, columns, crop_w, left), span(y, rows, crop_h, top));
-            let mut sum = [0u32; 3];
-            for y in y0..y1 {
-                for color in self.rgb[(y * w + x0) * 3..(y * w + x1) * 3].chunks_exact(3) {
+            (0..n).map(span).collect()
+        };
+        let (across, down) = (spans(columns, crop_w, left), spans(rows, crop_h, top));
+        move |x, y| {
+            let ((x, across), (y, down)) = (&across[x], &down[y]);
+            let (mut sum, mut all) = ([0u64; 3], 0);
+            for (y, tall) in (*y..).zip(down) {
+                for (color, wide) in self.rgb[(y * w + x) * 3..].chunks_exact(3).zip(across) {
+                    let part = tall * wide;
+                    all += part;
                     for (total, value) in sum.iter_mut().zip(color) {
-                        *total += u32::from(*value);
+                        *total += u64::from(*value) * part;
                     }
                 }
             }
-            let count = ((x1 - x0) * (y1 - y0)) as u32;
-            sum.map(|total| (total / count) as u8)
+            sum.map(|total| ((total + all / 2) / all) as u8)
         }
     }
 }
@@ -130,7 +138,7 @@ impl Picture {
     /// Lo mismo, y también con sus puntos si se sabe lo que mide una celda, dejando `margin` libres
     /// alrededor.
     pub fn sharp(image: &Pixels, width: u16, height: u16, cell: Option<CellSize>, margin: u16) -> Self {
-        let sharp = cell.map(|cell| Arc::new(Sharp::new(image, width, height, cell, margin)));
+        let sharp = cell.map(|cell| Arc::new(Sharp::new(image, width, height, cell, margin, Tone::FULL)));
         Self { sharp, ..Self::new(image, width, height, Tone::FULL, false) }
     }
 
@@ -153,6 +161,16 @@ impl Picture {
                     .set_bg(color(cell.back));
             }
         }
+    }
+
+    /// Si en esa celda de la pantalla se ve la imagen, sin nada escrito encima.
+    pub fn is_at(&self, x: u16, y: u16, cell: &ratatui::buffer::Cell) -> bool {
+        let at = usize::from(y) * usize::from(self.width) + usize::from(x);
+        self.cells.get(at).filter(|_| x < self.width).is_some_and(|here| {
+            let color = |[r, g, b]: Rgb| Color::Rgb(r, g, b);
+            cell.symbol() == QUARTERS[usize::from(here.quarters)]
+                && (cell.fg, cell.bg) == (color(here.front), color(here.back))
+        })
     }
 
     /// Le deja el sitio en `area`, donde se pintará después del texto, o la dibuja con caracteres si

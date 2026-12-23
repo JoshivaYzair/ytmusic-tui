@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{animated, cover_at, fill, loading, panel, put, row_style, scroll_by};
+use super::{animated, cover_at, fill, loader, loading, panel, put, row_style, scroll_by};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::layout::Column;
@@ -83,6 +83,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let status = view.list().and_then(|l| status(app, l));
     if app.is_empty() {
         app.page.set(1);
+        if let Some(Load::Loading(_)) = view.list().map(|list| &list.load)
+            && loader::draw(inner, buf, app, "Cargando").is_some()
+        {
+            return;
+        }
         let text = status.unwrap_or_else(|| empty_text(app));
         let width = inner.width.saturating_sub(2);
         for (y, line) in (inner.y..inner.bottom()).zip(wrap(&text, width as usize)) {
@@ -129,7 +134,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     }
     let mut next = list.y;
     let mut whole = 0;
-    for i in (first..app.len()).take(app.appeared(height)) {
+    for i in first..app.len() {
         let place = Rect { y: next, height: tall(i), ..list }.intersection(list);
         if place.is_empty() {
             break;

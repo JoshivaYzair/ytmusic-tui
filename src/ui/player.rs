@@ -5,7 +5,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
-use super::{loading, panel, put};
+use super::{fill, loading, panel, put, volume};
 use crate::app::App;
 use crate::layout::PlayerSize;
 use crate::model::clock;
@@ -30,11 +30,23 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
     }
     let shuffle = if player.queue.is_shuffled() { "sí" } else { "no" };
     let repeat = player.repeat.label();
-    let mut title = format!("{icon} {state} │ Shuffle: {shuffle} │ Repeat: {repeat} │ Vol: {}%", player.volume);
-    if area.width < 66 {
-        title = format!("{icon} {state} │ S:{shuffle} R:{repeat} V:{}%", player.volume);
+    let mut title = format!("{icon} {state} │ Shuffle: {shuffle} │ Repeat: {repeat}");
+    // El volumen va en el mismo borde, a la derecha, si cabe.
+    let meter = volume::width(app) + 2;
+    let fits = |title: &str| title.width() as u16 + 5 + meter <= area.width;
+    if !fits(&title) {
+        title = format!("{icon} {state} │ S:{shuffle} R:{repeat}");
+    }
+    let drawn = fits(&title);
+    if !drawn {
+        title.push_str(&format!(" V:{}%", player.volume));
     }
     let inner = panel(area, buf, app, &title, player.is_playing());
+    if drawn {
+        let at = Rect { x: area.right() - meter - 1, width: meter, height: 1, ..area };
+        fill(at, buf, theme.text());
+        volume::draw(buf, app, (at.x + 1, at.y));
+    }
     let (x, width) = (inner.x + 1, inner.width - 2);
 
     let Some(track) = player.track() else {

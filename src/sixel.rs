@@ -11,17 +11,22 @@ use std::mem;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ratatui::backend::IntoCrossterm;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::crossterm::style::SetBackgroundColor;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Color;
 
-use crate::image::{Pixels, Rgb};
+use crate::image::{Pixels, Rgb, Tone};
 
 /// Lo que se escribe en las celdas que tapa una imagen: un espacio que no se confunde con los demás.
 /// Al quitarla, la terminal recibe otra cosa para esas celdas y borra lo que quedaba.
 pub const UNDER: &str = "\u{a0}";
 /// Lo que se espera a que la terminal conteste. Casi todas lo hacen en pocos milisegundos.
 const PATIENCE: Duration = Duration::from_millis(200);
+
+/// Los que admite Windows Terminal en una imagen.
+const MOST_COLORS: usize = 256;
 
 /// Los puntos que mide una celda, según la terminal.
 pub type CellSize = (u16, u16);
@@ -39,37 +44,41 @@ pub struct Sharp {
 
 impl Sharp {
     /// Encaja la imagen en `width`×`height` celdas, recortando lo que sobra por los lados.
-    pub fn new(image: &Pixels, width: u16, height: u16, cell: CellSize, margin: u16) -> Self {
+    pub fn new(image: &Pixels, width: u16, height: u16, cell: CellSize, margin: u16, tone: Tone) -> Self {
         let side = |cells: u16, cell: u16| usize::from((cells * cell).saturating_sub(2 * margin).max(1));
         let (width, height) = (side(width, cell.0), side(height, cell.1));
         let point = image.scaled(width, height, (width, height));
-        let mut points: Vec<(Rgb, u32)> =
-            (0..width * height).map(|i| (point(i % width, i / width), i as u32)).collect();
-        // Con más colores casi no se nota la diferencia, y ocupa y tarda más.
-        let groups = split(&mut points, (width * height / 96).clamp(24, 128));
-        let mut palette = Vec::with_capacity(groups.len());
-        let mut indexes = vec![0; points.len()];
-        let mut rest = &points[..];
-        for len in groups {
-            let (group, after) = rest.split_at(len);
-            let total = |c: usize| group.iter().map(|(color, _)| u32::from(color[c])).sum::<u32>();
-            group.iter().for_each(|(_, i)| indexes[*i as usize] = palette.len() as u8);
-            palette.push([0, 1, 2].map(|c| (total(c) / len as u32) as u8));
-            rest = after;
+        let colors: Vec<Rgb> = (0..width * height).map(|i| tone.apply(point(i % width, i / width))).collect();
+        // En una imagen pequeña no se notan más colores, y ocupan y tardan más.
+        let most = (colors.len() / 48).clamp(32, MOST_COLORS);
+        let mut palette = split(&mut colors.clone(), most);
+        for _ in 0..2 {
+            improve(&mut palette, &colors);
         }
-        Self { cell, width, margin: margin.into(), palette: palette.into(), points: indexes.into() }
+        let points = spread(&colors, width, &palette);
+        Self { cell, width, margin: margin.into(), palette: palette.into(), points }
     }
 
-    /// Escribe lo que cabe en `area`, desde donde está el cursor.
-    fn encode(&self, area: Rect, out: &mut String) {
-        let height = (self.points.len() / self.width + self.margin).min(usize::from(area.height * self.cell.1));
-        let room = usize::from(area.width * self.cell.0);
-        let (left, top, right) = (self.margin, self.margin, (self.margin + self.width).min(room));
+    /// Escribe donde está el cursor lo que cabe en `area`, a partir de la celda `from` de la imagen.
+    pub fn encode(&self, from: Position, area: Rect, out: &mut String) {
+        let (skip_x, skip_y) = (usize::from(from.x * self.cell.0), usize::from(from.y * self.cell.1));
+        let height = self.points.len() / self.width + self.margin;
+        let height = height.saturating_sub(skip_y).min(usize::from(area.height * self.cell.1));
+        let right = (self.margin + self.width).saturating_sub(skip_x).min(usize::from(area.width * self.cell.0));
+        let (left, top) = (self.margin.saturating_sub(skip_x), self.margin.saturating_sub(skip_y));
+        let line = |y: usize| &self.points[(y + skip_y - self.margin) * self.width..][..self.width];
+        // El color que va en la columna `x` de lo que se escribe.
+        let at = |x: usize| x + skip_x - self.margin;
         // El segundo parámetro, 1: donde no hay color se queda lo que hubiera.
         let _ = write!(out, "\x1bP0;1q\"1;1;{right};{height}");
-        // La paleta, entera y al principio, como hacen los demás: xterm se equivoca si va por partes.
-        for (color, value) in self.palette.iter().enumerate() {
-            let [r, g, b] = value.map(|c| (u32::from(c) * 100 + 127) / 255);
+        // La paleta, al principio, como hacen los demás: xterm se equivoca si va por partes. De un trozo,
+        // solo los colores que tiene.
+        let mut used = [false; 256];
+        for y in top..height {
+            line(y)[at(left)..at(right)].iter().for_each(|color| used[usize::from(*color)] = true);
+        }
+        for (color, value) in self.palette.iter().enumerate().filter(|(color, _)| used[*color]) {
+            let [r, g, b] = value.map(percent);
             let _ = write!(out, "#{color};2;{r};{g};{b}");
         }
         for band in (0..height).step_by(6) {
@@ -78,9 +87,10 @@ impl Sharp {
             }
             // En cada franja de seis puntos de alto se pasa una vez por cada color que tiene.
             let lines = band.max(top)..(band + 6).min(height);
-            let line = |y: usize| &self.points[(y - top) * self.width..][..self.width];
             let mut used = [false; 256];
-            lines.clone().flat_map(line).for_each(|color| used[usize::from(*color)] = true);
+            for y in lines.clone() {
+                line(y)[at(left)..at(right)].iter().for_each(|color| used[usize::from(*color)] = true);
+            }
             let mut first = true;
             for color in (0..self.palette.len()).filter(|color| used[*color]) {
                 if !mem::replace(&mut first, false) {
@@ -88,7 +98,7 @@ impl Sharp {
                 }
                 let _ = write!(out, "#{color}");
                 let bits = |x: usize| {
-                    let set = lines.clone().filter(|y| usize::from(line(*y)[x - left]) == color);
+                    let set = lines.clone().filter(|y| usize::from(line(*y)[at(x)]) == color);
                     set.fold(0u8, |bits, y| bits | 1 << (y - band))
                 };
                 let mut run = (0, left);
@@ -120,13 +130,13 @@ fn repeat(out: &mut String, (bits, len): (u8, usize)) {
     }
 }
 
-/// Ordena los puntos en grupos de colores parecidos, `most` como mucho, y dice cuántos tiene cada
-/// uno: parte una y otra vez por la mitad el que más varía.
-fn split(points: &mut [(Rgb, u32)], most: usize) -> Vec<usize> {
+/// Una paleta de `most` colores como mucho: parte una y otra vez por la mitad el grupo de puntos que
+/// más varía, y se queda con el color medio de cada uno.
+fn split(points: &mut [Rgb], most: usize) -> Vec<Rgb> {
     // Cuánto varía un grupo, en qué color y cuántos puntos tiene.
-    let measure = |group: &[(Rgb, u32)]| {
+    let measure = |group: &[Rgb]| {
         let spread = |c: usize| {
-            let (low, high) = group.iter().fold((255, 0), |(low, high), (p, _)| (p[c].min(low), p[c].max(high)));
+            let (low, high) = group.iter().fold((255, 0), |(low, high), p| (p[c].min(low), p[c].max(high)));
             u32::from(high - low)
         };
         let (widest, c) = [0, 1, 2].map(|c| (spread(c), c)).into_iter().max().unwrap_or_default();
@@ -142,15 +152,108 @@ fn split(points: &mut [(Rgb, u32)], most: usize) -> Vec<usize> {
         }
         let start = groups[..at].iter().map(|(.., len)| len).sum::<usize>();
         let group = &mut points[start..start + len];
-        group.sort_unstable_by_key(|(color, _)| color[c]);
+        group.sort_unstable_by_key(|color| color[c]);
         // Dos puntos del mismo color van al mismo grupo.
-        let middle = group[len / 2].0[c];
-        let below = group.partition_point(|(color, _)| color[c] < middle);
-        let cut = if below > 0 { below } else { group.partition_point(|(color, _)| color[c] <= middle) };
+        let middle = group[len / 2][c];
+        let below = group.partition_point(|color| color[c] < middle);
+        let cut = if below > 0 { below } else { group.partition_point(|color| color[c] <= middle) };
         let (one, other) = group.split_at(cut);
         groups.splice(at..=at, [measure(one), measure(other)]);
     }
-    groups.into_iter().map(|(.., len)| len).collect()
+    let mut rest = &*points;
+    let mean = |(_, _, len): (u64, usize, usize)| {
+        let (group, after) = rest.split_at(len);
+        rest = after;
+        let total = |c: usize| group.iter().map(|color| u32::from(color[c])).sum::<u32>();
+        [0, 1, 2].map(|c| painted((total(c) / len as u32) as u8))
+    };
+    groups.into_iter().map(mean).collect()
+}
+
+/// Lo que de verdad enseña la terminal: en un Sixel, los colores van de 0 a 100.
+fn painted(value: u8) -> u8 {
+    ((percent(value) * 255 + 50) / 100) as u8
+}
+
+fn percent(value: u8) -> u32 {
+    (u32::from(value) * 100 + 127) / 255
+}
+
+/// Mueve cada color de la paleta al medio de los puntos que lo usan.
+fn improve(palette: &mut [Rgb], colors: &[Rgb]) {
+    let mut sums = vec![[0u32; 4]; palette.len()];
+    let mut nearest = Nearest::new(palette);
+    for color in colors {
+        let [r, g, b, count] = &mut sums[usize::from(nearest.to(*color))];
+        *r += u32::from(color[0]);
+        *g += u32::from(color[1]);
+        *b += u32::from(color[2]);
+        *count += 1;
+    }
+    for (color, [r, g, b, count]) in palette.iter_mut().zip(sums).filter(|(_, [.., count])| *count > 0) {
+        *color = [r, g, b].map(|total| painted(((total + count / 2) / count) as u8));
+    }
+}
+
+/// Busca el color más parecido de una paleta, y se acuerda.
+struct Nearest<'a> {
+    palette: &'a [Rgb],
+    /// Uno más que su posición, o 0 si no se ha buscado, por cada color de seis bits por componente.
+    known: Vec<u16>,
+}
+
+impl<'a> Nearest<'a> {
+    fn new(palette: &'a [Rgb]) -> Self {
+        Self { palette, known: vec![0; 1 << 18] }
+    }
+
+    fn to(&mut self, color: Rgb) -> u8 {
+        let [r, g, b] = color.map(|value| usize::from(value >> 2));
+        let known = &mut self.known[r << 12 | g << 6 | b];
+        if *known == 0 {
+            // El del medio de los que comparten sitio.
+            let color = color.map(|value| i32::from(value & !3 | 2));
+            let distance = |other: &Rgb| (0..3).map(|c| (color[c] - i32::from(other[c])).pow(2)).sum::<i32>();
+            let at = (0..self.palette.len()).min_by_key(|i| distance(&self.palette[*i])).unwrap_or_default();
+            *known = at as u16 + 1;
+        }
+        (*known - 1) as u8
+    }
+}
+
+/// Elige el color de cada punto. Lo que se aparta del suyo lo compensan los de al lado: así no se ven
+/// escalones en los degradados.
+/// <https://en.wikipedia.org/wiki/Floyd%E2%80%93Steinberg_dithering>
+fn spread(colors: &[Rgb], width: usize, palette: &[Rgb]) -> Box<[u8]> {
+    /// Cuánto se compensa, de 16: del todo, se ve granulado.
+    const PART: i32 = 12;
+    let mut nearest = Nearest::new(palette);
+    let mut points = vec![0; colors.len()].into_boxed_slice();
+    // Lo que se le debe a cada punto de esta fila y de la siguiente, en 256 partes. Sobra uno a cada
+    // lado para no preguntar si es el último.
+    let mut now = vec![[0i32; 3]; width + 2];
+    let mut next = now.clone();
+    for (y, (row, points)) in colors.chunks_exact(width).zip(points.chunks_exact_mut(width)).enumerate() {
+        // Cada fila va hacia un lado, para que no se vea la dirección.
+        let forward = y % 2 == 0;
+        for i in 0..width {
+            let (x, ahead, behind) =
+                if forward { (i, i + 2, i) } else { (width - 1 - i, width - 1 - i, width + 1 - i) };
+            let wanted = [0, 1, 2].map(|c| (i32::from(row[x][c]) + ((now[x + 1][c] + 128) >> 8)).clamp(0, 255));
+            points[x] = nearest.to(wanted.map(|value| value as u8));
+            let color = palette[usize::from(points[x])];
+            for c in 0..3 {
+                let error = (wanted[c] - i32::from(color[c])) * PART;
+                now[ahead][c] += error * 7;
+                next[behind][c] += error * 3;
+                next[x + 1][c] += error * 5;
+                next[ahead][c] += error;
+            }
+        }
+        mem::swap(&mut now, &mut next);
+        next.fill([0; 3]);
+    }
+    points
 }
 
 /// Una imagen en un sitio de la pantalla.
@@ -179,23 +282,32 @@ impl Screen {
         if wanted.is_empty() && self.shown.is_empty() {
             return Ok(());
         }
-        let is_whole = |placed: &Placed| placed.area.positions().all(|at| buf[at].symbol() == UNDER);
-        let wanted: Vec<_> = wanted
-            .into_iter()
-            .filter(|placed| !placed.area.is_empty() && is_whole(placed))
-            .map(|placed| {
-                let under = buf[placed.area.as_position()].bg;
-                (placed, under)
-            })
-            .collect();
+        // Las que tapa algo escrito, u otra puesta después, no se ven.
+        let is_whole = |i: usize, placed: &Placed| {
+            !wanted[i + 1..].iter().any(|other| other.area.intersects(placed.area))
+                && placed.area.positions().all(|at| buf[at].symbol() == UNDER)
+        };
+        let seen = wanted.iter().enumerate().filter(|(i, placed)| !placed.area.is_empty() && is_whole(*i, placed));
+        let wanted: Vec<_> = seen.map(|(_, placed)| (placed.clone(), buf[placed.area.as_position()].bg)).collect();
         let mut text = String::new();
         for (placed, under) in &wanted {
             let same = |(old, color): &(Placed, Color)| {
                 old.area == placed.area && Arc::ptr_eq(&old.image, &placed.image) && color == under
             };
             if !self.shown.iter().any(same) {
+                // Ratatui no reescribe una celda que tapaba una imagen y ahora tapa otra: lo que asoma de
+                // la de antes hay que borrarlo.
+                let peeks = |(old, _): &(Placed, Color)| old.area != placed.area && old.area.intersects(placed.area);
+                if self.shown.iter().any(peeks) {
+                    let spaces = " ".repeat(placed.area.width.into());
+                    let _ = write!(text, "{}", SetBackgroundColor((*under).into_crossterm()));
+                    for y in placed.area.y..placed.area.bottom() {
+                        let _ = write!(text, "\x1b[{};{}H{spaces}", y + 1, placed.area.x + 1);
+                    }
+                    text.push_str("\x1b[m");
+                }
                 let _ = write!(text, "\x1b[{};{}H", placed.area.y + 1, placed.area.x + 1);
-                placed.image.encode(placed.area, &mut text);
+                placed.image.encode(Position::ORIGIN, placed.area, &mut text);
             }
         }
         self.shown = wanted;
@@ -211,15 +323,22 @@ impl Screen {
 /// Pregunta a la terminal si sabe pintar imágenes y cuánto mide una celda. Hay que hacerlo antes de
 /// empezar a leer el teclado, porque contesta por ahí.
 pub fn ask() -> Option<CellSize> {
+    understand(&question("\x1b[16t")?)
+}
+
+/// Le pregunta algo a la terminal. A lo segundo contestan todas: después ya no hay que esperar más.
+pub fn question(text: &str) -> Option<String> {
     let mut out = io::stdout();
-    // Primero el tamaño: a lo segundo contestan todas, y ya no hay que esperar más.
-    out.write_all(b"\x1b[16t\x1b[c").and_then(|()| out.flush()).ok()?;
+    write!(out, "{text}\x1b[c").and_then(|()| out.flush()).ok()?;
     let (start, mut answer) = (Instant::now(), Vec::new());
-    while !is_complete(&answer) {
+    loop {
+        let text = String::from_utf8_lossy(&answer);
+        if abilities(&text).is_some() {
+            return Some(text.into_owned());
+        }
         let left = PATIENCE.checked_sub(start.elapsed())?;
         listen(left, &mut answer)?;
     }
-    understand(&answer)
 }
 
 /// La respuesta sobre lo que sabe hacer: `ESC [ ? 61 ; 4 ; … c`.
@@ -228,14 +347,9 @@ fn abilities(answer: &str) -> Option<&str> {
     after.split_once('c').map(|(list, _)| list)
 }
 
-fn is_complete(answer: &[u8]) -> bool {
-    abilities(&String::from_utf8_lossy(answer)).is_some()
-}
-
-fn understand(answer: &[u8]) -> Option<CellSize> {
-    let answer = String::from_utf8_lossy(answer);
+fn understand(answer: &str) -> Option<CellSize> {
     // El primero es el modelo; de los demás, el 4 son las imágenes.
-    let sixel = abilities(&answer)?.split(';').skip(1).any(|n| n == "4");
+    let sixel = abilities(answer)?.split(';').skip(1).any(|n| n == "4");
     // Sin saber lo que mide una celda no se puede acertar con el tamaño: `ESC [ 6 ; alto ; ancho t`.
     let (_, after) = answer.split_once("\x1b[6;")?;
     let (height, width) = after.split_once('t')?.0.split_once(';')?;
@@ -344,12 +458,13 @@ mod tests {
     #[test]
     fn what_the_terminal_paints() {
         // Dos celdas de 10×20 con una fila más, y dos puntos libres alrededor.
-        let image = Sharp::new(&squares(), 4, 1, (10, 20), 2);
-        let encoded = |area| {
+        let image = Sharp::new(&squares(), 4, 1, (10, 20), 2, Tone::FULL);
+        let piece = |x, area| {
             let mut text = String::new();
-            image.encode(area, &mut text);
+            image.encode(Position::new(x, 0), area, &mut text);
             paint(&text)
         };
+        let encoded = |area| piece(0, area);
         let points = encoded(Rect::new(0, 0, 4, 1));
         assert_eq!((points[0].len(), points.len()), (38, 18));
         assert!(points[0].iter().chain(&points[1]).all(Option::is_none));
@@ -360,23 +475,48 @@ mod tests {
         let part = encoded(Rect::new(0, 0, 2, 1));
         assert_eq!(part[0].len(), 20);
         assert!(part.iter().zip(&points).all(|(part, line)| part[..] == line[..20]));
+        // Y un trozo del medio.
+        let part = piece(1, Rect::new(0, 0, 2, 1));
+        assert!(part.iter().zip(&points).all(|(part, line)| part[..] == line[10..30]));
     }
 
     #[test]
     fn colors_are_shared_out() {
-        // Más colores que sitios: ningún grupo se queda vacío y no se pierde ningún punto.
-        let mut points: Vec<(Rgb, u32)> = (0..1000).map(|i| ([(i % 256) as u8, (i / 4) as u8, 7], i)).collect();
-        let groups = split(&mut points, 32);
-        assert_eq!((groups.len(), groups.iter().sum::<usize>()), (32, 1000));
-        assert!(!groups.contains(&0));
-        // Con pocos colores, uno para cada uno.
-        let mut points: Vec<(Rgb, u32)> = (0..90).map(|i| ([(i % 3 * 9) as u8; 3], i)).collect();
-        assert_eq!(split(&mut points, 32), [30; 3]);
+        // Más colores que sitios: ninguno se queda sin usar.
+        let mut points: Vec<Rgb> = (0..1000).map(|i| [(i % 256) as u8, (i / 4) as u8, 7]).collect();
+        let colors = points.clone();
+        let mut palette = split(&mut points, 32);
+        assert_eq!(palette.len(), 32);
+        improve(&mut palette, &colors);
+        let points = spread(&colors, 50, &palette);
+        assert!((0..32).all(|color| points.contains(&color)));
+        // Con pocos colores, cada punto tiene el suyo.
+        let colors: Vec<Rgb> = (0..90).map(|i| [painted(i % 3 * 90); 3]).collect();
+        let palette = split(&mut colors.clone(), 32);
+        assert_eq!(palette.len(), 3);
+        let points = spread(&colors, 9, &palette);
+        assert!(points.iter().zip(&colors).all(|(point, color)| palette[usize::from(*point)] == *color));
+    }
+
+    #[test]
+    fn a_gradient_has_no_steps() {
+        // Con pocos colores, la media de cada trozo sigue siendo la del original.
+        let colors: Vec<Rgb> = (0..64 * 32).map(|i| [100 + (i % 64) as u8 / 2; 3]).collect();
+        let palette = split(&mut colors.clone(), 4);
+        let points = spread(&colors, 64, &palette);
+        for start in (0..64).step_by(8) {
+            let part = |of: &dyn Fn(usize) -> u8| {
+                let all = (0..64 * 32).filter(|i| (start..start + 8).contains(&(i % 64)));
+                all.map(|i| u32::from(of(i))).sum::<u32>() / 256
+            };
+            let (wanted, got) = (part(&|i| colors[i][0]), part(&|i| palette[usize::from(points[i])][0]));
+            assert!(wanted.abs_diff(got) <= 2, "{start}: {wanted} y {got}");
+        }
     }
 
     #[test]
     fn only_what_changes_is_sent() {
-        let sharp = || Arc::new(Sharp::new(&squares(), 4, 2, (10, 20), 0));
+        let sharp = || Arc::new(Sharp::new(&squares(), 4, 2, (10, 20), 0, Tone::FULL));
         let (one, other) = (sharp(), sharp());
         let area = Rect::new(3, 1, 4, 2);
         let screen = |under: Color, covered: bool| {
@@ -407,6 +547,25 @@ mod tests {
         assert_ne!(sent(&screen(Color::Black, false), Some(&other)), "");
         assert_eq!(sent(&plain, None), "");
         assert_ne!(sent(&plain, Some(&other)), "");
+        // Una grande encima la tapa entera. Al quitarla vuelve, sin lo que asomaría por los bordes.
+        let large = Placed { area: Rect::new(2, 0, 8, 5), image: one.clone() };
+        let mut covered = plain.clone();
+        large.area.positions().for_each(|at| {
+            covered[at].set_symbol(UNDER);
+        });
+        let small = Placed { area, image: other.clone() };
+        let mut update = |buf: &Buffer, wanted: &[&Placed]| {
+            let mut out = Vec::new();
+            shown.update(buf, wanted.iter().map(|placed| (*placed).clone()).collect(), &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(update(&covered, &[&small, &large]).matches("\x1bP").count(), 1);
+        let back = update(&plain, &[&small]);
+        assert!(back.contains("\x1b[2;4H    \x1b[3;4H    \x1b[m") && back.contains("\x1bP"), "{back:?}");
+        let mut sent = |buf: &Buffer, image: Option<&Arc<Sharp>>| {
+            let image = image.map(|image| Placed { area, image: image.clone() });
+            update(buf, &image.iter().collect::<Vec<_>>())
+        };
         // Al cambiar de tamaño, la terminal lo borra todo.
         let mut wider = plain.clone();
         wider.resize(Rect::new(0, 0, 10, 6));
@@ -416,14 +575,14 @@ mod tests {
     #[test]
     fn answers_of_the_terminals() {
         // Windows Terminal, xterm sin permiso para decir el tamaño y la consola de Windows 10.
-        let terminal = b"\x1b[6;20;10t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42;52c";
+        let terminal = "\x1b[6;20;10t\x1b[?61;4;6;7;14;21;22;23;24;28;32;42;52c";
         assert_eq!(understand(terminal), Some((10, 20)));
-        assert_eq!(understand(b"\x1b[?63;1;2;4;6;9;15;16;22;28c"), None);
-        assert_eq!(understand(b"\x1b[?1;0c"), None);
+        assert_eq!(understand("\x1b[?63;1;2;4;6;9;15;16;22;28c"), None);
+        assert_eq!(understand("\x1b[?1;0c"), None);
         // El 4 de delante es el modelo, y un 64 no es un 4.
-        assert_eq!(understand(b"\x1b[6;20;10t\x1b[?4;6;64c"), None);
-        assert_eq!(understand(b"\x1b[6;0;0t\x1b[?61;4c"), None);
-        assert!(!is_complete(&terminal[..30]) && is_complete(terminal));
+        assert_eq!(understand("\x1b[6;20;10t\x1b[?4;6;64c"), None);
+        assert_eq!(understand("\x1b[6;0;0t\x1b[?61;4c"), None);
+        assert!(abilities(&terminal[..30]).is_none() && abilities(terminal).is_some());
     }
 
     /// La consola entrega la respuesta como teclas, y no se come las de después.

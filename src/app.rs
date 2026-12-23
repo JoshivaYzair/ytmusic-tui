@@ -1,36 +1,46 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
 mod account;
+mod gallery;
 mod look;
 mod pictures;
+mod scene;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
 
 use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::audio;
-use crate::config::{Config, Font, Setting};
+use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
 use crate::layout::Row;
 use crate::library::Library;
 use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
 use crate::spectrum::Spectrum;
+use crate::ui::Stage;
+use crate::window::Place;
 use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request, is_group};
 pub use account::{Choice, Connect, Step};
-pub use look::Look;
+pub use gallery::Choose;
+pub use look::{Look, Moment};
 pub use pictures::Pictures;
+use scene::Backdrop;
 
 const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
 const MAX_TEXT: usize = 100;
 const MAX_PATH: usize = 260;
+/// Lo que se ve el volumen en grande después de cambiarlo.
+const VOLUME_SHOWN: Duration = Duration::from_millis(1200);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -221,8 +231,12 @@ pub enum Dialog {
     Confirm { title: &'static str, question: String, accept: &'static str, what: Confirmed },
     /// Los pasos para conectar la cuenta.
     Connect(Connect),
-    /// El menú de personalizar.
-    Look { selected: usize, offset: Cell<usize> },
+    /// El menú de personalizar, con la fila elegida.
+    Look { look: Look, offset: Cell<usize> },
+    /// Elegir la imagen de fondo.
+    Gallery { selected: usize, offset: Cell<usize> },
+    /// La portada de lo que suena, en grande.
+    Cover,
     /// Los colores del tema.
     Colors { selected: usize, offset: Cell<usize> },
     /// Algo que no cabe en un aviso.
@@ -255,6 +269,20 @@ pub enum Naming {
 pub enum Confirmed {
     Delete(Playlist),
     Disconnect,
+    /// Abrir la aplicación en su propia ventana.
+    Window,
+}
+
+/// Lo que identifica lo que hay en pantalla, para saber cuándo cambia.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub view: u64,
+    pub tab: usize,
+    /// Está cargando y todavía no hay nada que enseñar.
+    pub loading: bool,
+    pub dialog: u64,
+    pub song: u64,
+    pub theme: u64,
 }
 
 /// Texto de un cuadro; el cursor cuenta caracteres, no bytes.
@@ -325,14 +353,25 @@ pub struct App {
     pub quit: bool,
     /// El archivo que el bucle principal abre en un editor.
     pub edit: Option<PathBuf>,
-    /// El tipo de letra que tiene que poner el bucle principal.
-    pub font: Option<Font>,
-    /// Está en una ventana en la que se puede elegir la letra; lo dice `main`.
-    pub own_window: bool,
+    /// En qué ventana está; lo dice `main`.
+    pub place: Place,
+    /// El bucle principal tiene que poner al día la ventana propia.
+    pub restyle: bool,
     /// Hay que cerrar y abrir la aplicación en su propia ventana.
     pub reopen: bool,
-    /// El último que se le ha pedido.
-    asked_font: Font,
+    /// Hay que quitar el perfil de la ventana propia.
+    pub forget: bool,
+    /// Hay que preguntar por una imagen del equipo.
+    pub browse: bool,
+    /// Las imágenes que se ofrecen en la galería.
+    gallery: Vec<String>,
+    /// Lo que se mueve al pasar de una cosa a otra.
+    pub stage: RefCell<Stage>,
+    /// El cuadro abierto; lo dice el dibujo.
+    pub dialog_area: Cell<Rect>,
+    backdrop: Backdrop,
+    /// Hasta cuándo se ve el volumen en grande.
+    volume_until: Option<Instant>,
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
     pub spectrum: Option<Spectrum>,
     pub pictures: Pictures,
@@ -343,8 +382,6 @@ pub struct App {
     /// Fotogramas de las animaciones hasta ahora, y cuándo fue el último.
     pub frame: usize,
     ticked: Option<Instant>,
-    /// En cuál se abrió la lista que se ve.
-    born: usize,
     /// En cuál empezó la canción que suena, y cuál es.
     song_frame: usize,
     song: Option<Box<str>>,
@@ -368,11 +405,17 @@ impl App {
         let mut app = Self {
             player: Player::new(&config.player),
             spectrum: config.visualizer.enabled.then(Spectrum::default),
+            place: Place::default(),
             // Aunque sea la de siempre: el ejecutable puede haber cambiado de carpeta.
-            font: Some(config.font.clone()),
-            own_window: false,
+            restyle: true,
             reopen: false,
-            asked_font: config.font.clone(),
+            forget: false,
+            browse: false,
+            gallery: Vec::new(),
+            stage: RefCell::default(),
+            dialog_area: Cell::default(),
+            backdrop: Backdrop::default(),
+            volume_until: None,
             config,
             focus: Focus::Sidebar,
             side: 0,
@@ -391,7 +434,6 @@ impl App {
             lively: Cell::new(false),
             frame: 0,
             ticked: None,
-            born: 0,
             song_frame: 0,
             song: None,
             outbox: Vec::new(),
@@ -402,6 +444,7 @@ impl App {
             mine: None,
             last_id: 0,
         };
+        app.set_scene(false);
         app.open_section(Section::Home);
         app
     }
@@ -475,6 +518,7 @@ impl App {
                     match what {
                         Naming::Theme => self.open_look(Look::NewTheme),
                         Naming::Color(part) => self.open_colors(*part),
+                        Naming::Value(Look::Background) => self.open_gallery(),
                         Naming::Value(look) => self.open_look(*look),
                         _ => {}
                     }
@@ -511,8 +555,18 @@ impl App {
                     _ => move_in(selected, choices.len(), action),
                 }
             }
-            Dialog::Look { selected, .. } => {
-                if !self.look_key(selected, ev, action) {
+            Dialog::Look { look, .. } => {
+                let before = look.place().0;
+                if !self.look_key(look, ev, action) {
+                    return true;
+                }
+                // Otro grupo empieza por arriba.
+                if look.place().0 != before {
+                    dialog = Dialog::Look { look: *look, offset: Cell::new(0) };
+                }
+            }
+            Dialog::Gallery { selected, .. } => {
+                if !self.gallery_key(selected, ev, action) {
                     return true;
                 }
             }
@@ -521,6 +575,34 @@ impl App {
                     return true;
                 }
             }
+            Dialog::Cover => match action {
+                Some(Action::Back | Action::Select | Action::FullCover) => return true,
+                // Aquí no hay ninguna lista.
+                Some(Action::Up | Action::Down | Action::PageUp | Action::PageDown) => {}
+                Some(Action::First | Action::Last | Action::SwitchPanel) => {}
+                Some(action) => {
+                    self.act(action, now);
+                    // Lo que abre otra cosa la cierra; con lo demás se sigue viendo.
+                    let stays = [
+                        Action::PlayPause,
+                        Action::Next,
+                        Action::Previous,
+                        Action::SeekBack,
+                        Action::SeekForward,
+                        Action::VolumeUp,
+                        Action::VolumeDown,
+                        Action::Shuffle,
+                        Action::Repeat,
+                        Action::Like,
+                        Action::Visualizer,
+                        Action::Theme,
+                    ];
+                    if self.dialog.is_some() || !stays.contains(&action) {
+                        return true;
+                    }
+                }
+                None => {}
+            },
             Dialog::Message { .. } => {
                 if matches!(action, Some(Action::Back | Action::Select)) {
                     return true;
@@ -532,6 +614,7 @@ impl App {
                     match what {
                         Confirmed::Delete(playlist) => self.delete(playlist),
                         Confirmed::Disconnect => self.disconnect(),
+                        Confirmed::Window => self.open_window(),
                     }
                     return true;
                 }
@@ -561,7 +644,9 @@ impl App {
             Action::Search => self.open_section(Section::Search),
             // Sin esto, el atajo parecería no funcionar.
             Action::PlayPause | Action::Next | Action::Previous if self.player.queue.is_empty() => self.nothing_plays(),
-            Action::SeekBack | Action::SeekForward if self.player.track().is_none() => self.nothing_plays(),
+            Action::SeekBack | Action::SeekForward | Action::FullCover if self.player.track().is_none() => {
+                self.nothing_plays();
+            }
             Action::PlayPause => self.player.toggle(now),
             Action::Next => self.player.next(),
             Action::Previous => self.player.previous(now),
@@ -569,7 +654,11 @@ impl App {
             Action::SeekForward => self.player.seek(true, now),
             Action::VolumeUp | Action::VolumeDown => {
                 self.player.change_volume(action == Action::VolumeUp);
-                self.notice = Some(format!("Volumen: {}%", self.player.volume));
+                if self.config.volume.popup {
+                    self.volume_until = Some(now + VOLUME_SHOWN);
+                } else {
+                    self.notice = Some(format!("Volumen: {}%", self.player.volume));
+                }
             }
             Action::Shuffle => {
                 let on = !self.player.queue.is_shuffled();
@@ -586,6 +675,7 @@ impl App {
             Action::QueueShow => self.show_queue(),
             Action::Save => self.save(),
             Action::Rename => self.rename(),
+            Action::FullCover => self.dialog = Some(Dialog::Cover),
             Action::Visualizer => self.toggle_spectrum(),
             Action::Theme => self.change_theme(true),
             Action::Customize => self.customize(),
@@ -617,8 +707,58 @@ impl App {
 
     /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada; `None`, nunca.
     pub fn next_update(&self, now: Instant) -> Option<Duration> {
-        let all = [self.player.next_update(now), self.next_frame(now), self.next_tick(now), self.next_background(now)];
+        let volume = self.volume_until.and_then(|until| until.checked_duration_since(now)).filter(|w| !w.is_zero());
+        let all = [
+            self.player.next_update(now),
+            self.next_frame(now),
+            self.next_tick(now),
+            self.next_background(now),
+            self.next_scene(now),
+            self.next_transition(now),
+            volume,
+        ];
         all.into_iter().flatten().min()
+    }
+
+    /// Si se ve el volumen en grande.
+    pub fn shows_volume(&self, now: Instant) -> bool {
+        self.volume_until.is_some_and(|until| now < until)
+    }
+
+    fn next_transition(&self, now: Instant) -> Option<Duration> {
+        self.stage.borrow().next(self.config.transitions.fps, now)
+    }
+
+    /// Si se está pasando de una cosa a otra.
+    pub fn is_changing(&self) -> bool {
+        self.stage.borrow().moving().next().is_some()
+    }
+
+    /// Lo que hay en pantalla.
+    pub fn shown(&self) -> Shown {
+        let hash = |write: &dyn Fn(&mut DefaultHasher)| {
+            let mut hasher = DefaultHasher::new();
+            write(&mut hasher);
+            hasher.finish()
+        };
+        let view = self.view();
+        let (query, tab) = match &view.content {
+            Content::Search { query, tab, .. } => (&**query, *tab),
+            _ => ("", 0),
+        };
+        Shown {
+            view: hash(&|h| (self.views.len(), &view.title, query).hash(h)),
+            tab,
+            loading: self.is_empty() && view.list().is_some_and(|l| matches!(l.load, Load::Loading(_))),
+            dialog: hash(&|h| {
+                self.dialog.as_ref().map(std::mem::discriminant).hash(h);
+                if let Some(Dialog::Look { look, .. }) = &self.dialog {
+                    look.place().0.hash(h);
+                }
+            }),
+            song: hash(&|h| self.player.track().map(|track| &track.id).hash(h)),
+            theme: hash(&|h| self.config.theme.name.hash(h)),
+        }
     }
 
     /// Las barras se mueven mientras suena algo y, después, hasta que han bajado.
@@ -630,7 +770,8 @@ impl App {
 
     /// Si hay algo en pantalla que se dibuja muchas veces por segundo.
     pub fn is_moving(&self, now: Instant) -> bool {
-        self.next_frame(now).is_some() || self.next_tick(now).is_some()
+        let next = [self.next_frame(now), self.next_tick(now), self.next_scene(now), self.next_transition(now)];
+        next.iter().any(Option::is_some)
     }
 
     /// Calcula los fotogramas que ya tocan. `listen` da el sonido y sus muestras por segundo, para
@@ -641,8 +782,8 @@ impl App {
             let period = Duration::from_secs(1) / self.config.visualizer.fps;
             spectrum.update(self.room.get(), period, now, listen);
         }
-        // Los tres, aunque ya se sepa que hay que dibujar.
-        self.tick(now) | self.move_background(now) | due
+        // Todos, aunque ya se sepa que hay que dibujar.
+        self.tick(now) | self.move_background(now) | self.move_scene(now) | due
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
@@ -710,10 +851,6 @@ impl App {
                 _ => None,
             };
             if let Some(list) = list {
-                // Lo que se añade al final de una lista ya empezada no la hace aparecer otra vez.
-                if list.items.is_empty() && depth == 0 {
-                    self.born = self.frame;
-                }
                 let for_you = matches!(list.request, Request::ForYou { .. });
                 if let Ok(page) = &mut reply.result
                     && for_you
@@ -800,7 +937,6 @@ impl App {
             self.views.remove(1);
         }
         self.views.push(view);
-        self.born = self.frame;
         self.focus = Focus::Content;
     }
 
@@ -837,7 +973,6 @@ impl App {
         let focus = if self.views.is_empty() { Focus::Sidebar } else { Focus::Content };
         self.views.clear();
         self.views.push(View::new(title, content));
-        self.born = self.frame;
         self.view_mut().skip_headings(true);
         self.side = index;
         self.focus = focus;
@@ -959,7 +1094,6 @@ impl App {
             let more = *tab != 0;
             view.selected = 0;
             view.offset.set(0);
-            self.born = self.frame;
             if more {
                 if matches!(self.view().list(), Some(List { load: Load::Waiting, .. })) {
                     self.load();
@@ -1207,7 +1341,11 @@ impl App {
             }
             Naming::Value(look) => {
                 self.write(*look, name)?;
-                self.open_look(*look);
+                if *look == Look::Background {
+                    self.open_gallery()
+                } else {
+                    self.open_look(*look)
+                }
                 return Ok(());
             }
             _ => {}
