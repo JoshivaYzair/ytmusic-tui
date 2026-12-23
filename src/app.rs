@@ -1,10 +1,11 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
 mod account;
+mod look;
 
 use std::cell::Cell;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,12 +15,14 @@ use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::audio;
 use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
+use crate::layout::Row;
 use crate::library::Library;
 use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
 use crate::spectrum::Spectrum;
 use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request};
 pub use account::{Choice, Connect, Step};
+pub use look::Look;
 
 const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
@@ -212,6 +215,12 @@ pub enum Dialog {
     Confirm { title: &'static str, question: String, accept: &'static str, what: Confirmed },
     /// Los pasos para conectar la cuenta.
     Connect(Connect),
+    /// El menú de personalizar.
+    Look { selected: usize, offset: Cell<usize> },
+    /// Los colores del tema.
+    Colors { selected: usize, offset: Cell<usize> },
+    /// Algo que no cabe en un aviso.
+    Message { title: &'static str, text: String },
 }
 
 /// Una playlist que se puede cambiar.
@@ -228,6 +237,10 @@ pub enum Naming {
     New,
     NewInAccount,
     Rename(Playlist),
+    /// Un tema propio.
+    Theme,
+    /// Un color, por su posición en `theme::PARTS`.
+    Color(usize),
 }
 
 #[derive(Debug)]
@@ -302,12 +315,22 @@ pub struct App {
     /// Filas que caben en la lista; la fija el dibujo y la usa el avance por páginas.
     pub page: Cell<usize>,
     pub quit: bool,
-    /// Opciones cambiadas con el teclado que el bucle principal guarda en el archivo.
-    pub unsaved: Vec<Setting>,
+    /// El archivo que el bucle principal abre en un editor.
+    pub edit: Option<PathBuf>,
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
     pub spectrum: Option<Spectrum>,
     /// Barras del visualizador que caben en pantalla; las fija el dibujo.
     pub room: Cell<usize>,
+    /// Si en la pantalla se mueve algo; lo dice el dibujo.
+    pub lively: Cell<bool>,
+    /// Fotogramas de las animaciones hasta ahora, y cuándo fue el último.
+    pub frame: usize,
+    ticked: Option<Instant>,
+    /// En cuál se abrió la lista que se ve.
+    born: usize,
+    /// En cuál empezó la canción que suena, y cuál es.
+    song_frame: usize,
+    song: Option<Box<str>>,
     /// Peticiones que el bucle principal manda al hilo de red.
     pub outbox: Vec<Job>,
     /// Si hay una cuenta conectada.
@@ -340,8 +363,14 @@ impl App {
             notice: None,
             page: Cell::new(1),
             quit: false,
-            unsaved: Vec::new(),
+            edit: None,
             room: Cell::new(0),
+            lively: Cell::new(false),
+            frame: 0,
+            ticked: None,
+            born: 0,
+            song_frame: 0,
+            song: None,
             outbox: Vec::new(),
             account: false,
             accounts: Vec::new(),
@@ -419,7 +448,14 @@ impl App {
                 None => {}
             },
             Dialog::Name { input, what, track } => match ev.code {
-                KeyCode::Esc => return true,
+                KeyCode::Esc => {
+                    match what {
+                        Naming::Theme => self.open_look(Look::NewTheme),
+                        Naming::Color(part) => self.open_colors(*part),
+                        _ => {}
+                    }
+                    return true;
+                }
                 KeyCode::Enter => {
                     let name = input.text.trim().to_owned();
                     if let Err(why) = self.name(&name, what, track.as_ref()) {
@@ -437,10 +473,6 @@ impl App {
                 let choices = self.choices();
                 let last = choices.len() - 1;
                 match action {
-                    Some(Action::Up) => *selected = selected.saturating_sub(1),
-                    Some(Action::Down) => *selected = (*selected + 1).min(last),
-                    Some(Action::First | Action::PageUp) => *selected = 0,
-                    Some(Action::Last | Action::PageDown) => *selected = last,
                     Some(Action::Back) => return true,
                     Some(Action::Select) => {
                         let track = track.clone();
@@ -451,7 +483,22 @@ impl App {
                         }
                         return true;
                     }
-                    _ => {}
+                    _ => move_in(selected, choices.len(), action),
+                }
+            }
+            Dialog::Look { selected, .. } => {
+                if !self.look_key(selected, ev, action) {
+                    return true;
+                }
+            }
+            Dialog::Colors { selected, .. } => {
+                if !self.colors_key(selected, ev, action) {
+                    return true;
+                }
+            }
+            Dialog::Message { .. } => {
+                if matches!(action, Some(Action::Back | Action::Select)) {
+                    return true;
                 }
             }
             Dialog::Confirm { what, .. } => match action {
@@ -515,7 +562,8 @@ impl App {
             Action::Save => self.save(),
             Action::Rename => self.rename(),
             Action::Visualizer => self.toggle_spectrum(),
-            Action::Theme => self.next_theme(),
+            Action::Theme => self.change_theme(true),
+            Action::Customize => self.customize(),
             Action::Help => self.dialog = Some(Dialog::Help(Cell::new(0))),
             Action::Quit => self.quit = true,
         }
@@ -528,29 +576,23 @@ impl App {
         self.notice = Some(format!("No hay nada que reproducir: elige una canción y pulsa {select}"));
     }
 
-    fn next_theme(&mut self) {
-        self.config.next_theme();
-        let name = self.config.theme.name;
-        let own = if self.config.colors.is_empty() { "" } else { " (con los colores de tu configuración)" };
-        self.notice = Some(format!("Tema: {name}{own}"));
-        self.unsaved.push(Setting { section: "theme", key: "name", value: format!("\"{name}\"") });
-    }
-
     fn toggle_spectrum(&mut self) {
         let on = self.spectrum.is_none();
-        self.spectrum = on.then(Spectrum::default);
+        self.configure(&Setting::new("visualizer", "enabled", on.to_string()));
         let state = match (on, self.room.get()) {
             (false, _) => "no",
+            (true, 0) if !self.config.layout.rows.contains(&Row::Visualizer) => {
+                "sí, pero tu disposición de la pantalla no lo incluye"
+            }
             (true, 0) => "sí, pero hace falta una ventana más alta para verlo",
             (true, _) => "sí",
         };
-        self.notice = Some(format!("Visualizador: {state}"));
-        self.unsaved.push(Setting { section: "visualizer", key: "enabled", value: on.to_string() });
+        self.notice.get_or_insert(format!("Visualizador: {state}"));
     }
 
     /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada; `None`, nunca.
     pub fn next_update(&self, now: Instant) -> Option<Duration> {
-        [self.player.next_update(now), self.next_frame(now)].into_iter().flatten().min()
+        [self.player.next_update(now), self.next_frame(now), self.next_tick(now)].into_iter().flatten().min()
     }
 
     /// Las barras se mueven mientras suena algo y, después, hasta que han bajado.
@@ -560,14 +602,14 @@ impl App {
         moving.then(|| spectrum.next_frame(Duration::from_secs(1) / self.config.visualizer.fps, now))
     }
 
-    /// Calcula el fotograma del visualizador si ya toca. `listen` da el sonido y sus muestras
-    /// por segundo. Devuelve si hay algo que volver a dibujar.
+    /// Calcula los fotogramas que ya tocan. `listen` da el sonido y sus muestras por segundo, para
+    /// el visualizador. Devuelve si hay algo que volver a dibujar.
     pub fn animate(&mut self, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) -> bool {
         let due = self.next_frame(now).is_some_and(|wait| wait.is_zero());
         if let Some(spectrum) = self.spectrum.as_mut().filter(|_| due) {
             spectrum.update(self.room.get(), now, listen);
         }
-        due
+        self.tick(now) || due
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
@@ -635,6 +677,10 @@ impl App {
                 _ => None,
             };
             if let Some(list) = list {
+                // Lo que se añade al final de una lista ya empezada no la hace aparecer otra vez.
+                if list.items.is_empty() && depth == 0 {
+                    self.born = self.frame;
+                }
                 list.receive(reply.result);
                 view.skip_headings(true);
                 return depth == 0;
@@ -711,6 +757,7 @@ impl App {
             self.views.remove(1);
         }
         self.views.push(view);
+        self.born = self.frame;
         self.focus = Focus::Content;
     }
 
@@ -747,6 +794,7 @@ impl App {
         let focus = if self.views.is_empty() { Focus::Sidebar } else { Focus::Content };
         self.views.clear();
         self.views.push(View::new(title, content));
+        self.born = self.frame;
         self.view_mut().skip_headings(true);
         self.side = index;
         self.focus = focus;
@@ -862,6 +910,7 @@ impl App {
             let more = *tab != 0;
             view.selected = 0;
             view.offset.set(0);
+            self.born = self.frame;
             if more {
                 if matches!(self.view().list(), Some(List { load: Load::Waiting, .. })) {
                     self.load();
@@ -1090,18 +1139,29 @@ impl App {
     fn ask_name(&mut self, what: Naming, track: Option<Arc<Track>>) {
         let input = match &what {
             Naming::Rename(playlist) => Input::new(&self.playlist_name(playlist)),
+            Naming::Color(part) => Input::new(&self.config.theme.values[*part]),
             _ => Input::default(),
         };
         self.dialog = Some(Dialog::Name { input, what, track });
     }
 
-    /// Crea una playlist, con una canción si se da, o cambia el nombre de otra.
+    /// Hace lo que necesitaba el texto: crear una playlist, con una canción si se da, cambiar el
+    /// nombre de otra, crear un tema o cambiar un color.
     fn name(&mut self, name: &str, what: &Naming, track: Option<&Arc<Track>>) -> Result<(), String> {
+        match what {
+            Naming::Theme => return self.create_theme(name),
+            Naming::Color(part) => {
+                self.paint(*part, name)?;
+                self.open_colors(*part);
+                return Ok(());
+            }
+            _ => {}
+        }
         if name.is_empty() {
             return Err("Escribe un nombre para la playlist".into());
         }
         let rename = match what {
-            Naming::New => None,
+            Naming::New | Naming::Theme | Naming::Color(_) => None,
             Naming::Rename(Playlist::Pc(id)) => Some(*id),
             Naming::NewInAccount => {
                 self.ask(Change::Create { name: name.into(), track: track.cloned() });
@@ -1149,6 +1209,17 @@ impl App {
         if let Err(e) = self.library.played(&track) {
             self.notice = Some(format!("No se ha podido guardar el historial: {e}"));
         }
+    }
+}
+
+/// Mueve la selección de un cuadro con `len` filas.
+fn move_in(selected: &mut usize, len: usize, action: Option<Action>) {
+    match action {
+        Some(Action::Up) => *selected = selected.saturating_sub(1),
+        Some(Action::Down) => *selected = (*selected + 1).min(len - 1),
+        Some(Action::First | Action::PageUp) => *selected = 0,
+        Some(Action::Last | Action::PageDown) => *selected = len - 1,
+        _ => {}
     }
 }
 

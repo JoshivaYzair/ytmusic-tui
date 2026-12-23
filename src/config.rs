@@ -1,39 +1,35 @@
 //! Configuración en TOML. Los valores por defecto son `config/default.toml`, incluido en
-//! el ejecutable; el archivo del usuario se superpone a ellos.
+//! el ejecutable; encima van los del tema elegido y, encima de todo, los del archivo de la persona.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
-use ratatui::style::Color;
 use serde::Deserialize;
 use toml::{Table, Value};
 
 use crate::keys::{Action, Key, KeyMap};
+use crate::layout::{Animations, Bars, Layout, Symbols};
 use crate::player::Repeat;
-use crate::theme::{Colors, Theme};
+use crate::theme::{self, BUILT_IN, Theme};
 
 pub const DEFAULT: &str = include_str!("../config/default.toml");
+
+/// Las secciones que puede llevar un tema: todo lo que es aspecto.
+const LOOK: [&str; 5] = ["theme", "layout", "symbols", "animations", "visualizer"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
-    theme: RawTheme,
+    theme: Table,
+    layout: Layout,
+    symbols: Symbols,
+    animations: Animations,
     ui: Ui,
     player: Player,
     audio: Audio,
     visualizer: Visualizer,
     cache: Cache,
     keys: Table,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawTheme {
-    name: String,
-    background: Option<String>,
-    text: Option<String>,
-    dim: Option<String>,
-    accent: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,7 +67,10 @@ pub struct Audio {
 #[serde(deny_unknown_fields)]
 pub struct Visualizer {
     pub enabled: bool,
+    pub style: Bars,
     pub height: u16,
+    pub bar_width: u16,
+    pub bar_gap: u16,
     pub fps: u32,
 }
 
@@ -84,65 +83,61 @@ pub struct Cache {
 #[derive(Debug)]
 pub struct Config {
     pub theme: Theme,
-    pub colors: Colors,
+    pub layout: Layout,
+    pub symbols: Symbols,
+    pub animations: Animations,
     pub ui: Ui,
     pub player: Player,
     pub audio: Audio,
     pub visualizer: Visualizer,
     pub cache: Cache,
     pub keys: KeyMap,
+    /// El archivo; sin él, los cambios duran hasta cerrar la aplicación.
+    path: Option<PathBuf>,
+    /// Los cambios sobre los valores por defecto que se están usando.
+    text: String,
+    /// Lo último que se leyó de cada archivo, para saber si han cambiado: el de configuración y
+    /// después los de los temas que se usan, empezando por el elegido.
+    read: Vec<(PathBuf, String)>,
 }
 
 impl Config {
     /// `user` son los cambios sobre los valores por defecto; vacío, solo estos.
     pub fn parse(user: &str) -> Result<Self, String> {
+        Self::build(user.into(), None)
+    }
+
+    fn build(text: String, path: Option<&Path>) -> Result<Self, String> {
+        // Cada error dice de qué archivo es.
+        let here = |e: String| path.map_or(e.clone(), |path| format!("{}: {e}", short(path)));
         let mut table: Table = DEFAULT.parse().map_err(|e| format!("default.toml: {e}"))?;
-        let mut user: Table = user.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        let mut user = parse_toml(&text).map_err(here)?;
         // La versión 0.1 escribía esta opción, que nunca llegó a usarse.
         if let Some(Value::Table(cache)) = user.get_mut("cache") {
             cache.remove("max_mb");
         }
+        let chosen = |table: &Table| Some(table.get("theme")?.get("name")?.as_str()?.to_owned());
+        let name = chosen(&user).or_else(|| chosen(&table)).unwrap_or_default();
+        let mut read: Vec<_> = path.iter().map(|path| (path.to_path_buf(), text.clone())).collect();
+        add_theme(&mut table, &name, path, path, &mut read)?;
+        // Las teclas de la persona mandan sobre las de las acciones que no ha tocado.
+        let keys = user.get("keys").and_then(Value::as_table).cloned().unwrap_or_default();
         merge(&mut table, user);
-        let raw: Raw = table.try_into().map_err(|e: toml::de::Error| e.to_string())?;
-
-        let color = |name: &str, text: &Option<String>| {
-            let parse =
-                |t: &String| t.parse::<Color>().map_err(|_| format!("theme.{name}: color desconocido: \"{t}\""));
-            text.as_ref().map(parse).transpose()
-        };
-        let colors = Colors {
-            background: color("background", &raw.theme.background)?,
-            text: color("text", &raw.theme.text)?,
-            dim: color("dim", &raw.theme.dim)?,
-            accent: color("accent", &raw.theme.accent)?,
-        };
-        let theme = Theme::find(&raw.theme.name).ok_or_else(|| {
-            let names = Theme::ALL.map(|t| t.name).join(", ");
-            format!("theme.name: tema desconocido: \"{}\". Hay: {names}", raw.theme.name)
-        })?;
-        let (p, v) = (&raw.player, &raw.visualizer);
-        for (name, ok, range) in [
-            ("player.initial_volume", p.initial_volume <= 100, "0-100"),
-            ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
-            ("player.seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),
-            ("player.refresh_ms", (250..=5000).contains(&p.refresh_ms), "250-5000"),
-            ("visualizer.height", (2..=20).contains(&v.height), "2-20"),
-            ("visualizer.fps", (5..=60).contains(&v.fps), "5-60"),
-            ("cache.pages", raw.cache.pages <= 200, "0-200"),
-        ] {
-            if !ok {
-                return Err(format!("{name}: debe estar entre {range}"));
-            }
-        }
+        let (raw, theme) = check(table).map_err(here)?;
         Ok(Self {
-            theme: theme.with(&colors),
-            colors,
-            keys: key_map(&raw.keys)?,
+            theme,
+            keys: key_map(&raw.keys, &keys).map_err(here)?,
+            layout: raw.layout,
+            symbols: raw.symbols,
+            animations: raw.animations,
             ui: raw.ui,
             player: raw.player,
             audio: raw.audio,
             visualizer: raw.visualizer,
             cache: raw.cache,
+            path: path.map(Path::to_owned),
+            text,
+            read,
         })
     }
 
@@ -151,75 +146,315 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = match read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Some(dir) = path.parent() {
-                    let _ = fs::create_dir_all(dir).and_then(|()| fs::write(path, template()));
-                }
-                String::new()
+                let create = |dir| fs::create_dir_all(dir).and_then(|()| fs::write(path, template()));
+                if path.parent().is_some_and(|dir| create(dir).is_ok()) { template() } else { String::new() }
             }
-            text => text.map_err(|e| format!("{}: {e}", path.display()))?,
+            text => text.map_err(|e| format!("{}: {e}", short(path)))?,
         };
-        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+        Self::build(text, Some(path))
     }
 
-    pub fn next_theme(&mut self) {
-        self.theme = self.theme.next().with(&self.colors);
+    /// Los valores por defecto, mientras el archivo tenga un error. No se escribe en él.
+    pub fn without(path: &Path) -> Result<Self, String> {
+        Self::build(String::new(), Some(path))
+    }
+
+    /// Vuelve a leer los archivos si alguno ha cambiado. `None`: siguen igual.
+    pub fn reload(&mut self) -> Option<Result<(), String>> {
+        let path = self.path.as_ref()?;
+        let same = |(path, old): &(PathBuf, String)| match read(path) {
+            Ok(text) => text == *old,
+            Err(_) => old.is_empty(),
+        };
+        if self.read.iter().all(same) {
+            return None;
+        }
+        Some(Self::load(path).map(|new| *self = new))
+    }
+
+    /// Cambia una opción, la guarda en el archivo y la aplica. Si solo falla guardarla, vale hasta
+    /// cerrar la aplicación.
+    pub fn set(&mut self, setting: &Setting) -> Result<(), String> {
+        let path = self.path.clone();
+        let Some(path) = path else {
+            *self = Self::build(with(&self.text, setting), None)?;
+            return Ok(());
+        };
+        let save = || {
+            // Se lee otra vez: puede haber cambiado desde que se abrió la aplicación.
+            let text = match read(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => template(),
+                text => text.map_err(|e| e.to_string())?,
+            };
+            let new = Self::build(edit(&text, setting)?, Some(&path))?;
+            fs::write(&path, &new.text).map_err(|e| e.to_string())?;
+            Ok(new)
+        };
+        let saved = save();
+        let failed = saved.as_ref().err().cloned();
+        let mut new = saved.or_else(|_: String| Self::build(with(&self.text, setting), Some(&path)))?;
+        if failed.is_some() {
+            // El archivo sigue como estaba.
+            new.read[0].1.clone_from(&self.read[0].1);
+        }
+        *self = new;
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Los temas que hay: los incluidos y los archivos de la carpeta `themes`.
+    pub fn themes(&self) -> Vec<String> {
+        let mut all: Vec<String> = BUILT_IN.iter().map(|(name, _)| (*name).into()).collect();
+        let files = self.path.iter().flat_map(|path| fs::read_dir(folder(path)).into_iter().flatten().flatten());
+        let own = files.map(|file| file.path()).filter(|path| path.extension().is_some_and(|e| e == "toml"));
+        let own = own.filter_map(|path| path.file_stem()?.to_str().map(String::from));
+        let mut own: Vec<String> = own.filter(|name| !all.contains(name)).collect();
+        own.sort_unstable();
+        all.append(&mut own);
+        all
+    }
+
+    /// El archivo del tema elegido, si no es uno de los incluidos.
+    pub fn theme_file(&self) -> Option<&Path> {
+        let (path, _) = self.read.get(1)?;
+        (path.file_stem()?.to_str()? == self.theme.name).then_some(path)
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Si el archivo de configuración cambia este color, sea cual sea el tema.
+    pub fn overrides(&self, color: &str) -> bool {
+        let table: Option<Table> = self.text.parse().ok();
+        table.is_some_and(|t| t.get("theme").is_some_and(|theme| theme.get(color).is_some()))
+    }
+
+    /// Crea un tema a partir del que se está usando y lo elige.
+    pub fn create_theme(&mut self, name: &str) -> Result<(), String> {
+        let path = self.path.as_ref().ok_or("no hay una carpeta de configuración donde guardarlo")?;
+        let valid = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+        // Windows no admite estos nombres de archivo.
+        let upper = name.to_uppercase();
+        let port = |start| upper.strip_prefix(start).is_some_and(|n: &str| n.len() == 1);
+        let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&&*upper) || port("COM") || port("LPT");
+        if name.is_empty() || !name.chars().all(valid) || reserved {
+            return Err("El nombre solo puede tener letras, números, espacios y guiones".into());
+        }
+        let file = folder(path).join(format!("{name}.toml"));
+        if file.exists() || BUILT_IN.iter().any(|(n, _)| *n == name) {
+            return Err(format!("Ya hay un tema que se llama {name}"));
+        }
+        let text = new_theme(&self.theme);
+        fs::create_dir_all(folder(path)).and_then(|()| fs::write(&file, text)).map_err(|e| e.to_string())?;
+        self.set(&Setting::new("theme", "name", quoted(name)))
+    }
+
+    /// Cambia un color, o lo quita con `None`, donde se vaya a notar: en el archivo de configuración
+    /// si ya está ahí y, si no, en el del tema. Los temas incluidos no se cambian: se crea otro.
+    pub fn set_color(&mut self, color: &'static str, value: Option<String>) -> Result<(), String> {
+        let setting = Setting { section: "theme", key: color, value };
+        if self.path.is_none() || self.overrides(color) {
+            return self.set(&setting);
+        }
+        // Un color que no vale no puede dejar un tema nuevo por el camino.
+        Self::build(with(&self.text, &setting), self.path.as_deref())?;
+        if self.theme_file().is_none() {
+            let themes = self.themes();
+            let names = (1..).map(|n| if n == 1 { "mi-tema".to_owned() } else { format!("mi-tema-{n}") });
+            let name = names.into_iter().find(|name| !themes.contains(name)).unwrap_or_default();
+            self.create_theme(&name)?;
+        }
+        let file = self.theme_file().ok_or("no se encuentra el archivo del tema")?.to_owned();
+        let old = read(&file).map_err(|e| e.to_string())?;
+        fs::write(&file, edit(&old, &setting)?).map_err(|e| e.to_string())?;
+        let done = self.reload().unwrap_or(Ok(()));
+        if done.is_err() {
+            // Un color que no vale no se queda en el archivo.
+            fs::write(&file, old).map_err(|e| e.to_string())?;
+        }
+        done
     }
 }
 
-/// Una opción cambiada con el teclado, que se guarda en el archivo.
+/// El nombre de un archivo para un aviso; de un tema, también su carpeta.
+fn short(file: &Path) -> String {
+    let name = file.file_name().unwrap_or_default().display();
+    let theme = file.parent().and_then(Path::file_name).is_some_and(|dir| dir == "themes");
+    if theme { format!("themes{}{name}", std::path::MAIN_SEPARATOR) } else { name.to_string() }
+}
+
+/// Donde van los temas propios.
+fn folder(config: &Path) -> PathBuf {
+    config.with_file_name("themes")
+}
+
+/// Mezcla en `table` el tema `name` y, antes, el que le sirva de base. Apunta en `read` los
+/// archivos que usa. `by` es el que lo nombra.
+fn add_theme(
+    table: &mut Table,
+    name: &str,
+    config: Option<&Path>,
+    by: Option<&Path>,
+    read: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
+    let plain = !name.is_empty() && !name.contains(['/', '\\', ':']);
+    let file = config.filter(|_| plain).map(|config| folder(config).join(format!("{name}.toml")));
+    let seen = file.as_ref().is_some_and(|file| read.iter().any(|(path, _)| path == file));
+    // Un tema propio puede llamarse como uno incluido y partir de él.
+    if let Some(file) = file.filter(|file| !seen && file.exists()) {
+        let at = |e: String| format!("{}: {e}", short(&file));
+        let text = self::read(&file).map_err(|e| at(e.to_string()))?;
+        let (look, base) = own_theme(&text).map_err(at)?;
+        read.push((file.clone(), text));
+        add_theme(table, &base, config, Some(&file), read)?;
+        merge(table, look);
+        // Se comprueba aquí para que el error diga de qué archivo es.
+        return check(table.clone()).map(|_| ()).map_err(at);
+    }
+    if let Some(colors) = theme::built_in(name) {
+        merge(table, Table::from_iter([("theme".into(), Value::Table(colors))]));
+        return Ok(());
+    }
+    let why = if seen {
+        format!("el tema \"{name}\" acaba siendo la base de sí mismo")
+    } else {
+        let names = BUILT_IN.map(|(name, _)| name).join(", ");
+        let own = config.map_or(String::new(), |config| format!(", y los archivos de {}", folder(config).display()));
+        format!("tema desconocido: \"{name}\". Hay: {names}{own}")
+    };
+    Err(by.map_or(why.clone(), |by| format!("{}: {why}", short(by))))
+}
+
+/// Lee el archivo de un tema: lo que pone y el tema del que parte.
+fn own_theme(text: &str) -> Result<(Table, String), String> {
+    let mut look = parse_toml(text)?;
+    if let Some(other) = look.keys().find(|key| !LOOK.contains(&key.as_str())) {
+        return Err(format!("{other}: en un tema solo puede haber [{}]", LOOK.join("], [")));
+    }
+    let mut base = BUILT_IN[0].0.to_owned();
+    if let Some(Value::Table(theme)) = look.get_mut("theme") {
+        if theme.contains_key("name") {
+            return Err("theme.name: un tema se llama como su archivo; para partir de otro, usa base".into());
+        }
+        match theme.remove("base") {
+            Some(Value::String(name)) => base = name,
+            Some(_) => return Err("theme.base: se esperaba el nombre de un tema".into()),
+            None => {}
+        }
+    }
+    Ok((look, base))
+}
+
+/// Lee un archivo TOML; si está mal escrito, dice en qué línea y qué pone en ella.
+fn parse_toml(text: &str) -> Result<Table, String> {
+    text.parse().map_err(|e: toml::de::Error| {
+        let start = e.span().map_or(0, |span| span.start.min(text.len()));
+        let number = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
+        let line: String = text.lines().nth(number).unwrap_or_default().trim().chars().take(60).collect();
+        format!("línea {}, «{line}»: {}", number + 1, e.message())
+    })
+}
+
+/// Convierte la configuración ya mezclada y comprueba sus valores.
+fn check(table: Table) -> Result<(Raw, Theme), String> {
+    let raw: Raw = table.try_into().map_err(|e: toml::de::Error| e.to_string().trim_end().replace('\n', " "))?;
+    let theme = Theme::new(&raw.theme)?;
+    raw.layout.check()?;
+    raw.symbols.check()?;
+    raw.animations.check()?;
+    let (p, v) = (&raw.player, &raw.visualizer);
+    let sidebar = raw.layout.sidebar_width;
+    for (name, ok, range) in [
+        ("layout.sidebar_width", sidebar == 0 || (12..=80).contains(&sidebar), "12-80, o ser 0"),
+        ("animations.fps", (1..=30).contains(&raw.animations.fps), "1-30"),
+        ("player.initial_volume", p.initial_volume <= 100, "0-100"),
+        ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
+        ("player.seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),
+        ("player.refresh_ms", (250..=5000).contains(&p.refresh_ms), "250-5000"),
+        ("visualizer.height", (2..=20).contains(&v.height), "2-20"),
+        ("visualizer.bar_width", (1..=8).contains(&v.bar_width), "1-8"),
+        ("visualizer.bar_gap", v.bar_gap <= 4, "0-4"),
+        ("visualizer.fps", (5..=60).contains(&v.fps), "5-60"),
+        ("cache.pages", raw.cache.pages <= 200, "0-200"),
+    ] {
+        if !ok {
+            return Err(format!("{name}: debe estar entre {range}"));
+        }
+    }
+    Ok((raw, theme))
+}
+
+/// Una opción cambiada dentro de la aplicación.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Setting {
     pub section: &'static str,
     pub key: &'static str,
-    /// Tal como se escribe en TOML.
-    pub value: String,
+    /// Tal como se escribe en TOML; `None` la quita.
+    pub value: Option<String>,
 }
 
-/// Guarda una opción en el archivo sin tocar las demás líneas.
-pub fn save(path: &Path, setting: &Setting) -> Result<(), String> {
-    // Se lee otra vez: puede haber cambiado desde que se abrió la aplicación.
-    let text = match read(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => template(),
-        text => text.map_err(|e| e.to_string())?,
-    };
-    let text = with(&text, setting);
-    Config::parse(&text)?;
+impl Setting {
+    pub fn new(section: &'static str, key: &'static str, value: String) -> Self {
+        Self { section, key, value: Some(value) }
+    }
+}
+
+/// Un texto tal como se escribe en TOML.
+pub fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// Un color, o varios separados por comas, tal como se escriben en TOML.
+pub fn colors(text: &str) -> String {
+    let list: Vec<String> = text.split(',').map(|color| quoted(color.trim())).collect();
+    if let [one] = &*list { one.clone() } else { format!("[{}]", list.join(", ")) }
+}
+
+/// Cambia una opción en el texto de un archivo sin tocar las demás líneas.
+fn edit(text: &str, setting: &Setting) -> Result<String, String> {
+    let new = with(text, setting);
     // Válido no quiere decir que haya quedado donde debía.
-    let table = |text: &str| text.parse::<Table>().map_err(|e| e.to_string());
+    let table = parse_toml;
     let Setting { section, key, value } = setting;
-    let wanted = table(&format!("{key} = {value}"))?;
-    if table(&text)?.get(*section).and_then(|s| s.get(key)) != wanted.get(*key) {
+    let wanted = table(&value.as_ref().map_or(String::new(), |value| format!("{key} = {value}")))?;
+    if table(&new)?.get(*section).and_then(|s| s.get(key)) != wanted.get(*key) {
         return Err(format!("[{section}] está escrito de otra forma en el archivo"));
     }
-    fs::write(path, text).map_err(|e| e.to_string())
+    Ok(new)
 }
 
 fn with(text: &str, Setting { section, key, value }: &Setting) -> String {
-    let mut new = format!("{key} = {value}");
     let header = format!("[{section}]");
     let end_of_line = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut new;
     let mut lines: Vec<&str> = text.lines().collect();
-    if let Some(at) = lines.iter().position(|l| l.trim_start().starts_with(&header)) {
-        let start = at + 1;
-        let is_header = |l: &&str| l.trim_start().starts_with('[');
-        let end = lines[start..].iter().position(is_header).map_or(lines.len(), |n| start + n);
-        let find = |prefix: &[char]| {
-            let is_key = |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim_start_matches(prefix).trim() == *key);
-            lines[start..end].iter().position(is_key).map(|n| start + n)
-        };
+    let at = lines.iter().position(|l| l.trim_start().starts_with(&header));
+    let start = at.map_or(lines.len(), |at| at + 1);
+    let is_header = |l: &&str| l.trim_start().starts_with('[');
+    let end = lines[start..].iter().position(is_header).map_or(lines.len(), |n| start + n);
+    let find = |prefix: &[char]| {
+        let is_key = |l: &&str| l.split_once('=').is_some_and(|(k, _)| k.trim_start_matches(prefix).trim() == *key);
+        lines[start..end].iter().position(is_key).map(|n| start + n)
+    };
+    let active = find(&[]);
+    if let Some(value) = value {
+        new = format!("{key} = {value}");
         // Si la opción sigue comentada, como en el archivo recién creado, se activa.
-        if let Some(at) = find(&[]).or_else(|| find(&['#', ' '])) {
+        if let Some(at) = active.or_else(|| find(&['#', ' '])) {
             let old = lines[at].split_once('=').map_or("", |(_, old)| old);
             // El comentario que hubiera detrás se queda, con su separación.
             if let Some(comment) = old.find(" #") {
                 new.push_str(&old[old[..comment].trim_end().len()..]);
             }
             lines[at] = &new;
-        } else {
+        } else if at.is_some() {
             lines.insert(start, &new);
+        } else {
+            lines.extend(["", &header, &new]);
         }
-    } else {
-        lines.extend(["", &header, &new]);
+    } else if let Some(at) = active {
+        new = format!("# {}", lines[at]);
+        lines[at] = &new;
     }
     lines.iter().flat_map(|l| [*l, end_of_line]).collect()
 }
@@ -238,6 +473,17 @@ fn template() -> String {
     DEFAULT.lines().map(comment).collect()
 }
 
+/// Un tema nuevo: parte de otro y explica lo que se puede poner.
+fn new_theme(from: &Theme) -> String {
+    let mut text = format!("{}\nbase = {}\n", include_str!("../config/theme.toml").trim_end(), quoted(&from.name));
+    let width = theme::PARTS.iter().zip(&from.values).map(|((key, ..), v)| key.len() + v.len()).max().unwrap_or(0);
+    for ((key, name, _), value) in theme::PARTS.iter().zip(&from.values) {
+        let line = format!("# {key} = {}", colors(value));
+        text.push_str(&format!("{line:<w$}  # {name}\n", w = width + 7));
+    }
+    text
+}
+
 fn merge(base: &mut Table, over: Table) {
     for (key, value) in over {
         match (base.get_mut(&key), value) {
@@ -249,12 +495,17 @@ fn merge(base: &mut Table, over: Table) {
     }
 }
 
-fn key_map(table: &Table) -> Result<KeyMap, String> {
+/// `own` son las que ha puesto la persona. Mandan sobre las demás: una versión nueva puede estrenar
+/// una tecla que ya usaba.
+fn key_map(table: &Table, own: &Table) -> Result<KeyMap, String> {
     if let Some(name) = table.keys().find(|n| !Action::ALL.iter().any(|(_, a, _)| a == n)) {
         return Err(format!("keys.{name}: acción desconocida"));
     }
     let mut map = KeyMap::default();
-    for (action, name, _) in Action::ALL {
+    let is_own = |name: &str| own.contains_key(name);
+    let first = Action::ALL.iter().filter(|(_, name, _)| is_own(name));
+    let last = Action::ALL.iter().filter(|(_, name, _)| !is_own(name));
+    for (action, name, _) in first.chain(last) {
         let value = table.get(*name).ok_or_else(|| format!("keys.{name}: falta"))?;
         let keys = match value {
             Value::Array(list) => list.as_slice(),
@@ -263,7 +514,10 @@ fn key_map(table: &Table) -> Result<KeyMap, String> {
         for key in keys {
             let text = key.as_str().ok_or_else(|| format!("keys.{name}: se esperaba texto"))?;
             let key = Key::parse(text).map_err(|e| format!("keys.{name}: {e}"))?;
-            map.bind(key, *action).map_err(|e| format!("keys: {e}"))?;
+            match map.bind(key, *action) {
+                Err(e) if is_own(name) => return Err(format!("keys: {e}")),
+                _ => {}
+            }
         }
     }
     Ok(map)
@@ -287,12 +541,43 @@ pub fn default_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    use ratatui::style::Color;
+
+    /// Una carpeta de configuración, que se borra al acabar la prueba.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            Self(env::temp_dir().join(format!("ytmusic-tui-config-{name}-{}", std::process::id())))
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("config.toml")
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        }
+
+        fn load(&self, text: &str) -> Result<Config, String> {
+            Config::load(&self.write("config.toml", text))
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn defaults_are_valid() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.player.initial_volume, 70);
-        assert!(!c.ui.show_covers);
+        assert!(!c.ui.show_covers && !c.animations.enabled && !c.visualizer.enabled);
     }
 
     #[test]
@@ -305,22 +590,140 @@ mod tests {
     }
 
     #[test]
-    fn the_file_lists_every_theme() {
-        assert!(Theme::ALL.iter().all(|t| DEFAULT.contains(&format!("\"{}\"", t.name))));
-        assert_eq!(Config::parse("").unwrap().theme.name, Theme::ALL[0].name);
+    fn a_key_of_yours_wins_over_the_one_of_a_new_shortcut() {
+        let c = Config::parse("[keys]\nnext = \"o\"").unwrap();
+        assert_eq!(c.keys.get(&KeyEvent::from(KeyCode::Char('o'))), Some(Action::Next));
+        assert_eq!(c.keys.label(Action::Customize), "");
+    }
+
+    #[test]
+    fn the_file_lists_every_theme_and_every_color() {
+        assert!(BUILT_IN.iter().all(|(name, _)| DEFAULT.contains(&format!("\"{name}\""))));
+        assert!(theme::PARTS.iter().all(|(key, ..)| DEFAULT.contains(&format!("\n{key} = "))
+            || DEFAULT.contains(&format!("\n# {key} = "))));
+        assert_eq!(Config::parse("").unwrap().theme.name, BUILT_IN[0].0);
+    }
+
+    fn theme(name: &str) -> Setting {
+        Setting::new("theme", "name", quoted(name))
     }
 
     #[test]
     fn single_colors_survive_a_change_of_theme() {
         let mut c = Config::parse("[theme]\nname = \"nord\"\naccent = \"red\"").unwrap();
-        let nord = c.theme;
-        c.next_theme();
-        assert_eq!((nord.accent().fg, c.theme.accent().fg), (Some(Color::Red), Some(Color::Red)));
-        assert_ne!(nord.background, c.theme.background);
+        let nord = c.theme.background;
+        c.set(&theme("dracula")).unwrap();
+        assert_eq!((c.theme.name.as_str(), c.theme.accent().fg), ("dracula", Some(Color::Red)));
+        assert!(c.theme.background != nord && c.overrides("accent") && !c.overrides("text"));
     }
 
-    fn theme(name: &str) -> Setting {
-        Setting { section: "theme", key: "name", value: format!("\"{name}\"") }
+    #[test]
+    fn a_theme_starts_from_another_and_the_configuration_has_the_last_word() {
+        let folder = Folder::new("base");
+        folder.write(
+            "themes/uno.toml",
+            "[theme]\nbase = \"dos\"\naccent = \"#010101\"\n[layout]\nborders = \"double\"\n",
+        );
+        folder.write("themes/dos.toml", "[theme]\nbase = \"nord\"\naccent = \"#020202\"\ndim = \"#020202\"\n");
+        let c = folder.load("[theme]\nname = \"uno\"\n[layout]\nborders = \"thick\"\n").unwrap();
+        let exact = |v| Some(Color::Rgb(v, v, v));
+        assert_eq!((c.theme.accent().fg, c.theme.dim().fg), (exact(1), exact(2)));
+        assert_eq!((c.theme.background, &*c.layout.borders.name), (Color::Rgb(0x2e, 0x34, 0x40), "thick"));
+        assert_eq!(c.theme_file(), Some(&*folder.0.join("themes").join("uno.toml")));
+        assert_eq!(c.themes()[BUILT_IN.len()..], ["dos", "uno"]);
+        // Uno propio puede partir del incluido que se llama igual.
+        folder.write("themes/nord.toml", "[theme]\nbase = \"nord\"\ntext = \"#030303\"\n");
+        let c = folder.load("[theme]\nname = \"nord\"\n").unwrap();
+        assert_eq!((c.theme.text, c.theme.background), (exact(3).unwrap(), Color::Rgb(0x2e, 0x34, 0x40)));
+        assert_eq!(c.themes().iter().filter(|name| *name == "nord").count(), 1);
+    }
+
+    #[test]
+    fn the_examples_work() {
+        let folder = Folder::new("ejemplos");
+        for (name, text) in [
+            ("atardecer", include_str!("../ejemplos/atardecer.toml")),
+            ("minimo", include_str!("../ejemplos/minimo.toml")),
+        ] {
+            folder.write(&format!("themes/{name}.toml"), text);
+            assert_eq!(folder.load(&format!("[theme]\nname = \"{name}\"\n")).unwrap().theme.name, name);
+        }
+    }
+
+    #[test]
+    fn mistakes_in_a_theme_say_which_file_they_are_in() {
+        let folder = Folder::new("errores");
+        for (text, expected) in [
+            ("[theme]\naccent = \"naranja\"", "theme.accent: color desconocido: \"naranja\""),
+            ("[theme]\nname = \"x\"", "base"),
+            ("[theme]\nacento = \"red\"", "theme.acento: no existe"),
+            ("[theme]\nbase = \"azul\"", "tema desconocido: \"azul\""),
+            ("[theme]\nbase = \"otro\"", "base de sí mismo"),
+            ("[theme]\nborder = [\"red\", \"blue\"]", "theme.border"),
+            ("[theme]\nprogress = []", "theme.progress"),
+            ("[theme]\n\nbase =", "línea 3"),
+            ("[keys]\nnext = \"j\"", "keys: en un tema solo"),
+            ("[layout]\nborders = \"raro\"", "raro"),
+            ("[visualizer]\nstyle = \"raro\"", "raro"),
+        ] {
+            folder.write("themes/mio.toml", text);
+            folder.write("themes/otro.toml", "[theme]\nbase = \"mio\"");
+            let error = folder.load("[theme]\nname = \"mio\"").unwrap_err();
+            let file = if expected.contains("sí mismo") { "otro.toml" } else { "mio.toml" };
+            assert!(error.contains(expected) && error.contains(file), "{text:?} -> {error}");
+        }
+        let error = folder.load("[theme]\nname = \"../config\"").unwrap_err();
+        assert!(error.contains("config.toml: tema desconocido") && error.contains("tokyo-night"), "{error}");
+    }
+
+    #[test]
+    fn a_new_theme_looks_like_the_one_it_comes_from() {
+        let folder = Folder::new("nuevo");
+        let mut c = folder.load("[theme]\nname = \"dracula\"\nprogress = [\"#010203\", \"red\"]\n").unwrap();
+        c.create_theme("Mi tema").unwrap();
+        assert_eq!((c.theme.name.as_str(), c.theme.background), ("Mi tema", Color::Rgb(0x28, 0x2a, 0x36)));
+        // Lo que explica sirve tal cual al quitarle la almohadilla.
+        let text = fs::read_to_string(c.theme_file().unwrap()).unwrap();
+        let (intro, values) = text.split_once("[theme]").unwrap();
+        assert!(values.contains("# progress = [\"#010203\", \"red\"]"), "{text}");
+        folder.write("themes/Mi tema.toml", &format!("{intro}[theme]{}", values.replace("\n# ", "\n")));
+        c.reload().unwrap().unwrap();
+        assert_eq!(c.theme.values, Config::load(&folder.file()).unwrap().theme.values);
+        for bad in ["", "a/b", "con", "COM1", "dos: tres", "Mi tema", "nord"] {
+            assert!(c.create_theme(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_color_that_is_not_valid_never_stays_in_the_file() {
+        let folder = Folder::new("color");
+        let mut c = folder.load("[theme]\nname = \"nord\"\n").unwrap();
+        c.set_color("accent", Some(quoted("#ff8800"))).unwrap();
+        let file = c.theme_file().unwrap().to_owned();
+        let good = fs::read_to_string(&file).unwrap();
+        assert!(c.set_color("accent", Some(quoted("naranja"))).unwrap_err().contains("naranja"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), good);
+        assert!(c.reload().is_none());
+        // Si la configuración ya lo cambia, es ahí donde se nota.
+        let mut c = folder.load("[theme]\nname = \"nord\"\naccent = \"red\"\n").unwrap();
+        c.set_color("accent", Some(quoted("blue"))).unwrap();
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), "[theme]\nname = \"nord\"\naccent = \"blue\"\n");
+        assert_eq!(c.theme.accent().fg, Some(Color::Blue));
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_still_works() {
+        let folder = Folder::new("roto");
+        let mut c = folder.load("").unwrap();
+        folder.write("config.toml", "[theme\n");
+        assert!(c.set(&theme("nord")).unwrap_err().contains("línea 1"));
+        assert_eq!(c.theme.name, "nord");
+        assert_eq!(fs::read_to_string(folder.file()).unwrap(), "[theme\n");
+        // El archivo sigue sin arreglar: al volver a mirarlo se dice.
+        assert!(c.reload().unwrap().is_err());
+        folder.write("config.toml", "[theme]\nname = \"claro\"\n");
+        c.reload().unwrap().unwrap();
+        assert_eq!(c.theme.name, "claro");
     }
 
     #[test]
@@ -342,7 +745,7 @@ mod tests {
 
     #[test]
     fn saving_an_option_keeps_its_comment() {
-        let on = Setting { section: "visualizer", key: "enabled", value: "true".into() };
+        let on = Setting::new("visualizer", "enabled", "true".into());
         let saved = with(&template(), &on);
         assert!(saved.contains("\nenabled = true             # barras"), "{saved}");
         assert!(Config::parse(&saved).unwrap().visualizer.enabled);
@@ -352,17 +755,29 @@ mod tests {
     }
 
     #[test]
+    fn an_option_that_is_removed_stays_as_a_comment() {
+        let off = Setting { section: "theme", key: "accent", value: None };
+        assert_eq!(with("[theme]\naccent = \"red\" # mío\n", &off), "[theme]\n# accent = \"red\" # mío\n");
+        assert_eq!(with("[theme]\n# accent = \"red\"\n[ui]\n", &off), "[theme]\n# accent = \"red\"\n[ui]\n");
+        assert_eq!(edit("", &off).unwrap(), "");
+    }
+
+    #[test]
     fn a_file_that_cannot_be_changed_safely_is_left_alone() {
-        let path = env::temp_dir().join(format!("ytmusic-tui-theme-{}.toml", std::process::id()));
-        for text in ["theme = { name = \"claro\" }\n", "[theme]\nname = \"nord\"\n[theme\n"] {
-            fs::write(&path, text).unwrap();
-            assert!(save(&path, &theme("verde")).is_err());
-            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        let folder = Folder::new("intacto");
+        for text in ["theme = { name = \"claro\" }\n", "[layout]\nrows = [\n  \"panels\",\n]\n"] {
+            let mut c = folder.load(text).unwrap();
+            assert!(c.set(&theme("verde")).is_err() || text.starts_with("[layout]"));
+            assert!(
+                c.set(&Setting::new("layout", "rows", "[\"panels\", \"player\"]".into())).is_err()
+                    || text.starts_with("theme")
+            );
+            let now = fs::read_to_string(folder.file()).unwrap();
+            assert!(now.starts_with(text), "{now}");
         }
-        fs::write(&path, "\u{feff}[theme]\nname = \"claro\"\n").unwrap();
-        save(&path, &theme("verde")).unwrap();
-        assert_eq!(Config::load(&path).unwrap().theme.name, "verde");
-        fs::remove_file(&path).unwrap();
+        let mut c = folder.load("\u{feff}[theme]\nname = \"claro\"\n").unwrap();
+        c.set(&theme("verde")).unwrap();
+        assert_eq!(Config::load(&folder.file()).unwrap().theme.name, "verde");
     }
 
     #[test]
@@ -380,9 +795,11 @@ mod tests {
             ("[visualizer]\nfps = 0", "visualizer.fps"),
             ("[theme]\naccent = \"verde\"", "theme.accent"),
             ("[theme]\nname = \"azul\"", "tokyo-night"),
+            ("[theme]\nacento = \"red\"", "border_active"),
             ("[keys]\nbailar = \"b\"", "bailar"),
-            ("[keys]\nnext = \"p\"", "previous"),
-            ("[keys", "TOML"),
+            ("[keys]\nnext = \"j\"\nprevious = \"j\"", "previous"),
+            ("[ui]\n[keys", "línea 2, «[keys»"),
+            ("[theme]\naccent = naranja", "línea 2, «accent = naranja»"),
         ] {
             let err = Config::parse(toml).unwrap_err();
             assert!(err.contains(expected), "{toml:?} -> {err}");

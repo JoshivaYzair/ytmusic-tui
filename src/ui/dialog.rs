@@ -1,17 +1,21 @@
 //! Los cuadros que se abren encima de lo demás.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
+use ratatui::symbols::border;
 use ratatui::widgets::{Clear, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{field, panel, put, row_style, scroll};
-use crate::app::{App, Choice, Dialog, Naming, Playlist, Step};
+use super::{field, framed, put, row_style, scroll};
+use crate::app::{App, Choice, Dialog, Look, Naming, Playlist, Step};
 use crate::keys::Action;
 use crate::model::Menu;
+use crate::theme::PARTS;
 
 /// Dibuja el cuadro abierto y devuelve dónde va el cursor, si se escribe en él.
 pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<Position> {
@@ -24,8 +28,15 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::New => "Nueva playlist",
                 Naming::NewInAccount => "Nueva playlist en tu cuenta",
                 Naming::Rename(_) => "Cambiar el nombre",
+                Naming::Theme => "Nombre del tema",
+                Naming::Color(part) => PARTS[*part].1,
             };
-            let inner = popup(area, buf, app, (50, 1), title, "Enter: guardar · Esc: cancelar");
+            let hint = match what {
+                Naming::Color(part) if PARTS[*part].2 => "\"#rrggbb\" o un nombre; con comas, un degradado",
+                Naming::Color(_) => "\"#rrggbb\", un nombre como cyan, o reset",
+                _ => "Enter: guardar · Esc: cancelar",
+            };
+            let inner = popup(area, buf, app, (50, 1), title, hint);
             return Some(field(Rect { x: inner.x + 1, width: inner.width - 2, ..inner }, buf, theme, input));
         }
         Dialog::Pick { track, selected, offset } => {
@@ -34,20 +45,46 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             let hint = format!("{}: elegir · {}: cancelar", key(Action::Select), key(Action::Back));
             let title = format!("Guardar «{}» en", track.title);
             let inner = popup(area, buf, app, (50, rows.min(12) as u16), &title, &hint);
-            let first = scroll(offset, *selected, inner.height as usize, rows);
-            for (y, i) in (inner.y..inner.bottom()).zip(first..rows) {
-                let style = row_style(theme, i == *selected, true, false);
-                buf.set_style(Rect { y, height: 1, ..inner }, style);
-                let (name, place) = match &choices[i] {
-                    Choice::New => (Menu::NewPlaylist.label(), ""),
-                    Choice::NewInAccount => (Menu::NewPlaylist.label(), ACCOUNT),
-                    Choice::In(Playlist::Pc(id)) => (app.library.playlist(*id).map_or("", |p| &p.name), ""),
-                    Choice::In(Playlist::Account(c)) => (&*c.title, ACCOUNT),
-                };
-                let place_width = place.len() as u16;
-                put(buf, inner.x + 1, y, inner.width.saturating_sub(3 + place_width), name, style);
-                put(buf, inner.right().saturating_sub(1 + place_width), y, place_width, place, style);
+            list(inner, buf, app, (*selected, offset, rows), |i| match &choices[i] {
+                Choice::New => (Menu::NewPlaylist.label().into(), "".into()),
+                Choice::NewInAccount => (Menu::NewPlaylist.label().into(), ACCOUNT.into()),
+                Choice::In(Playlist::Pc(id)) => (app.library.playlist(*id).map_or("", |p| &p.name).into(), "".into()),
+                Choice::In(Playlist::Account(c)) => ((&*c.title).into(), ACCOUNT.into()),
+            });
+        }
+        Dialog::Look { selected, offset } => {
+            let rows = Look::ALL.len();
+            let hint = format!("←→: cambiar · {}: elegir · {}: cerrar", key(Action::Select), key(Action::Back));
+            let inner = popup(area, buf, app, (54, rows as u16), "Personalizar", &hint);
+            list(inner, buf, app, (*selected, offset, rows), |i| {
+                let (look, name) = Look::ALL[i];
+                (name.into(), app.look(look).into())
+            });
+        }
+        Dialog::Colors { selected, offset } => {
+            let rows = PARTS.len();
+            let hint = format!("←→: otro · {}: escribirlo · Supr: quitarlo", key(Action::Select));
+            let title = format!("Colores de {}", theme.name);
+            let inner = popup(area, buf, app, (54, rows as u16), &title, &hint);
+            // Una muestra de cada color, a la derecha.
+            const SAMPLE: u16 = 4;
+            let names = Rect { width: inner.width.saturating_sub(SAMPLE + 1), ..inner };
+            list(names, buf, app, (*selected, offset, rows), |i| (PARTS[i].1.into(), (&*theme.values[i]).into()));
+            for (y, i) in (inner.y..inner.bottom()).zip(offset.get()..rows) {
+                for n in 0..SAMPLE.min(inner.width) {
+                    // El fondo de la terminal solo se puede enseñar dejándolo ver.
+                    let (symbol, style) = if i == 0 || theme.values[i] == PARTS[0].0 {
+                        (" ", Style::new().bg(theme.background))
+                    } else {
+                        ("█", theme.sample(i, f32::from(n) / f32::from(SAMPLE - 1)))
+                    };
+                    buf[(names.right() + n, y)].set_symbol(symbol).set_style(style);
+                }
             }
+        }
+        Dialog::Message { title, text: why } => {
+            let hint = format!("{}: cerrar", key(Action::Back));
+            text(area, buf, app, 72, title, why, &hint, false);
         }
         Dialog::Confirm { title, question, accept, .. } => {
             let hint = format!("{}: {accept} · {}: cancelar", key(Action::Select), key(Action::Back));
@@ -64,6 +101,27 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
 }
 
 const ACCOUNT: &str = "En tu cuenta";
+
+/// Una lista en la que se elige: cada fila, con un texto a la izquierda y otro a la derecha.
+fn list<'a>(
+    area: Rect,
+    buf: &mut Buffer,
+    app: &App,
+    (selected, offset, rows): (usize, &Cell<usize>, usize),
+    row: impl Fn(usize) -> (Cow<'a, str>, Cow<'a, str>),
+) {
+    let first = scroll(offset, selected, area.height as usize, rows);
+    for (y, i) in (area.y..area.bottom()).zip(first..rows) {
+        let style = row_style(&app.config.theme, i == selected, true, false);
+        buf.set_style(Rect { y, height: 1, ..area }, style);
+        let (left, right) = row(i);
+        // El de la derecha cede el sitio: puede ser un degradado largo.
+        let room = area.width.saturating_sub(3);
+        let width = (right.width() as u16).min(room.saturating_sub(left.width() as u16 + 1).max(room / 3));
+        put(buf, area.x + 1, y, room - width, &left, style);
+        put(buf, area.right().saturating_sub(1 + width), y, width, &right, style);
+    }
+}
 
 /// Un cuadro con un texto y, si `writes`, sitio para escribir debajo. Devuelve ese sitio.
 #[expect(clippy::too_many_arguments)]
@@ -82,7 +140,7 @@ fn text(
     let lines = wrap(text, inside).count() as u16;
     let inner = popup(area, buf, app, (width, lines + if writes { 2 } else { 0 }), title, hint);
     for (y, line) in (inner.y..inner.bottom()).zip(wrap(text, inside)) {
-        put(buf, inner.x + 1, y, inner.width - 2, line, Style::new().fg(app.config.theme.text));
+        put(buf, inner.x + 1, y, inner.width - 2, line, app.config.theme.text());
     }
     Rect { x: inner.x + 1, y: inner.bottom() - 1, width: inner.width - 2, height: 1 }
 }
@@ -94,9 +152,12 @@ fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), t
     let area = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
     Clear.render(area, buf);
     buf.set_style(area, Style::new().bg(theme.background));
-    let inner = panel(area, buf, theme, "", true);
-    put(buf, area.x + 2, area.y, area.width - 4, &format!(" {title} "), theme.strong());
-    put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {hint} "), theme.accent());
+    // Sin bordes se confundiría con lo que tiene detrás.
+    let borders = &app.config.layout.borders;
+    let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
+    let inner = framed(area, buf, app, borders, "", true);
+    put(buf, area.x + 2, area.y, area.width - 4, &format!(" {title} "), theme.title(true));
+    put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {hint} "), theme.notice);
     inner
 }
 
@@ -111,6 +172,6 @@ fn help(area: Rect, buf: &mut Buffer, app: &App, offset: &Cell<usize>) {
     offset.set(offset.get().min(rows.saturating_sub(inner.height as usize)));
     for (y, (action, _, text)) in (inner.y..inner.bottom()).zip(&Action::ALL[offset.get()..]) {
         put(buf, inner.x + 1, y, 14, &keys.label(*action), theme.accent());
-        put(buf, inner.x + 16, y, inner.width.saturating_sub(16), text, Style::new().fg(theme.text));
+        put(buf, inner.x + 16, y, inner.width.saturating_sub(16), text, theme.text());
     }
 }

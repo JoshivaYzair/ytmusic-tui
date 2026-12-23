@@ -84,6 +84,13 @@ impl Player {
         }
     }
 
+    /// Cambia los pasos del teclado y del reloj. El volumen y los modos son de quien los está usando.
+    pub fn configure(&mut self, c: &config::Player) {
+        self.volume_step = c.volume_step;
+        self.seek_step = Duration::from_secs(c.seek_seconds.into());
+        self.refresh = Duration::from_millis(c.refresh_ms.into());
+    }
+
     pub fn track(&self) -> Option<&Arc<Track>> {
         self.queue.current().filter(|_| self.loaded)
     }
@@ -91,6 +98,11 @@ impl Player {
     /// Se está oyendo.
     pub fn is_playing(&self) -> bool {
         self.since.is_some()
+    }
+
+    /// Se ha pedido y todavía no se oye.
+    pub fn is_loading(&self) -> bool {
+        self.loaded && !self.paused && self.since.is_none() && self.error.is_none()
     }
 
     pub fn is_paused(&self) -> bool {

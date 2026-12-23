@@ -11,7 +11,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::Color;
-use ytmusic_tui::app::{App, Focus};
+use ytmusic_tui::app::{App, Focus, Look};
 use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::Config;
 use ytmusic_tui::library::Library;
@@ -90,6 +90,50 @@ impl Screen {
             now: Instant::now(),
             audio: 0,
         }
+    }
+
+    /// Con la configuración en un archivo, como en la aplicación.
+    fn on_disk(width: u16, height: u16, config: &str) -> Self {
+        let mut s = Self::new(width, height);
+        s.file("config.toml", config);
+        s.app.config = Config::load(&s.folder.0.join("config.toml")).unwrap();
+        s.reply(Ok(songs()));
+        s
+    }
+
+    /// Escribe un archivo con otro programa.
+    fn file(&mut self, name: &str, text: &str) -> &mut Self {
+        let path = self.folder.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        self
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.folder.0.join(name)).unwrap()
+    }
+
+    /// El color de la última celda con ese texto.
+    #[track_caller]
+    fn color(&mut self, symbol: &str) -> Color {
+        self.text();
+        let cells = &self.terminal.backend().buffer().content;
+        cells.iter().rfind(|c| c.symbol() == symbol).unwrap_or_else(|| panic!("no está {symbol:?}")).fg
+    }
+
+    /// Deja pasar el tiempo como el bucle principal, hasta que nada se mueva o `max` veces.
+    fn run(&mut self, max: usize) -> usize {
+        for n in 0..max {
+            self.app.animate(self.now, |out| {
+                out.fill(0.0);
+                44_100
+            });
+            self.text();
+            let Some(wait) = self.app.next_update(self.now) else { return n };
+            assert!(!wait.is_zero(), "no puede volver a despertar sin dejar pasar tiempo");
+            self.now += wait;
+        }
+        max
     }
 
     /// Cierra la aplicación y la vuelve a abrir con lo que haya guardado.
@@ -190,7 +234,7 @@ impl Screen {
 #[test]
 fn first_screen_has_the_three_areas() {
     let mut s = Screen::new(120, 34);
-    s.shows(&["Cargando…"]);
+    s.shows(&["… Cargando"]);
     assert_eq!(s.reply(Ok(songs())), Request::home());
     s.shows(&[
         "Home",
@@ -280,8 +324,6 @@ fn the_visualizer_only_works_while_there_is_sound() {
     assert!((5..40).contains(&frames), "{frames} fotogramas");
     s.shows(&["En pausa", "▁▁ ▁▁"]).hides("██");
     s.write("v").shows(&["Visualizador: no"]).hides("▁");
-    let saved: Vec<_> = s.app.unsaved.iter().map(|s| (s.section, s.key, s.value.as_str())).collect();
-    assert_eq!(saved, [("visualizer", "enabled", "true"), ("visualizer", "enabled", "false")]);
     // Donde no cabe, lo dice y tampoco despierta.
     let mut s = Screen::with(100, 17, "[visualizer]\nenabled = true");
     s.reply(Ok(songs()));
@@ -330,7 +372,7 @@ fn groups_are_titled_and_play_on_their_own() {
     assert_eq!(s.app.view().selected, 2);
     s.press(KeyCode::Home);
     assert_eq!(s.app.view().selected, 1);
-    s.press(KeyCode::End).press(KeyCode::Enter).shows(&["Álbum: Última estación", "Cargando…"]);
+    s.press(KeyCode::End).press(KeyCode::Enter).shows(&["Álbum: Última estación", "… Cargando"]);
     assert_eq!(s.reply(Ok(songs())), Request::Browse("Última estación".into()));
     s.shows(&["Corriente"]).press(KeyCode::Esc).shows(&["Selección rápida"]);
     assert!(s.app.outbox.is_empty());
@@ -392,7 +434,6 @@ fn the_terminal_theme_leaves_its_colors_alone() {
     };
     assert_eq!(backgrounds(&mut s), [Color::Reset]);
     s.write("ttt").shows(&["Tema: rojo"]);
-    assert_eq!(s.app.unsaved.last().unwrap().value, "\"rojo\"");
     assert_eq!(backgrounds(&mut s), [Color::Rgb(0x0f, 0x0f, 0x0f)]);
 }
 
@@ -406,7 +447,7 @@ fn search_asks_for_each_category_when_it_is_opened() {
         s.press(KeyCode::Backspace);
     });
     s.write("mrea").press(KeyCode::Home).press(KeyCode::Right).write("a").press(KeyCode::Enter);
-    s.shows(&["Resultados de \"marea\"", "Canciones (…)", "Cargando…"]);
+    s.shows(&["Resultados de \"marea\"", "Canciones (…)", "… Cargando"]);
     let asked = |filter| Request::Search { query: "marea".into(), filter };
     assert_eq!(s.reply(Ok(Page { more: Some("sigue".into()), ..songs() })), asked(Filter::Songs));
     s.shows(&["Canciones (4+)", "Corriente"]);
@@ -431,7 +472,7 @@ fn long_lists_load_as_they_are_read() {
     s.reply(Ok(page(0, Some("a"))));
     s.press(KeyCode::Tab).press(KeyCode::Down);
     assert!(s.app.outbox.is_empty());
-    s.press(KeyCode::End).shows(&["Cargando…", "Canción 39"]);
+    s.press(KeyCode::End).shows(&["… Cargando", "Canción 39"]);
     // Mientras carga no se vuelve a pedir.
     s.press(KeyCode::Up).press(KeyCode::Down);
     // Si falla, lo cargado sigue ahí y Enter en el final reintenta.
@@ -447,7 +488,7 @@ fn errors_are_shown_and_can_be_retried() {
     let mut s = Screen::new(120, 34);
     s.reply(Err(Error::Connection("no se encuentra el servidor".into())));
     s.shows(&["Sin conexión", "no se encuentra el servidor"]);
-    s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["Cargando…"]);
+    s.press(KeyCode::Tab).press(KeyCode::Enter).shows(&["… Cargando"]);
     s.reply(Ok(songs()));
     s.shows(&["Corriente"]);
 }
@@ -583,4 +624,219 @@ fn a_second_only_changes_the_player_bar() {
     s.wait(1).text();
     let changed = before.diff(s.terminal.backend().buffer());
     assert!((1..=2).contains(&changed.len()), "cambiaron {} celdas", changed.len());
+}
+
+#[test]
+fn own_themes_are_files_and_come_after_the_others() {
+    let mut s = Screen::on_disk(120, 34, "[theme]\nname = \"verde\"\n");
+    s.file("themes/Atardecer.toml", "[theme]\nbase = \"nord\"\naccent = \"#ff8800\"\n[layout]\nborders = \"double\"\n");
+    s.file("themes/roto.toml", "[theme]\naccent = \"naranja\"\n").file("themes/notas.txt", "no es un tema");
+    s.write("t").shows(&["Tema: Atardecer", "╔"]);
+    assert_eq!(s.app.config.theme.background, Color::Rgb(0x2e, 0x34, 0x40));
+    assert_eq!(s.color("▸"), Color::Rgb(0xff, 0x88, 0));
+    assert_eq!(s.read("config.toml"), "[theme]\nname = \"Atardecer\"\n");
+    // El que tiene un error se salta y se dice cuál es.
+    s.write("t").shows(&["Tema: terminal ·", "roto.toml", "╭"]);
+}
+
+#[test]
+fn colors_changed_in_the_menu_make_a_theme_of_your_own() {
+    let mut s = Screen::on_disk(120, 40, "[theme]\nname = \"nord\"\n");
+    s.write("o").shows(&["Personalizar", "Tema", "nord", "Animaciones"]);
+    s.press(KeyCode::Down).press(KeyCode::Enter).shows(&["Colores de nord", "Fondo", "#2e3440"]);
+    (0..3).for_each(|_| {
+        s.press(KeyCode::Down);
+    });
+    // Lo que no es un color se dice y no se guarda.
+    s.press(KeyCode::Enter).write("zz").press(KeyCode::Enter).shows(&["Color principal", "color desconocido"]);
+    s.press(KeyCode::Esc).press(KeyCode::Enter);
+    (0..7).for_each(|_| {
+        s.press(KeyCode::Backspace);
+    });
+    s.write("#ff8800").press(KeyCode::Enter).shows(&["Colores de mi-tema", "a partir de nord", "#ff8800"]);
+    assert_eq!(s.color("▸"), Color::Rgb(0xff, 0x88, 0));
+    let file = s.read("themes/mi-tema.toml");
+    assert!(file.contains("base = \"nord\"\n") && file.contains("\naccent = \"#ff8800\""), "{file}");
+    assert_eq!(s.read("config.toml"), "[theme]\nname = \"mi-tema\"\n");
+    // Se puede quitar, y vuelve el del tema del que parte.
+    s.press(KeyCode::Delete).shows(&["#88c0d0"]);
+    assert!(s.read("themes/mi-tema.toml").contains("\n# accent = \"#ff8800\""));
+    // Las flechas recorren los colores, también los degradados.
+    s.press(KeyCode::End).press(KeyCode::Up);
+    s.press(KeyCode::Left).press(KeyCode::Left).press(KeyCode::Left).shows(&["#1db954, #fabd2f, #ff5a50"]);
+    assert!(s.read("themes/mi-tema.toml").contains("\nvisualizer = [\"#1db954\", \"#fabd2f\", \"#ff5a50\"]"));
+    s.press(KeyCode::Esc).shows(&["Personalizar"]).press(KeyCode::Esc).hides("Personalizar");
+}
+
+#[test]
+fn every_row_of_the_menu_changes_something_and_goes_back() {
+    let mut s = Screen::on_disk(120, 40, "");
+    let before = s.text();
+    s.write("v").write("o");
+    for (look, name) in Look::ALL {
+        // Los colores, el tema nuevo y el archivo no tienen valores que recorrer.
+        if matches!(look, Look::Colors | Look::NewTheme | Look::File) {
+            s.press(KeyCode::Down);
+            continue;
+        }
+        let mut seen = vec![s.app.look(look)];
+        loop {
+            s.press(KeyCode::Right).shows(&[name]);
+            let value = s.app.look(look);
+            if value == seen[0] {
+                break;
+            }
+            assert!(!seen.contains(&value) && seen.len() < 20, "{name}: {seen:?} y {value}");
+            seen.push(value);
+            // La altura no da la vuelta.
+            if look == Look::BarsHeight {
+                s.press(KeyCode::Left);
+                break;
+            }
+        }
+        s.press(KeyCode::Down);
+    }
+    s.press(KeyCode::Esc).write("v").press(KeyCode::Down).press(KeyCode::Up);
+    let after = s.text();
+    // Lo que hay detrás de un carácter doble no se ve.
+    let seen = |line: &str| line.split("Hidden").next().map(String::from);
+    let changed: Vec<_> = before.lines().zip(after.lines()).filter(|(a, b)| seen(a) != seen(b)).collect();
+    assert!(changed.is_empty(), "{changed:#?}");
+    let saved = Config::parse(&s.read("config.toml")).unwrap();
+    assert_eq!((saved.theme.name.as_str(), saved.visualizer.enabled), ("terminal", false));
+}
+
+#[test]
+fn the_screen_can_be_arranged() {
+    let layout = |text: &str| {
+        let mut s = Screen::with(120, 34, &format!("[layout]\n{text}"));
+        s.reply(Ok(songs()));
+        s
+    };
+    let line = |s: &mut Screen, text: &str| s.text().lines().position(|l| l.contains(text));
+    let mut s = layout("rows = [\"player\", \"panels\", \"search\"]\npanels = [\"content\", \"sidebar\"]");
+    assert_eq!(
+        [line(&mut s, "Detenido"), line(&mut s, "Home"), line(&mut s, "Search ─")],
+        [Some(0), Some(5), Some(31)]
+    );
+    s.shows(&["╮╭ Library"]);
+    // Sin barra lateral se llega a ella con Tab; sin buscador, aparece mientras se escribe.
+    let mut s = layout("rows = [\"panels\"]\npanels = [\"content\"]\ncolumns = [\"artist\", \"title\"]");
+    s.hides("Luz").shows(&["Library"]).press(KeyCode::Tab).shows(&["Luz"]).hides("Library").hides("3:34");
+    let text = s.text();
+    let head = text.lines().nth(1).unwrap();
+    assert!(head.find("Artista") < head.find("Título"), "{text}");
+    // Sin reproductor, un error se lee en el borde.
+    s.press(KeyCode::Enter).sound().tell(Event::Failed("motivo".into())).shows(&["motivo"]);
+    s.hides("Pulsa").write("/fa").shows(&["Enter: buscar", "fa"]).press(KeyCode::Esc).hides("Enter: buscar");
+    // En una línea.
+    let mut s = layout("player = \"compact\"\nborders = \"none\"");
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().wait(5).hides("│");
+    let text = s.text();
+    let last = text.lines().last().unwrap();
+    assert!(["▶", "Luz · Marea Alta", "0:05 ━", "3:34"].iter().all(|part| last.contains(part)), "{text}");
+}
+
+#[test]
+fn any_arrangement_draws_at_any_size() {
+    let configs = [
+        "[layout]\nrows = [\"player\", \"visualizer\", \"panels\", \"search\"]\npanels = [\"content\", \"sidebar\"]\n\
+         sidebar_width = 80\n[visualizer]\nenabled = true\nstyle = \"mirror\"\nheight = 3\nbar_width = 8\nbar_gap = 0",
+        "[layout]\nrows = [\"panels\", \"visualizer\"]\npanels = [\"content\"]\ncolumns = [\"title\"]\n\
+         [visualizer]\nenabled = true\nstyle = \"line\"\n[animations]\nenabled = true\n\
+         [theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]",
+        "[layout]\nplayer = \"compact\"\ncolumns = [\"album\", \"duration\", \"title\", \"number\", \"artist\"]\n\
+         [symbols]\nprogress_head = \"●\"\nplaying = \"夜\"\n[animations]\nenabled = true\nplaying = [\"夜\", \"\"]",
+    ];
+    for config in configs {
+        for width in [1, 39, 40, 41, 61, 65, 71, 72, 73, 100, 200] {
+            for height in [1, 13, 14, 15, 21, 40] {
+                let mut s = Screen::with(width, height, config);
+                s.reply(Ok(home()));
+                s.run(8);
+                s.press(KeyCode::Tab).press(KeyCode::Enter).sound();
+                s.app.animate(s.now, noise);
+                s.run(8);
+                s.write("/faro").text();
+                s.press(KeyCode::Esc).write("o").text();
+                s.press(KeyCode::Down).press(KeyCode::Enter).text();
+                s.press(KeyCode::Enter).text();
+            }
+        }
+    }
+}
+
+#[test]
+fn animations_only_wake_while_something_plays_or_loads() {
+    let on = "[animations]\nenabled = true\nfps = 10\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]";
+    let mut s = Screen::with(120, 34, on);
+    // Mientras carga gira; cuando llega, la lista aparece y todo se queda quieto.
+    assert_eq!(s.run(30), 30);
+    s.reply(Ok(Page { items: (0..20).map(|i| song(&format!("Canción {i}"), 60)).collect(), more: None }));
+    s.shows(&["Canción 0"]).hides("Canción 19");
+    assert!((2..6).contains(&s.run(30)));
+    s.shows(&["Canción 19"]);
+    assert_eq!(s.app.next_update(s.now), None);
+    // Sonando se mueven la marca y el borde.
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().hides("Título ▶");
+    let frame = Duration::from_millis(100);
+    s.run(1);
+    let (first, corner) = (s.text(), s.color("╭"));
+    for _ in 0..3 {
+        assert!(s.app.next_update(s.now).unwrap() <= frame);
+        s.run(1);
+    }
+    assert_ne!(first, s.text());
+    assert_ne!(corner, s.color("╭"));
+    // En pausa, nada: ni despierta ni cambia.
+    s.press(KeyCode::Char(' ')).text();
+    assert_eq!(s.app.next_update(s.now), None);
+    let paused = s.text();
+    s.wait(5);
+    s.app.animate(s.now, noise);
+    assert_eq!(s.text(), paused);
+    // Apagadas, solo queda el reloj.
+    let mut s = Screen::with_songs(120, 34);
+    s.press(KeyCode::Enter).sound().shows(&["▶  Luz"]);
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
+}
+
+#[test]
+fn long_titles_slide_only_with_animations() {
+    let long = "Una canción con un título larguísimo que no cabe de ninguna manera en una ventana pequeña";
+    let mut s = Screen::with(50, 20, "[animations]\nenabled = true\nfps = 10");
+    s.reply(Ok(Page { items: vec![song(long, 600)], more: None }));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound();
+    s.run(5);
+    s.shows(&["│ Una canción con"]);
+    s.run(80);
+    s.hides("│ Una canción con").shows(&["Reproduciendo"]);
+    s.press(KeyCode::Char(' ')).shows(&["│ Una canción con", "…"]);
+}
+
+#[test]
+fn changes_made_in_the_files_are_applied_without_closing() {
+    let mut s = Screen::on_disk(120, 34, "[theme]\nname = \"nord\"\n");
+    assert!(!s.app.reload());
+    s.file("themes/mio.toml", "[theme]\nbase = \"claro\"\n");
+    s.file("config.toml", "[theme]\nname = \"mio\"\n[player]\nvolume_step = 20\n[visualizer]\nenabled = true\n");
+    assert!(s.app.reload());
+    s.shows(&["Se han aplicado los cambios", "▁▁ ▁▁"]).write("+").shows(&["Vol: 90%"]);
+    assert_eq!(s.app.config.theme.background, Color::Rgb(0xfa, 0xf6, 0xee));
+    assert!(!s.app.reload());
+    // También los de un tema o de su base.
+    s.file("themes/mio.toml", "[theme]\nbase = \"claro\"\n[symbols]\nselected = \"»\"\n");
+    assert!(s.app.reload());
+    s.shows(&["» Home"]);
+    // Un error se explica y lo que se ve sigue como estaba.
+    s.file("themes/mio.toml", "[theme]\nbase = \"claro\"\n\nborder = \n");
+    assert!(s.app.reload());
+    s.shows(&["No se han aplicado tus cambios", "mio.toml", "línea 4", "» Home"]);
+    // Al arreglarlo, el cuadro se cierra solo.
+    s.file("themes/mio.toml", "[theme]\nbase = \"claro\"\n");
+    assert!(s.app.reload());
+    s.hides("línea 4").shows(&["▸ Home"]);
+    // Lo cambiado con el teclado no cuenta como un cambio de fuera.
+    s.file("themes/mio.toml", "").write("t");
+    assert!(!s.app.reload());
 }

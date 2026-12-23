@@ -42,7 +42,8 @@ actions! {
     QueueRemove "queue_remove" "Quitar de la cola, la playlist o la biblioteca"
     Rename "rename" "Cambiar el nombre de tu playlist"
     Visualizer "visualizer" "Mostrar / ocultar el visualizador"
-    Theme "theme" "Cambiar de tema de color"
+    Theme "theme" "Cambiar de tema"
+    Customize "customize" "Personalizar: colores, disposición, animaciones"
     Help "help" "Mostrar esta ayuda"
     Quit "quit" "Salir"
 }

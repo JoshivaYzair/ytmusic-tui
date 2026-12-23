@@ -1,0 +1,28 @@
+# Cópialo en la carpeta "themes", junto a config.toml, y elígelo con t.
+
+[theme]
+base = "nord"
+background = "#1f1a24"
+text = "#eadfd8"
+dim = "#8a7a85"
+accent = "#ff9e64"
+border = "#4a3f4f"
+border_active = ["#ff5a50", "#fabd2f", "#c678dd"]
+progress = ["#ff5a50", "#fabd2f"]
+visualizer = ["#c678dd", "#ff5a50", "#fabd2f"]
+
+[layout]
+rows = ["player", "visualizer", "panels", "search"]
+panels = ["content", "sidebar"]
+borders = "thick"
+
+[symbols]
+progress_head = "●"
+
+[animations]
+enabled = true
+
+[visualizer]
+enabled = true
+style = "mirror"
+height = 8

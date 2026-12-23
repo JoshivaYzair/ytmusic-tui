@@ -17,16 +17,18 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
-use ratatui::text::Span;
-use ratatui::widgets::{Block, BorderType, Paragraph, Widget};
+use ratatui::symbols::border;
+use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Focus, Input};
 use crate::keys::Action;
+use crate::layout::{Panel, PlayerSize, Row};
 use crate::theme::Theme;
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 14;
+const SEARCH_HEIGHT: u16 = 3;
 /// Filas que el visualizador deja como mínimo a los paneles del centro.
 const MIN_PANELS: u16 = 8;
 /// Por debajo de este ancho solo cabe un panel: se muestra el que tiene el foco.
@@ -34,50 +36,92 @@ const TWO_PANELS: u16 = 72;
 
 pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let area = frame.area();
-    let theme = &app.config.theme;
+    let (theme, layout) = (&app.config.theme, &app.config.layout);
     frame.buffer_mut().set_style(area, Style::new().bg(theme.background).fg(theme.text));
     app.room.set(0);
+    app.lively.set(false);
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         let text = format!("Terminal demasiado pequeña (mínimo {MIN_WIDTH}x{MIN_HEIGHT})");
         frame.render_widget(Paragraph::new(text), area);
         return;
     }
-    // Las cuentas se hacen a mano: `Layout` resuelve ecuaciones, y se llevaba más de la mitad del
-    // tiempo de cada dibujo.
-    let (top, rest) = split_y(area, 3);
-    let (middle, bottom) = split_y(rest, rest.height - 5);
-    let mut height = app.config.visualizer.height.min(middle.height.saturating_sub(MIN_PANELS));
-    if height >= 2 {
-        app.room.set(spectrum::room(area.width - 2));
+    // Las cuentas se hacen a mano: `Layout` de ratatui resuelve ecuaciones, y se llevaba más de la
+    // mitad del tiempo de cada dibujo.
+    let has = |row| layout.rows.contains(&row);
+    let player_height = if layout.player == PlayerSize::Full { 5 } else { 1 };
+    // Sin su sitio, el buscador aparece arriba mientras se escribe en él.
+    let floating = app.focus == Focus::Input && !has(Row::Search);
+    let mut free = area.height;
+    for (there, height) in [(has(Row::Search) || floating, SEARCH_HEIGHT), (has(Row::Player), player_height)] {
+        free -= if there { height } else { 0 };
     }
-    if height < 2 || app.spectrum.is_none() {
-        height = 0;
+    let mut bars = 0;
+    if has(Row::Visualizer) {
+        bars = app.config.visualizer.height.min(free.saturating_sub(MIN_PANELS));
+        if bars >= 2 {
+            app.room.set(spectrum::room(area.width - 2, &app.config.visualizer));
+        }
+        if bars < 2 || app.spectrum.is_none() {
+            bars = 0;
+        }
     }
-    let (middle, bars) = split_y(middle, middle.height - height);
-
-    let cursor = search_box(top, frame.buffer_mut(), app);
     let buf = frame.buffer_mut();
-    let mut main = middle;
-    if area.width >= TWO_PANELS {
-        let (left, right) = split_x(middle, (area.width / 5).clamp(20, 30));
-        sidebar::draw(left, buf, app);
-        content::draw(right, buf, app);
-        main = right;
-    } else if app.focus == Focus::Sidebar {
-        sidebar::draw(middle, buf, app);
-    } else {
-        content::draw(middle, buf, app);
+    let mut cursor = None;
+    let mut rest = area;
+    let mut take = |height| {
+        let (row, below) = split_y(rest, height);
+        rest = below;
+        row
+    };
+    if floating {
+        cursor = search_box(take(SEARCH_HEIGHT), buf, app);
     }
-    if let Some(notice) = &app.notice {
-        put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), theme.accent());
+    for row in &layout.rows {
+        match row {
+            Row::Search => cursor = search_box(take(SEARCH_HEIGHT), buf, app),
+            Row::Panels => panels(take(free - bars), buf, app),
+            Row::Visualizer if bars == 0 => {}
+            Row::Visualizer => {
+                let row = take(bars);
+                spectrum::draw(Rect { x: row.x + 1, width: row.width - 2, ..row }, buf, app);
+            }
+            Row::Player => player::draw(take(player_height), buf, app, now),
+        }
     }
-    if bars.height > 0 {
-        spectrum::draw(Rect { x: bars.x + 1, width: bars.width - 2, ..bars }, buf, app);
-    }
-    player::draw(bottom, buf, app, now);
     let cursor = app.dialog.as_ref().map_or(cursor, |d| dialog::draw(area, buf, app, d));
     if let Some(at) = cursor {
         frame.set_cursor_position(at);
+    }
+}
+
+/// La barra lateral y la lista, o solo el panel activo si no caben los dos.
+fn panels(area: Rect, buf: &mut Buffer, app: &App) {
+    let layout = &app.config.layout;
+    let side = layout.panels.iter().position(|p| *p == Panel::Sidebar);
+    let mut main = area;
+    if let Some(side) = side.filter(|_| area.width >= TWO_PANELS) {
+        let width = match layout.sidebar_width {
+            0 => (area.width / 5).clamp(20, 30),
+            width => width.min(area.width - MIN_WIDTH),
+        };
+        let left;
+        if side == 0 {
+            (left, main) = split_x(area, width);
+        } else {
+            (main, left) = split_x(area, area.width - width);
+        }
+        sidebar::draw(left, buf, app);
+        content::draw(main, buf, app);
+    } else if app.focus == Focus::Sidebar {
+        sidebar::draw(area, buf, app);
+    } else {
+        content::draw(area, buf, app);
+    }
+    // Sin el reproductor a la vista, por qué no suena una canción solo se puede leer aquí.
+    let hidden = !layout.rows.contains(&Row::Player);
+    if let Some(notice) = app.notice.as_ref().or(app.player.error.as_ref().filter(|_| hidden)) {
+        let style = app.config.theme.notice;
+        put(buf, main.x + 2, main.bottom() - 1, main.width - 4, &format!(" {notice} "), style);
     }
 }
 
@@ -99,11 +143,11 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
     let (left, right) = split_x(area, area.width - help_width);
 
     let typing = app.focus == Focus::Input;
-    let inner = panel(left, buf, theme, "Search", typing);
+    let inner = panel(left, buf, app, "Search", typing);
     if typing {
         // Aquí las letras escriben: los atajos vuelven al salir.
         let hint = " Enter: buscar · Esc: salir y usar los atajos ";
-        put(buf, left.x + 2, left.bottom() - 1, left.width - 4, hint, theme.accent());
+        put(buf, left.x + 2, left.bottom() - 1, left.width - 4, hint, theme.notice);
     }
     let inner = Rect { x: inner.x + 1, width: inner.width - 2, ..inner };
     let mut cursor = None;
@@ -113,10 +157,10 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
         let text = format!("Pulsa {} para buscar", app.config.keys.label(Action::Search));
         put(buf, inner.x, inner.y, inner.width, &text, theme.dim());
     } else {
-        put(buf, inner.x, inner.y, inner.width, &app.input.text, Style::new().fg(theme.text));
+        put(buf, inner.x, inner.y, inner.width, &app.input.text, theme.text());
     }
 
-    let inner = panel(right, buf, theme, "", false);
+    let inner = panel(right, buf, app, "", false);
     put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &hint, theme.dim());
     cursor
 }
@@ -130,21 +174,72 @@ fn field(area: Rect, buf: &mut Buffer, theme: &Theme, input: &Input) -> Position
         before = &before[first..];
     }
     let start = input.before_cursor().len() - before.len();
-    put(buf, area.x, area.y, area.width, &input.text[start..], Style::new().fg(theme.text));
+    put(buf, area.x, area.y, area.width, &input.text[start..], theme.text());
     Position::new(area.x + before.width() as u16, area.y)
 }
 
 /// Dibuja el marco de un panel, resaltado si está activo, y devuelve el interior.
-fn panel(area: Rect, buf: &mut Buffer, theme: &Theme, title: &str, active: bool) -> Rect {
-    let accent = theme.accent();
-    let (border, style) = if active { (accent, theme.strong()) } else { (theme.dim(), accent) };
-    let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(border);
-    if !title.is_empty() {
-        block = block.title(Span::styled(format!(" {title} "), style));
-    }
+fn panel(area: Rect, buf: &mut Buffer, app: &App, title: &str, active: bool) -> Rect {
+    framed(area, buf, app, app.config.layout.borders.set(), title, active)
+}
+
+fn framed(area: Rect, buf: &mut Buffer, app: &App, borders: border::Set, title: &str, active: bool) -> Rect {
+    let theme = &app.config.theme;
+    let border = if active { theme.border_active.at(0.0) } else { theme.border };
+    let block = Block::bordered().border_set(borders).border_style(border);
     let inner = block.inner(area);
     block.render(area, buf);
+    if active && !theme.border_active.is_flat() {
+        around(area, buf, app);
+    }
+    if !title.is_empty() && area.width > 2 {
+        buf.set_stringn(area.x + 1, area.y, format!(" {title} "), area.width as usize - 2, theme.title(active));
+    }
     inner
+}
+
+/// Reparte el degradado del borde activo por el marco; si algo suena, da una vuelta cada pocos
+/// segundos.
+fn around(area: Rect, buf: &mut Buffer, app: &App) {
+    const SECONDS: usize = 6;
+    let animations = &app.config.animations;
+    let mut start = 0.0;
+    if animations.enabled && animations.border {
+        let turn = SECONDS * animations.fps as usize;
+        start = (app.frame % turn) as f32 / turn as f32;
+        if app.player.is_playing() {
+            app.lively.set(true);
+        }
+    }
+    let (width, height) = (area.width - 1, area.height - 1);
+    // Una celda es el doble de alta que de ancha.
+    let length = f32::from(2 * width + 4 * height);
+    let mut paint = |x, y, at: u16| {
+        let style = app.config.theme.border_active.around(f32::from(at) / length - start);
+        buf[(x, y)].set_style(style);
+    };
+    for i in 0..=width {
+        paint(area.x + i, area.y, i);
+        paint(area.x + width - i, area.y + height, width + 2 * height + i);
+    }
+    for i in 1..height {
+        paint(area.x + width, area.y + i, width + 2 * i);
+        paint(area.x, area.y + height - i, 2 * width + 2 * height + 2 * i);
+    }
+}
+
+/// El fotograma que toca de una animación o, si no se mueve, su símbolo.
+fn animated<'a>(app: &'a App, frames: &'a [String], still: &'a str) -> &'a str {
+    if !app.config.animations.enabled || frames.is_empty() {
+        return still;
+    }
+    app.lively.set(true);
+    &frames[app.frame % frames.len()]
+}
+
+/// El símbolo de lo que está cargando.
+fn loading(app: &App) -> &str {
+    animated(app, &app.config.animations.loading, &app.config.symbols.loading)
 }
 
 /// Escribe `text` en `width` celdas; si no cabe, termina en `…`.
@@ -163,10 +258,10 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
 /// Estilo de una fila de lista. La seleccionada resalta entera solo en el panel activo.
 fn row_style(theme: &Theme, selected: bool, active: bool, playing: bool) -> Style {
     match (selected, active) {
-        (true, true) => theme.selected(),
+        (true, true) => theme.selected,
         (true, false) => theme.strong(),
-        _ if playing => theme.accent(),
-        _ => Style::new().fg(theme.text),
+        _ if playing => theme.playing,
+        _ => theme.text(),
     }
 }
 

@@ -1,0 +1,15 @@
+# Cópialo en la carpeta "themes", junto a config.toml, y elígelo con t.
+
+[theme]
+base = "claro"
+accent = "#3b6ea5"
+selected = "#dfe7ef"
+selected_text = "text"
+border_active = "dim"
+
+[layout]
+rows = ["panels", "player"]
+panels = ["content"]
+player = "compact"
+borders = "none"
+columns = ["title", "artist", "duration"]

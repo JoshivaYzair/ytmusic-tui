@@ -1,113 +1,233 @@
-//! Temas de color. Cada uno son cuatro colores; de ellos salen todos los estilos.
+//! Temas de color: de qué color es cada parte de la pantalla.
+//!
+//! Los que vienen incluidos son cuatro colores, y las demás partes los usan. Un tema propio es un
+//! archivo que puede cambiar cualquiera de ellas; `config` lo lee y aquí llega ya mezclado.
 
 use ratatui::style::{Color, Modifier, Style};
+use toml::{Table, Value};
 
-#[derive(Debug, Clone, Copy)]
+/// Lo que se puede colorear: su nombre en `[theme]`, su nombre en el menú y si admite un degradado.
+/// Las cuatro primeras son colores; las demás pueden usarlas por su nombre.
+pub const PARTS: [(&str, &str, bool); 14] = [
+    ("background", "Fondo", false),
+    ("text", "Texto", false),
+    ("dim", "Texto secundario", false),
+    ("accent", "Color principal", false),
+    ("border", "Bordes", false),
+    ("border_active", "Borde del panel activo", true),
+    ("title", "Títulos", false),
+    ("playing", "Canción que suena", false),
+    ("selected", "Selección", false),
+    ("selected_text", "Texto de la selección", false),
+    ("progress", "Barra de progreso", true),
+    ("progress_rest", "Resto de la barra", false),
+    ("visualizer", "Visualizador", true),
+    ("notice", "Avisos", false),
+];
+
+/// Los colores básicos, por su posición en `PARTS`.
+pub const BASIC: usize = 4;
+
+/// Los temas incluidos: fondo, texto, texto secundario y color principal. El primero es el tema por
+/// defecto; la tecla de cambiar los recorre en este orden.
+pub const BUILT_IN: [(&str, [&str; BASIC]); 11] = [
+    // La paleta no se conoce: el cian se lee en casi todas; el azul, mejor sobre fondo claro.
+    ("terminal", ["reset", "reset", "reset", "cyan"]),
+    ("terminal-azul", ["reset", "reset", "reset", "blue"]),
+    ("terminal-magenta", ["reset", "reset", "reset", "magenta"]),
+    ("rojo", ["#0f0f0f", "#e5e5e5", "#7f7f7f", "#ff5a50"]),
+    ("nord", ["#2e3440", "#d8dee9", "#8892a6", "#88c0d0"]),
+    ("dracula", ["#282a36", "#f8f8f2", "#6272a4", "#ff79c6"]),
+    ("gruvbox", ["#282828", "#ebdbb2", "#928374", "#fabd2f"]),
+    ("catppuccin", ["#1e1e2e", "#cdd6f4", "#7f849c", "#cba6f7"]),
+    ("tokyo-night", ["#1a1b26", "#c0caf5", "#737aa2", "#7aa2f7"]),
+    ("claro", ["#faf6ee", "#3b3a36", "#857f73", "#a8480f"]),
+    ("verde", ["#0a0a0a", "#d0d0d0", "#6c6c6c", "#1db954"]),
+];
+
+/// Los colores de un tema incluido, como si estuvieran en `[theme]`.
+pub fn built_in(name: &str) -> Option<Table> {
+    let (_, colors) = BUILT_IN.iter().find(|(n, _)| *n == name)?;
+    Some(PARTS.iter().zip(colors).map(|((key, ..), color)| ((*key).into(), Value::from(*color))).collect())
+}
+
+/// Uno o varios colores que se reparten a lo largo de algo.
+#[derive(Debug, Clone)]
+pub struct Gradient(Vec<Style>);
+
+impl Gradient {
+    /// Con un solo color no hay nada que repartir.
+    pub fn is_flat(&self) -> bool {
+        self.0.len() == 1
+    }
+
+    /// El color en un punto, de 0 a 1.
+    pub fn at(&self, place: f32) -> Style {
+        self.mix(place.clamp(0.0, 1.0) * (self.0.len() - 1) as f32)
+    }
+
+    /// El color en un punto de un camino cerrado: después del último vuelve el primero.
+    pub fn around(&self, place: f32) -> Style {
+        self.mix(place.rem_euclid(1.0) * self.0.len() as f32)
+    }
+
+    /// Los colores exactos se mezclan; de los de la paleta de la terminal se toma el más cercano.
+    fn mix(&self, place: f32) -> Style {
+        let color = |i: usize| self.0[i % self.0.len()];
+        let (a, b) = (color(place as usize), color(place as usize + 1));
+        let share = place.fract();
+        if let (Some(Color::Rgb(r, g, b)), Some(Color::Rgb(r2, g2, b2))) = (a.fg, b.fg) {
+            let part = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * share).round() as u8;
+            return a.fg(Color::Rgb(part(r, r2), part(g, g2), part(b, b2)));
+        }
+        if share < 0.5 { a } else { b }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Theme {
-    pub name: &'static str,
+    pub name: String,
     pub background: Color,
     pub text: Color,
-    dim: Color,
-    accent: Color,
-}
-
-/// Colores sueltos del archivo de configuración: sustituyen a los del tema, sea cual sea.
-#[derive(Debug, Default)]
-pub struct Colors {
-    pub background: Option<Color>,
-    pub text: Option<Color>,
-    pub dim: Option<Color>,
-    pub accent: Option<Color>,
-}
-
-impl Colors {
-    pub fn is_empty(&self) -> bool {
-        [self.background, self.text, self.dim, self.accent].iter().all(Option::is_none)
-    }
-}
-
-/// El fondo y el texto de la terminal, y un color de su paleta.
-const fn terminal(name: &'static str, accent: Color) -> Theme {
-    Theme { name, background: Color::Reset, text: Color::Reset, dim: Color::Reset, accent }
-}
-
-const fn rgb(name: &'static str, [background, text, dim, accent]: [u32; 4]) -> Theme {
-    Theme {
-        name,
-        background: Color::from_u32(background),
-        text: Color::from_u32(text),
-        dim: Color::from_u32(dim),
-        accent: Color::from_u32(accent),
-    }
+    dim: Style,
+    accent: Style,
+    pub border: Style,
+    pub border_active: Gradient,
+    title: Style,
+    /// La canción que suena, en las listas.
+    pub playing: Style,
+    /// La fila seleccionada del panel activo.
+    pub selected: Style,
+    pub progress: Gradient,
+    pub progress_rest: Style,
+    pub visualizer: Gradient,
+    /// Avisos y pistas, encima de los bordes.
+    pub notice: Style,
+    /// Cada color de `PARTS` tal como está escrito, y para enseñarlo.
+    pub values: [String; PARTS.len()],
+    samples: [Gradient; PARTS.len()],
 }
 
 impl Theme {
-    /// El primero es el tema por defecto; la tecla de cambiar los recorre en este orden.
-    pub const ALL: [Self; 11] = [
-        // La paleta no se conoce: el cian se lee en casi todas; el azul, mejor sobre fondo claro.
-        terminal("terminal", Color::Cyan),
-        terminal("terminal-azul", Color::Blue),
-        terminal("terminal-magenta", Color::Magenta),
-        rgb("rojo", [0x0f0f0f, 0xe5e5e5, 0x7f7f7f, 0xff5a50]),
-        rgb("nord", [0x2e3440, 0xd8dee9, 0x8892a6, 0x88c0d0]),
-        rgb("dracula", [0x282a36, 0xf8f8f2, 0x6272a4, 0xff79c6]),
-        rgb("gruvbox", [0x282828, 0xebdbb2, 0x928374, 0xfabd2f]),
-        rgb("catppuccin", [0x1e1e2e, 0xcdd6f4, 0x7f849c, 0xcba6f7]),
-        rgb("tokyo-night", [0x1a1b26, 0xc0caf5, 0x737aa2, 0x7aa2f7]),
-        rgb("claro", [0xfaf6ee, 0x3b3a36, 0x857f73, 0xa8480f]),
-        rgb("verde", [0x0a0a0a, 0xd0d0d0, 0x6c6c6c, 0x1db954]),
-    ];
-
-    pub fn find(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.name == name)
-    }
-
-    pub fn next(&self) -> Self {
-        let at = Self::ALL.iter().position(|t| t.name == self.name).map_or(0, |i| i + 1);
-        Self::ALL[at % Self::ALL.len()]
-    }
-
-    pub fn with(self, colors: &Colors) -> Self {
-        Self {
-            name: self.name,
-            background: colors.background.unwrap_or(self.background),
-            text: colors.text.unwrap_or(self.text),
-            dim: colors.dim.unwrap_or(self.dim),
-            accent: colors.accent.unwrap_or(self.accent),
+    /// Lee `[theme]` con todos sus colores puestos.
+    pub fn new(table: &Table) -> Result<Self, String> {
+        let known = |key: &str| key == "name" || PARTS.iter().any(|(part, ..)| *part == key);
+        if let Some(key) = table.keys().find(|key| !known(key)) {
+            let parts = PARTS.map(|(key, ..)| key).join(", ");
+            return Err(format!("theme.{key}: no existe. Hay: {parts}"));
         }
+        let lists = parts(|i| {
+            let (key, _, gradient) = PARTS[i];
+            let list = match table.get(key) {
+                Some(Value::Array(list)) if gradient && !list.is_empty() => list.as_slice(),
+                Some(one @ Value::String(_)) => std::slice::from_ref(one),
+                _ if gradient => return Err(format!("theme.{key}: se esperaba un color o una lista de colores")),
+                _ => return Err(format!("theme.{key}: se esperaba un color, como \"cyan\" o \"#ff8800\"")),
+            };
+            let texts = list.iter().map(|v| v.as_str().ok_or(format!("theme.{key}: se esperaban textos")));
+            texts.collect::<Result<Vec<&str>, String>>()
+        })?;
+        let color = |i: usize, text: &str| {
+            text.parse::<Color>().map_err(|_| format!("theme.{}: color desconocido: \"{text}\"", PARTS[i].0))
+        };
+        let [background, text, dim, accent] = [0, 1, 2, 3].map(|i| color(i, lists[i][0]));
+        let (background, text, dim, accent) = (background?, text?, dim?, accent?);
+        // Encima de un borde atenuado, lo demás no se atenúa.
+        let ink = |color| Style::new().fg(color).remove_modifier(Modifier::DIM);
+        // El color de la terminal se atenúa: el gris de su paleta no sirve, porque en algunas es
+        // igual que el fondo.
+        let dim = if dim == Color::Reset { Style::new().add_modifier(Modifier::DIM) } else { ink(dim) };
+        let style = |i: usize, name: &str| match name {
+            "background" => Ok(ink(background)),
+            "text" => Ok(ink(text)),
+            "dim" => Ok(dim),
+            "accent" => Ok(ink(accent)),
+            other => color(i, other).map(ink),
+        };
+        let at = |key: &str| PARTS.iter().position(|(part, ..)| *part == key).expect("está en PARTS");
+        let one = |key: &str| style(at(key), lists[at(key)][0]);
+        let many = |key: &str| {
+            let colors = lists[at(key)].iter().map(|name| style(at(key), name));
+            colors.collect::<Result<_, _>>().map(Gradient)
+        };
+        let bar = one("selected")?;
+        let selected = if lists[at("selected_text")][0] == "background" {
+            // Con los colores al revés sirve también el fondo de la terminal, que no se puede usar
+            // como color de texto.
+            strong(bar).bg(background).add_modifier(Modifier::REVERSED)
+        } else {
+            one("selected_text")?.bg(bar.fg.unwrap_or(Color::Reset))
+        };
+        Ok(Self {
+            name: table.get("name").and_then(Value::as_str).unwrap_or_default().into(),
+            background,
+            text,
+            dim,
+            accent: ink(accent),
+            border: one("border")?,
+            border_active: many("border_active")?,
+            title: one("title")?,
+            playing: one("playing")?,
+            selected,
+            progress: many("progress")?,
+            progress_rest: one("progress_rest")?,
+            visualizer: many("visualizer")?,
+            notice: one("notice")?,
+            samples: parts(|i| many(PARTS[i].0))?,
+            values: lists.map(|list| list.join(", ")),
+        })
     }
 
-    /// Texto secundario y bordes inactivos. El color de la terminal se atenúa: el gris de su
-    /// paleta no sirve, porque en algunas es igual que el fondo.
+    /// Una muestra de un color de `PARTS`, por su posición; de un degradado, el punto `place`.
+    pub fn sample(&self, part: usize, place: f32) -> Style {
+        self.samples[part].at(place)
+    }
+
+    /// Texto normal.
+    pub fn text(&self) -> Style {
+        Style::new().fg(self.text)
+    }
+
+    /// Texto secundario.
     pub fn dim(&self) -> Style {
-        match self.dim {
-            Color::Reset => Style::new().add_modifier(Modifier::DIM),
-            color => Style::new().fg(color),
-        }
+        self.dim
     }
 
-    /// Encima de un borde atenuado, el texto no se atenúa.
     pub fn accent(&self) -> Style {
-        Style::new().fg(self.accent).remove_modifier(Modifier::DIM)
+        self.accent
     }
 
-    /// Títulos y lo que suena. Sin negrita con los colores de la paleta: algunas terminales la
-    /// muestran cambiando el color por su versión clara.
+    /// El color principal, para lo que está elegido en un panel que no es el activo.
     pub fn strong(&self) -> Style {
-        let style = self.accent();
-        if matches!(self.accent, Color::Rgb(..)) { style.add_modifier(Modifier::BOLD) } else { style }
+        strong(self.accent)
     }
 
-    /// La fila seleccionada, con los colores al revés: así sirve también el fondo de la terminal,
-    /// que no se puede usar como color de texto.
-    pub fn selected(&self) -> Style {
-        self.strong().bg(self.background).add_modifier(Modifier::REVERSED)
+    /// El título de un panel; el del activo se marca más.
+    pub fn title(&self, active: bool) -> Style {
+        if active { strong(self.title) } else { self.title }
     }
+}
+
+/// Sin negrita con los colores de la paleta: algunas terminales la muestran cambiando el color por
+/// su versión clara.
+fn strong(style: Style) -> Style {
+    if matches!(style.fg, Some(Color::Rgb(..))) { style.add_modifier(Modifier::BOLD) } else { style }
+}
+
+/// Un valor por cada parte, o el primer error.
+fn parts<T>(of: impl FnMut(usize) -> Result<T, String>) -> Result<[T; PARTS.len()], String> {
+    let all: Vec<T> = (0..PARTS.len()).map(of).collect::<Result<_, _>>()?;
+    Ok(all.try_into().unwrap_or_else(|_| unreachable!("hay uno por parte")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+
+    fn theme(toml: &str) -> Theme {
+        Config::parse(&format!("[theme]\n{toml}")).unwrap().theme
+    }
 
     /// Contraste entre dos colores según WCAG 2: de 1 a 21.
     fn contrast(a: Color, b: Color) -> f64 {
@@ -125,28 +245,49 @@ mod tests {
 
     #[test]
     fn every_theme_can_be_read() {
-        for t in Theme::ALL.iter().filter(|t| t.background != Color::Reset) {
-            for (part, color, least) in [("text", t.text, 7.0), ("dim", t.dim, 3.0), ("accent", t.accent, 4.5)] {
+        for (name, _) in BUILT_IN {
+            let t = theme(&format!("name = \"{name}\""));
+            if t.background == Color::Reset {
+                continue;
+            }
+            let colors =
+                [("text", t.text, 7.0), ("dim", t.dim.fg.unwrap(), 3.0), ("accent", t.accent.fg.unwrap(), 4.5)];
+            for (part, color, least) in colors {
                 let got = contrast(color, t.background);
-                assert!(got >= least, "{}: {part} tiene {got:.2} y hace falta {least}", t.name);
+                assert!(got >= least, "{name}: {part} tiene {got:.2} y hace falta {least}");
             }
         }
     }
 
     #[test]
-    fn switching_goes_through_all_of_them_and_back() {
-        let mut theme = Theme::ALL[0];
-        for expected in Theme::ALL[1..].iter().chain(&Theme::ALL[..1]) {
-            theme = theme.next();
-            assert_eq!(theme.name, expected.name);
-        }
+    fn the_terminal_theme_never_sets_a_background_or_a_text_color() {
+        let t = theme("");
+        assert_eq!((t.background, t.text, t.dim().fg), (Color::Reset, Color::Reset, None));
+        assert_eq!(t.selected.bg, Some(Color::Reset));
+        assert!(!t.strong().add_modifier.contains(Modifier::BOLD));
     }
 
     #[test]
-    fn the_terminal_theme_never_sets_a_background_or_a_text_color() {
-        let t = Theme::ALL[0];
-        assert_eq!((t.background, t.text, t.dim().fg), (Color::Reset, Color::Reset, None));
-        assert_eq!(t.selected().bg, Some(Color::Reset));
-        assert!(!t.strong().add_modifier.contains(Modifier::BOLD));
+    fn a_part_can_use_another_color_by_its_name() {
+        let t =
+            theme("accent = \"#ff8800\"\nborder = \"accent\"\ntitle = \"red\"\nselected = \"dim\"\ndim = \"#888888\"");
+        let orange = Some(Color::Rgb(0xff, 0x88, 0));
+        assert_eq!((t.border.fg, t.playing.fg, t.title(true).fg), (orange, orange, Some(Color::Red)));
+        assert_eq!(t.selected.fg, Some(Color::Rgb(0x88, 0x88, 0x88)));
+        // Con su propio color de texto, la selección no va al revés.
+        let t = theme("selected = \"#333333\"\nselected_text = \"white\"");
+        assert_eq!((t.selected.fg, t.selected.bg), (Some(Color::White), Some(Color::Rgb(0x33, 0x33, 0x33))));
+        assert!(!t.selected.add_modifier.contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn gradients_mix_exact_colors_and_not_the_ones_of_the_palette() {
+        let t = theme("progress = [\"#000000\", \"#ffffff\"]\nvisualizer = [\"red\", \"blue\"]");
+        let grey = |v| Some(Color::Rgb(v, v, v));
+        assert_eq!([0.0, 0.5, 1.0, 2.0].map(|x| t.progress.at(x).fg), [0, 128, 255, 255].map(grey));
+        // En un camino cerrado vuelve al principio sin saltos.
+        assert_eq!([0.0, 0.25, 0.5, 0.75, 1.0].map(|x| t.progress.around(x).fg), [0, 128, 255, 128, 0].map(grey));
+        assert_eq!([0.0, 0.4, 0.6].map(|x| t.visualizer.at(x).fg.unwrap()), [Color::Red, Color::Red, Color::Blue]);
+        assert!(t.border_active.is_flat() && !t.progress.is_flat());
     }
 }

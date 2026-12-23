@@ -42,7 +42,8 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | d | Quitar lo seleccionado de la cola, de tu playlist o de la biblioteca; borrar una playlist |
 | e | Cambiar el nombre de una playlist |
 | v | Mostrar u ocultar el visualizador |
-| t | Cambiar de tema de color |
+| t | Cambiar de tema |
+| o | Personalizar: colores, disposición, visualizador y animaciones |
 | ? / q | Ayuda / salir |
 
 Mientras se escribe en la búsqueda, las letras son texto: Esc sale de ella y los atajos vuelven a
@@ -95,34 +96,78 @@ Qué conviene saber:
 - La sesión la guarda el Administrador de credenciales de Windows, cifrada con tu usuario, y nunca
   se escribe en un archivo. En Linux y macOS todavía no se guarda: dura hasta cerrar la aplicación.
 
-## Configuración
+## Personalizar
 
-Se crea la primera vez que se abre la aplicación, en `%APPDATA%\ytmusic-tui\config.toml`
-(Linux: `~/.config/ytmusic-tui/`, macOS: `~/Library/Application Support/ytmusic-tui/`).
-[config/default.toml](config/default.toml) explica cada opción y señala las que todavía no
-tienen efecto.
+![Menú de personalizar](docs/personalizar.png)
 
-### Visualizador
+Con `o` se abre el menú: `←` y `→` cambian lo elegido, se ve al momento y se guarda. Desde ahí se
+cambian el tema y cada color, los bordes, dónde va cada pieza de la pantalla y su tamaño, la forma del
+visualizador y las animaciones. Con `t` se pasa al tema siguiente sin abrir el menú.
 
-Con `v` aparecen encima del reproductor las barras de frecuencias de lo que suena, de graves a
-agudos, como en [cava](https://github.com/karlstav/cava). La elección se guarda. En `[visualizer]`
-se cambian las filas que ocupa (`height`) y los fotogramas por segundo (`fps`): con menos, gasta
-menos CPU. Apagado o en pausa no gasta nada, y las barras no dependen del volumen.
+Lo mismo y algo más se puede escribir en `config.toml`, que se crea la primera vez que se abre la
+aplicación en `%APPDATA%\ytmusic-tui\` (Linux: `~/.config/ytmusic-tui/`, macOS:
+`~/Library/Application Support/ytmusic-tui/`). [config/default.toml](config/default.toml) explica cada
+opción. Los cambios se aplican al volver a la terminal, sin cerrar la aplicación; si la tuya no avisa de
+que ha vuelto a primer plano, al pulsar `o`. Solo `[cache]` y lo inicial de `[player]` esperan a la
+próxima vez. Si algo está mal escrito, dice en qué archivo y línea, y sigue con lo que tenía.
 
 ### Temas
 
-Por defecto usa los colores de la terminal: su fondo, su texto y el cian de su paleta. Con `t` se
-recorren los temas, y el elegido se guarda en la configuración:
+Por defecto usa los colores de la terminal: su fondo, su texto y el cian de su paleta. Hay otros diez:
 
 ![Temas con colores propios](docs/temas.png)
 
 - `terminal`, `terminal-azul`, `terminal-magenta`: los colores de la terminal.
 - `rojo`, `nord`, `dracula`, `gruvbox`, `catppuccin`, `tokyo-night`, `claro`, `verde`.
 
-En `[theme]` se puede cambiar además cualquier color suelto, por ejemplo `accent = "#ff8800"`.
+Un tema tuyo es un archivo de la carpeta `themes`, junto a `config.toml`, y se llama como el archivo. Lo
+más rápido es crearlo desde el menú: cambiar un color de un tema incluido crea `mi-tema`, y «Crear un
+tema a partir de este» lo hace con el nombre que elijas. Solo lleva lo que cambia:
+
+```toml
+[theme]
+base = "nord"                                # el tema del que parte
+accent = "#ff9e64"
+border_active = ["#ff5a50", "#fabd2f"]       # un degradado
+
+[layout]
+rows = ["player", "visualizer", "panels", "search"]
+borders = "thick"
+
+[animations]
+enabled = true
+```
+
+Para compartirlo basta con pasar el archivo. En [ejemplos](ejemplos) hay dos para copiar a la carpeta
+`themes`: `atardecer`, con animaciones y otra disposición, y `minimo`, sin bordes ni barra lateral.
+
+![El tema atardecer](docs/atardecer.png)
+
+Se aplican por capas: los valores por defecto, los del tema y, encima, los de `config.toml`. Por eso un
+tema puede llevar `[theme]`, `[layout]`, `[symbols]`, `[animations]` y `[visualizer]`, y lo que se elige
+en el menú gana siempre.
 
 Los temas con fondo propio piden a la terminal que pinte también su margen (OSC 11) y se lo devuelven
 al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos.
+
+### Disposición y símbolos
+
+En `[layout]`: `rows` es lo que hay de arriba abajo y `panels`, de izquierda a derecha; lo que se quita
+no se ve. También el ancho de la barra lateral, el reproductor en una línea, las columnas de las listas
+y su orden, y los bordes, que admiten ocho caracteres cualesquiera. En `[symbols]`, los de la barra de
+progreso, el corazón y los del reproductor.
+
+### Visualizador y animaciones
+
+Con `v` aparecen las barras de frecuencias de lo que suena, de graves a agudos, como en
+[cava](https://github.com/karlstav/cava). En `[visualizer]` se cambian su forma (`bars`, `mirror`,
+`leds`, `line`), su altura, el ancho y la separación de las barras y los fotogramas por segundo.
+
+En `[animations]` se activan la marca de la canción que suena y la de carga, con los fotogramas que
+quieras; el giro del degradado del borde; el desplazamiento de los títulos largos, y la aparición de las
+listas. Están apagadas por defecto y solo se mueven mientras algo suena o carga: en pausa no gastan
+nada. Lo que más escribe en la terminal es el borde (unos 100 KB por segundo); `border = false` lo deja
+quieto.
 
 ## Compilar
 
@@ -160,24 +205,30 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   (OAuth 2.0 con PKCE), `data.rs` habla con la API y `secret.rs` guarda la sesión en el sistema.
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
   memoria, con la FFT de Symphonia.
-- `keys.rs`, `theme.rs`, `config.rs`: teclas, temas y archivo TOML.
+- `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
+  sin tocar las demás líneas del archivo. `theme.rs`, `layout.rs` y `keys.rs`: colores, disposición y
+  teclas.
 - `youtube/`: el cliente, en su propio hilo. Atiende una petición cada vez y guarda en memoria las
   últimas páginas. `parse.rs` convierte las respuestas en filas.
 
 ## Medidas
 
-Linux x86-64, terminal de 120×34, 22-12-2026, con `scripts/medir.py`:
+Linux x86-64, terminal de 120×34, 23-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | Fase 4 | Objetivo |
-|---|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | |
-| CPU con el visualizador (30 fotogramas/s) | | | 3,2 % de un núcleo | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | |
+| … con todas las animaciones | | | | | 2,1 % | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | |
+
+La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
+para ver el orden de magnitud, no para comparar décimas.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

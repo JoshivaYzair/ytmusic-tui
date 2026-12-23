@@ -1,18 +1,67 @@
 # Configuración de ytmusic-tui.
 # Para cambiar una opción, quita el "#" del principio de su línea. Lo demás usa estos valores.
 
+# Casi todo el aspecto se cambia también desde la aplicación, con la tecla o. Los cambios que hagas aquí
+# se aplican al volver a la terminal, sin cerrarla.
+
 [theme]
 # "terminal", "terminal-azul" y "terminal-magenta" usan el fondo, el texto y la paleta de tu terminal.
 # Con sus propios colores: "rojo", "nord", "dracula", "gruvbox", "catppuccin", "tokyo-night", "claro"
-# y "verde". Al cambiar de tema con el teclado, la elección se guarda aquí.
+# y "verde". Los tuyos son archivos de la carpeta "themes", junto a este, y se llaman como el archivo.
 name = "terminal"
-# Para cambiar solo algunos colores de cualquier tema: un nombre ("cyan"), "#rrggbb" o "reset", que
-# es el color de la terminal. Con un fondo "#rrggbb" se pinta también el margen de la terminal, que
-# recupera su color al salir.
+# Los colores que pongas aquí mandan sobre los de cualquier tema. Cada uno puede ser "#rrggbb", un nombre
+# ("cyan") o "reset", que es el de la terminal. Con un fondo "#rrggbb" se pinta también el margen de la
+# terminal, que recupera su color al salir.
 # background = "#0a0a0a"
 # text = "#d0d0d0"
-# dim = "#6c6c6c"           # texto secundario y bordes inactivos
-# accent = "#ff8800"        # bordes activos, selección y progreso
+# dim = "#6c6c6c"           # texto secundario
+# accent = "#ff8800"        # el color principal
+# Estos pueden usar además los de arriba, por su nombre.
+border = "dim"
+border_active = "accent"    # el del panel activo; admite un degradado: ["#ff5a50", "#fabd2f"]
+title = "accent"
+playing = "accent"          # la canción que suena, en las listas
+selected = "accent"         # el fondo de la fila seleccionada
+selected_text = "background"
+progress = "accent"         # admite un degradado
+progress_rest = "dim"
+visualizer = "accent"       # admite un degradado, de abajo arriba
+notice = "accent"           # avisos y pistas sobre los bordes
+
+[layout]
+# De arriba abajo. Quita lo que no quieras ver; "panels" tiene que estar. Sin "search", el buscador
+# aparece solo mientras escribes.
+rows = ["search", "panels", "visualizer", "player"]
+# De izquierda a derecha. Sin "sidebar", la barra lateral se abre con Tab.
+panels = ["sidebar", "content"]
+sidebar_width = 0           # en celdas (12-80); con 0 depende del ancho de la ventana
+player = "full"             # "full" o "compact", que ocupa una sola línea
+# "rounded", "plain", "thick", "double", "ascii", "none" o tus ocho caracteres, desde arriba a la
+# izquierda en el sentido de las agujas del reloj: "╭─╮│╯─╰│"
+borders = "rounded"
+# Las columnas de las listas, en el orden que quieras; "title" tiene que estar.
+columns = ["number", "title", "artist", "album", "duration"]
+
+[symbols]
+selected = "▸"              # la sección elegida
+like = "♥"
+playing = "▶"
+paused = "‖"
+stopped = "■"
+loading = "…"
+failed = "✖"
+progress = "━"
+progress_rest = "─"
+progress_head = ""          # el punto por el que va la canción, por ejemplo "●"
+
+[animations]
+enabled = false             # solo hay movimiento mientras algo suena o carga; en pausa no gasta nada
+fps = 12                    # fotogramas por segundo (1-30)
+playing = ["▁", "▃", "▅", "▇", "▅", "▃"]  # junto a la canción que suena; [] deja el símbolo quieto
+loading = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+border = true               # da vueltas el degradado de border_active, si tiene uno
+titles = true               # los títulos que no caben en el reproductor se desplazan
+lists = true                # las listas aparecen fila a fila
 
 [ui]
 show_covers = false         # portadas: sin efecto todavía (llega después de la Fase 4)
@@ -30,7 +79,10 @@ quality = "normal"          # sin efecto: sin Premium solo hay una calidad compa
 
 [visualizer]
 enabled = false             # barras de frecuencias; la tecla del visualizador lo cambia y lo guarda
+style = "bars"              # "bars", "mirror" (desde el centro), "leds" (segmentos) o "line"
 height = 6                  # filas que ocupa (2-20)
+bar_width = 2               # celdas de cada barra (1-8)
+bar_gap = 1                 # celdas entre barras (0-4)
 fps = 30                    # fotogramas por segundo (5-60): con más, gasta más CPU
 
 [cache]
@@ -65,5 +117,6 @@ save = "g"
 rename = "e"
 visualizer = "v"
 theme = "t"
+customize = "o"
 help = "?"
 quit = ["q", "ctrl+c"]

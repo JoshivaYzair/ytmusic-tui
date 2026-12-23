@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -8,7 +8,7 @@ use std::{env, io, mem, thread};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ytmusic_tui::account::{self, Google, Service, browser};
-use ytmusic_tui::app::App;
+use ytmusic_tui::app::{App, Dialog};
 use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::library::Library;
@@ -54,22 +54,64 @@ fn start() -> Result<(), String> {
             _ => return Err(format!("argumento desconocido: {}\n\n{USAGE}", arg.display())),
         }
     }
+    let mut problem = None;
     let config = match &path {
-        Some(path) => Config::load(path)?,
+        // Con un error se abre igual y se explica: en Windows, la ventana de un programa que termina
+        // se cierra antes de poder leer nada.
+        Some(path) => match Config::load(path) {
+            Err(e) => {
+                problem = Some(e);
+                Config::without(path)?
+            }
+            config => config?,
+        },
         None => Config::parse("")?,
     };
     // Todo lo que guarda la aplicación está en la misma carpeta.
     let library = Library::open(path.as_ref().map(|p| p.with_file_name("library")));
+    let background = config.theme.background;
+    let mut app = App::new(config, library);
+    if let (Some(e), Some(folder)) = (problem, path.as_ref().and_then(|p| p.parent())) {
+        let text = format!(
+            "{e} · Mientras tanto se usan los valores por defecto. El archivo está en {}; al arreglarlo, los cambios \
+             se aplican solos.",
+            folder.display()
+        );
+        app.dialog = Some(Dialog::Message { title: "Tu configuración tiene un error", text });
+    }
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
         .and_then(|terminal| {
-            let result = margin::set(config.theme.background)
-                .and_then(|()| run(terminal, App::new(config, library), path.as_deref()));
+            let result = margin::set(background).and_then(|()| watch_focus(true)).and_then(|()| run(terminal, app));
+            let _ = watch_focus(false);
             let _ = margin::reset();
             ratatui::restore();
             result
         })
         .map_err(|e| format!("terminal: {e}"))
+}
+
+/// Pide a la terminal que avise al volver a ella, para aplicar los cambios de la configuración.
+/// En Windows avisa siempre.
+#[cfg(windows)]
+fn watch_focus(_: bool) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn watch_focus(on: bool) -> io::Result<()> {
+    use ratatui::crossterm::event::{DisableFocusChange, EnableFocusChange};
+    use ratatui::crossterm::execute;
+    if !on {
+        return execute!(io::stdout(), DisableFocusChange);
+    }
+    // Si no se retira, los avisos se escribirían en la terminal como texto.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableFocusChange);
+        hook(info);
+    }));
+    execute!(io::stdout(), EnableFocusChange)
 }
 
 enum Message {
@@ -81,7 +123,7 @@ enum Message {
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
 /// otro fotograma del visualizador. Parado o en pausa no despierta nunca por su cuenta.
-fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io::Result<()> {
+fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
     let (tx, rx) = mpsc::sync_channel(32);
     let (jobs, inbox) = mpsc::channel();
@@ -112,15 +154,13 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
     let mut background = app.config.theme.background;
     let mut redraw = true;
     loop {
-        for setting in mem::take(&mut app.unsaved) {
-            if let Some(Err(e)) = config.map(|path| config::save(path, &setting)) {
-                app.notice = Some(format!("El cambio no se ha podido guardar: {e}"));
-            }
-        }
         for link in mem::take(&mut app.links) {
             if let Err(e) = browser::open(&link) {
                 app.notice = Some(format!("No se ha podido abrir el navegador: {e}"));
             }
+        }
+        if let Some(Err(e)) = app.edit.take().map(|file| browser::edit(&file)) {
+            app.notice = Some(format!("No se ha podido abrir el editor: {e}"));
         }
         for job in app.accounts.drain(..) {
             let service = match &mut service {
@@ -171,6 +211,8 @@ fn run(mut terminal: DefaultTerminal, mut app: App, config: Option<&Path>) -> io
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),
                     Event::Resize(..) => true,
+                    // Quizá se vuelve de cambiar la configuración en otra ventana.
+                    Event::FocusGained => app.reload(),
                     _ => false,
                 },
             };
