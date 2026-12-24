@@ -109,8 +109,7 @@ fn sliding<'a>(app: &App, text: &'a str, width: u16) -> Cow<'a, str> {
     }
     app.lively.set(true);
     let letters = text.chars().count() + GAP.chars().count();
-    // Cuatro letras por segundo se leen bien.
-    let steps = app.song_frame() * 4 / app.config.animations.fps as usize;
+    let steps = app.song_frame() * animations.titles_speed as usize / animations.fps as usize;
     let skip = (steps % (letters + REST)).saturating_sub(REST);
     let mut left = width as usize;
     let around = text.chars().chain(GAP.chars()).cycle().skip(skip);

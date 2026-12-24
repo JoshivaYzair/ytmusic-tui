@@ -1,0 +1,14 @@
+# Un gato que parpadea mientras carga.
+fps = 3
+===
+ /\_/\
+( o.o )
+ > ^ <
+---
+ /\_/\
+( o.o )
+ > ^ <
+---
+ /\_/\
+( -.- )
+ > ^ <

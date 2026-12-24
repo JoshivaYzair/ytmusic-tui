@@ -1,0 +1,4 @@
+# Un círculo que crece desde el centro.
+when = "d"
+characters = "·:"
+trail = 0.06

@@ -1,0 +1,6 @@
+# Lo nuevo entra desde abajo y empuja a lo de antes.
+pace = "1 - (1 - t) ^ 3"
+when = "1 - y / h"
+trail = 0
+old_y = "y + floor(t * h)"
+new_y = "max(0, y + floor(t * h) - h)"

@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use super::*;
-use crate::config::quoted;
+use crate::config::{BACKGROUNDS, quoted};
 
 /// Una fila de la galería.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl App {
                 Choose::Image(image) => self.use_image(&image),
                 Choose::Browse => self.browse = true,
                 Choose::Write => self.ask_name(Naming::Value(Look::Background), None),
-                Choose::Folder => match self.config.create_backgrounds() {
+                Choose::Folder => match self.config.create_folder(BACKGROUNDS) {
                     Ok(folder) => self.links.push(folder.display().to_string()),
                     Err(e) => self.notice = Some(e),
                 },

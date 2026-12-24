@@ -1,0 +1,6 @@
+# Llamas que suben desde abajo.
+define = """
+up = (h - y) / (h * (0.25 + 0.75 * density))
+wind = 0.7 * noise(x * 0.18, y * 0.35 + t * 5) + 0.3 * noise(x * 0.4 + 50, y * 0.6 + t * 9)
+"""
+level = "0.93 - up + (wind - 0.55) * 0.9"

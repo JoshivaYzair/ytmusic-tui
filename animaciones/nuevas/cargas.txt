@@ -1,0 +1,20 @@
+# Un dibujo de carga: se ve en el centro mientras llega una sección.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-animaciones.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+
+fps = 4                         # cuadros por segundo
+
+# paint = { "*" = "#ffcc00" }
+# colors = ["#ff5a50", "#7aa2f7"]
+
+# Debajo de === va el dibujo, y cada --- empieza otro cuadro.
+===
+(^_^)
+ /|\
+---
+(-_-)
+ /|\
+---
+(^o^)
+ \|/

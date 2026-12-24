@@ -1,0 +1,4 @@
+# Tiras de 8 columnas que se abren a la vez.
+when = "x % 8 / 8"
+characters = "▌"
+trail = 0.1

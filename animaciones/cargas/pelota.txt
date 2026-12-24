@@ -1,0 +1,10 @@
+# Con fórmulas también se puede: una pelota que rebota.
+width = 24
+height = 6
+define = """
+ball_x = abs(t * 14 % (2 * w - 2) - (w - 1))
+ball_y = (h - 2) * (1 - abs(sin(t * 4)))
+"""
+characters = "oO"
+level = "if(y == h - 1, 0.3, x == round(ball_x) and y == round(ball_y))"
+paint = { o = "#808080" }

@@ -7,8 +7,9 @@ use std::{env, fs, io};
 use serde::Deserialize;
 use toml::{Table, Value};
 
+use crate::art::{self, Kind};
 use crate::keys::{Action, Key, KeyMap};
-use crate::layout::{Animations, Bars, Layout, Scene, Symbols, Transitions, Volume, check_characters};
+use crate::layout::{Animations, Bars, Layout, Pick, Scene, Symbols, Transitions, Volume, check_characters};
 use crate::player::Repeat;
 use crate::scene;
 use crate::theme::{self, BUILT_IN, Theme};
@@ -108,7 +109,7 @@ pub struct Audio {
 #[serde(deny_unknown_fields)]
 pub struct Visualizer {
     pub enabled: bool,
-    pub style: Bars,
+    pub style: Pick<Bars>,
     pub height: u16,
     pub bar_width: u16,
     pub bar_gap: u16,
@@ -319,22 +320,42 @@ impl Config {
 
     /// Las imágenes de la carpeta `fondos`, tal como se escriben en la configuración.
     pub fn backgrounds(&self) -> Vec<String> {
-        self.files_like(&["jpg", "jpeg", "png", "gif"])
+        self.files_like(BACKGROUNDS, &["jpg", "jpeg", "png", "gif"])
     }
 
-    /// Los dibujos hechos con letras de la carpeta `fondos`.
-    pub fn scenes(&self) -> Vec<String> {
-        self.files_like(&[scene::KIND])
+    /// Las animaciones de la persona, tal como se escriben en la configuración.
+    pub fn arts(&self, kind: Kind) -> Vec<String> {
+        self.files_like(kind.folder(), &[art::FILE])
     }
 
-    fn files_like(&self, kinds: &[&str]) -> Vec<String> {
-        let files = self.path.iter().flat_map(|path| fs::read_dir(path.with_file_name(BACKGROUNDS)));
+    /// Escribe el archivo de una animación nueva, si no hay otra que se llame así. Devuelve cómo se escribe
+    /// en la configuración.
+    pub fn create_art(&self, kind: Kind, name: &str, text: &str) -> Result<String, String> {
+        check_name(name)?;
+        let file = format!("{}/{name}.{}", kind.folder(), art::FILE);
+        if self.file_of(&file).exists() {
+            return Err(format!("Ya hay una que se llama {name}"));
+        }
+        let folder = self.create_folder(kind.folder())?;
+        write_text(&folder.join(format!("{name}.{}", art::FILE)), text)?;
+        Ok(file)
+    }
+
+    /// Pone la guía de las animaciones junto a la configuración, y dice dónde está.
+    pub fn write_guide(&self) -> Result<PathBuf, String> {
+        let file = self.path.as_ref().ok_or(NO_FOLDER)?.with_file_name("guia-animaciones.txt");
+        write_text(&file, art::GUIDE)?;
+        Ok(file)
+    }
+
+    fn files_like(&self, folder: &str, kinds: &[&str]) -> Vec<String> {
+        let files = self.path.iter().flat_map(|path| fs::read_dir(path.with_file_name(folder)));
         let names = files.flatten().flatten().filter_map(|file| file.file_name().into_string().ok());
         let wanted = |name: &String| {
             let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
             kind.is_some_and(|kind| kinds.contains(&&*kind))
         };
-        let mut all: Vec<String> = names.filter(wanted).map(|name| format!("{BACKGROUNDS}/{name}")).collect();
+        let mut all: Vec<String> = names.filter(wanted).map(|name| format!("{folder}/{name}")).collect();
         all.sort_unstable();
         all
     }
@@ -342,7 +363,7 @@ impl Config {
     /// Copia una imagen en la carpeta `fondos`, para que siga ahí aunque se borre o se mueva. Devuelve
     /// cómo se escribe en la configuración.
     pub fn import_background(&self, image: &Path) -> Result<String, String> {
-        let folder = self.create_backgrounds()?;
+        let folder = self.create_folder(BACKGROUNDS)?;
         let copy = || -> io::Result<String> {
             let none = || io::Error::from(io::ErrorKind::InvalidFilename);
             let (stem, kind) = (image.file_stem().ok_or_else(none)?, image.extension().ok_or_else(none)?);
@@ -364,9 +385,9 @@ impl Config {
         copy().map(|name| format!("{BACKGROUNDS}/{name}")).map_err(|e| format!("No se ha podido copiar la imagen: {e}"))
     }
 
-    /// Crea la carpeta `fondos` y dice dónde está.
-    pub fn create_backgrounds(&self) -> Result<PathBuf, String> {
-        let folder = self.path.as_ref().ok_or("No hay carpeta de configuración")?.with_file_name(BACKGROUNDS);
+    /// Crea una carpeta junto a la configuración y dice dónde está.
+    pub fn create_folder(&self, name: &str) -> Result<PathBuf, String> {
+        let folder = self.path.as_ref().ok_or(NO_FOLDER)?.with_file_name(name);
         fs::create_dir_all(&folder).map_err(|e| format!("No se ha podido crear la carpeta: {e}"))?;
         Ok(folder)
     }
@@ -449,14 +470,7 @@ impl Config {
     /// Crea un tema a partir del que se está usando y lo elige.
     pub fn create_theme(&mut self, name: &str) -> Result<(), String> {
         let path = self.path.as_ref().ok_or("no hay una carpeta de configuración donde guardarlo")?;
-        let valid = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
-        // Windows no admite estos nombres de archivo.
-        let upper = name.to_uppercase();
-        let port = |start| upper.strip_prefix(start).is_some_and(|n: &str| n.len() == 1);
-        let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&&*upper) || port("COM") || port("LPT");
-        if name.is_empty() || !name.chars().all(valid) || reserved {
-            return Err("El nombre solo puede tener letras, números, espacios y guiones".into());
-        }
+        check_name(name)?;
         let file = folder(path).join(format!("{name}.toml"));
         if file.exists() || BUILT_IN.iter().any(|(n, _)| *n == name) {
             return Err(format!("Ya hay un tema que se llama {name}"));
@@ -492,6 +506,27 @@ impl Config {
         }
         done
     }
+}
+
+const NO_FOLDER: &str = "No hay carpeta de configuración";
+
+/// Si un archivo se puede llamar así.
+fn check_name(name: &str) -> Result<(), String> {
+    let valid = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    // Windows no admite estos nombres de archivo.
+    let upper = name.to_uppercase();
+    let port = |start| upper.strip_prefix(start).is_some_and(|n: &str| n.len() == 1);
+    let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&&*upper) || port("COM") || port("LPT");
+    if name.is_empty() || !name.chars().all(valid) || reserved {
+        return Err("El nombre solo puede tener letras, números, espacios y guiones".into());
+    }
+    Ok(())
+}
+
+/// Con los finales de línea del sistema, para que se lea bien en cualquier editor.
+fn write_text(file: &Path, text: &str) -> Result<(), String> {
+    let text = if cfg!(windows) { text.replace('\n', "\r\n") } else { text.into() };
+    fs::write(file, text).map_err(|e| format!("No se ha podido crear {}: {e}", short(file)))
 }
 
 /// El nombre de un archivo para un aviso; de un tema, también su carpeta.
@@ -580,11 +615,16 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Lee un archivo TOML; si está mal escrito, dice en qué línea y qué pone en ella.
 fn parse_toml(text: &str) -> Result<Table, String> {
+    read_toml(text).map_err(|(place, why)| format!("{place}: {why}"))
+}
+
+/// Lo mismo, con el sitio por un lado y por otro el motivo, que está en inglés.
+pub fn read_toml(text: &str) -> Result<Table, (String, String)> {
     text.parse().map_err(|e: toml::de::Error| {
         let start = e.span().map_or(0, |span| span.start.min(text.len()));
         let number = text.as_bytes()[..start].iter().filter(|b| **b == b'\n').count();
         let line: String = text.lines().nth(number).unwrap_or_default().trim().chars().take(60).collect();
-        format!("línea {}, «{line}»: {}", number + 1, e.message())
+        (format!("línea {}, «{line}»", number + 1), e.message().into())
     })
 }
 
@@ -604,6 +644,7 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
     let sidebar = raw.layout.sidebar_width;
     for (name, ok, range) in [
         ("layout.sidebar_width", sidebar == 0 || (12..=80).contains(&sidebar), "12-80, o ser 0"),
+        ("animations.titles_speed", (1..=40).contains(&raw.animations.titles_speed), "1-40"),
         ("animations.fps", (1..=30).contains(&raw.animations.fps), "1-30"),
         ("transitions.duration", (50..=3000).contains(&raw.transitions.duration), "50-3000"),
         ("transitions.fps", (5..=120).contains(&raw.transitions.fps), "5-120"),

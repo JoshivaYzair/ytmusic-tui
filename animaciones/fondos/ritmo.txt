@@ -1,0 +1,9 @@
+# Anillos que salen del centro con los graves y chispas con los agudos.
+fps = 20
+characters = " .:-=+*#"
+define = """
+ring = 0.5 + 0.5 * sin(d * 20 - t * 4)
+spark = rand(x, y, floor(t * 10)) < high * 0.05
+"""
+level = "if(spark, 1, ring * ring * (0.15 + 1.4 * bass) * (1.2 - d) - 0.1)"
+color = "d"

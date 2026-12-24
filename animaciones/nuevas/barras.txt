@@ -1,0 +1,12 @@
+# Unas barras de sonido: qué se ve en cada celda según lo que suena.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-animaciones.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+
+# bar es la altura de esta barra, de 0 a 1; h, el alto; y, la fila desde arriba.
+level = "bar * h > h - 1 - y"
+characters = "#"                # con varias letras, letter elige cuál, de 0 a 1
+# letter = "1 - v"
+
+color = "1 - v"                 # qué color del degradado: 0 el primero, 1 el último
+colors = ["#7aa2f7", "#cba6f7", "#ff79c6"]

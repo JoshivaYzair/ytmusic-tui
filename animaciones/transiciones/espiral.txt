@@ -1,0 +1,5 @@
+# Da vueltas desde el centro hacia fuera.
+when = "0.4 * fract(a + d * 2) + 0.6 * d"
+characters = "·•●"
+trail = 0.1
+duration = 600

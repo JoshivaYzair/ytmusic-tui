@@ -5,9 +5,11 @@
 
 pub mod account;
 pub mod app;
+pub mod art;
 pub mod audio;
 pub mod command;
 pub mod config;
+pub mod formula;
 pub mod ground;
 pub mod image;
 pub mod keys;

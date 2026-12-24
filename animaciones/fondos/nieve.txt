@@ -1,0 +1,10 @@
+# Copos que caen meciéndose.
+characters = "*+."
+define = """
+lane = x + round(2 * sin(t * 0.9 + y / 5))
+around = h * (1 + 0.6 * rand(lane, 32))
+gone = floor((t * (1.2 + 1.8 * rand(lane, 33)) + rand(lane, 34) * around) % around)
+"""
+level = "if(rand(lane, 31) < density * 0.7 and gone == y, 0.45 + 0.55 * rand(lane, 37), 0)"
+letter = "rand(lane, 36)"
+color = "rand(lane, 38)"

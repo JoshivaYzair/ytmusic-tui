@@ -5,6 +5,7 @@
 //! de los cambios: en cada dibujo se compara lo que hay con lo que había. Parado no gasta nada, y con las
 //! animaciones apagadas ni siquiera guarda la pantalla.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::{Buffer, Cell};
@@ -12,7 +13,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use crate::app::{App, Shown};
-use crate::layout::Transition;
+use crate::art::{Art, Change, Live, Now};
+use crate::layout::{Listed, Pick, Transition};
 use crate::scene::{hash, unit};
 use crate::sixel::UNDER;
 
@@ -25,10 +27,42 @@ pub enum Part {
     Screen,
 }
 
+/// Un paso concreto: uno de los que vienen incluidos o uno de la persona.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    Known(Transition),
+    Own(Arc<Art>),
+}
+
+impl Effect {
+    /// El que dice la configuración. Al azar, uno distinto según `seed`. `None`: ninguno, o no se puede usar.
+    pub fn of(pick: &Pick<Transition>, app: &App, seed: u32) -> Option<Self> {
+        match pick {
+            Pick::Known(Transition::None) => None,
+            Pick::Known(Transition::Random) => {
+                // Los dos primeros son no tener ninguno y este.
+                let known = &Transition::ALL[2..];
+                let own = app.arts.random.as_deref().unwrap_or_default();
+                let at = seed as usize % (known.len() + own.len());
+                let known = known.get(at).map(|(effect, ..)| Self::Known(*effect));
+                known.or_else(|| Some(Self::Own(own[at - Transition::ALL[2..].len()].clone())))
+            }
+            Pick::Known(effect) => Some(Self::Known(*effect)),
+            Pick::File(file) => app.art(file).cloned().map(Self::Own),
+        }
+    }
+
+    /// Lo que dura.
+    pub fn duration(&self, app: &App) -> Duration {
+        let own = if let Self::Own(art) = self { art.duration } else { None };
+        Duration::from_millis(own.unwrap_or(app.config.transitions.duration).into())
+    }
+}
+
 #[derive(Debug)]
 struct Running {
     part: Part,
-    effect: Transition,
+    effect: Effect,
     start: Instant,
     seed: u32,
     /// Dónde, y lo que había. Vacío hasta que se dibuja por primera vez.
@@ -47,7 +81,7 @@ pub struct Stage {
     seed: u32,
     drawn: Option<Instant>,
     /// El que se quiere ver ya.
-    asked: Option<Transition>,
+    asked: Option<Pick<Transition>>,
 }
 
 impl Stage {
@@ -67,40 +101,25 @@ impl Stage {
         };
         let new = self.shown.expect("se acaba de guardar");
         let content = if new.view != old.view {
-            options.section
+            Some(&options.section)
         } else if new.tab != old.tab {
-            options.tab
-        } else if old.loading && !new.loading {
-            options.load
+            Some(&options.tab)
         } else {
-            Transition::None
+            (old.loading && !new.loading).then_some(&options.load)
         };
+        let asked = self.asked.take();
+        let dialog = asked.as_ref().or((new.dialog != old.dialog).then_some(&options.dialog));
         let changed = [
             (Part::Content, content),
-            (Part::Player, if new.song != old.song { options.song } else { Transition::None }),
-            (
-                Part::Dialog,
-                match self.asked.take() {
-                    Some(effect) => effect,
-                    None if new.dialog != old.dialog => options.dialog,
-                    None => Transition::None,
-                },
-            ),
-            (Part::Screen, if new.theme != old.theme { options.theme } else { Transition::None }),
+            (Part::Player, (new.song != old.song).then_some(&options.song)),
+            (Part::Dialog, dialog),
+            (Part::Screen, (new.theme != old.theme).then_some(&options.theme)),
         ];
-        for (part, effect) in changed {
-            if effect == Transition::None {
-                continue;
-            }
+        for (part, pick) in changed {
+            let Some(pick) = pick else { continue };
             self.seed = self.seed.wrapping_add(1);
-            let effect = match effect {
-                Transition::Random => {
-                    // Los dos primeros son no tener ninguno y este.
-                    let all = &Transition::ALL[2..];
-                    all[hash(self.seed, now.elapsed().subsec_nanos() ^ new.view as u32) as usize % all.len()].0
-                }
-                effect => effect,
-            };
+            let seed = hash(self.seed, now.elapsed().subsec_nanos() ^ new.view as u32);
+            let Some(effect) = Effect::of(pick, app, seed) else { continue };
             self.running.retain(|running| running.part != part);
             let (area, old) = Default::default();
             self.running.push(Running { part, effect, start: now, seed: self.seed, area, old });
@@ -108,7 +127,7 @@ impl Stage {
     }
 
     /// Enseña un paso en el cuadro que está abierto, como si acabara de cambiar.
-    pub fn play(&mut self, effect: Transition) {
+    pub fn play(&mut self, effect: Pick<Transition>) {
         self.asked = Some(effect);
     }
 
@@ -131,17 +150,15 @@ impl Stage {
             running.area = area.intersection(buf.area);
             running.old = running.area.positions().map(|at| self.screen[at].clone()).collect();
         }
-        let options = &app.config.transitions;
-        let (spent, whole) =
-            (now.saturating_duration_since(running.start), Duration::from_millis(options.duration.into()));
+        let (spent, whole) = (now.saturating_duration_since(running.start), running.effect.duration(app));
         // El primer dibujo ya se mueve.
-        let done = (spent + period(options.fps)).as_secs_f32() / whole.as_secs_f32();
+        let done = (spent + period(app.config.transitions.fps)).as_secs_f32() / whole.as_secs_f32();
         if done >= 1.0 || running.area.is_empty() || running.area != running.area.intersection(buf.area) {
             self.running.remove(at);
             return;
         }
-        let ink = app.config.theme.accent();
-        Mix { done, ink, characters: &options.characters, running }.draw(buf);
+        let bars = app.bars();
+        Mix::new(running, done, app, &bars).draw(buf);
     }
 
     /// Guarda lo que se ha dibujado para el próximo cambio.
@@ -187,10 +204,26 @@ enum Seen {
     /// Lo que había, o lo que hay, en otro sitio de la zona.
     OldAt(u16, u16),
     NewAt(u16, u16),
-    /// Una letra, del color principal.
+    /// Una letra, del color principal o de otro.
     Ink(char),
+    Painted(char, Style),
     /// Una letra con los colores de lo nuevo.
     Letter(char),
+}
+
+/// Los cuadros por segundo de un dibujo que no dice los suyos.
+const FRAMES: u32 = 12;
+
+/// Quién decide lo que se ve en cada celda.
+enum By<'a> {
+    Known(Transition),
+    Own(Box<Live<'a>>),
+}
+
+/// Mezcla `old` con lo que hay en `area`, a la parte `done` del camino.
+pub fn mix(effect: &Effect, done: f32, (area, old): (Rect, Vec<Cell>), buf: &mut Buffer, app: &App, bars: &[f32]) {
+    let running = Running { part: Part::Dialog, effect: effect.clone(), start: Instant::now(), seed: 1, area, old };
+    Mix::new(&running, done, app, bars).draw(buf);
 }
 
 struct Mix<'a> {
@@ -199,9 +232,17 @@ struct Mix<'a> {
     ink: Style,
     characters: &'a str,
     running: &'a Running,
+    now: Now<'a>,
 }
 
-impl Mix<'_> {
+impl<'a> Mix<'a> {
+    fn new(running: &'a Running, done: f32, app: &'a App, bars: &'a [f32]) -> Self {
+        let mut moment = app.moment(done, bars);
+        moment.seconds = done * running.effect.duration(app).as_secs_f32();
+        let ink = app.config.theme.accent();
+        Self { done, ink, characters: &app.config.transitions.characters, running, now: moment }
+    }
+
     fn draw(&self, buf: &mut Buffer) {
         let Running { area, old, .. } = self.running;
         // Las imágenes nuevas esperan al final, y con un espacio en su sitio se borran las que había.
@@ -212,10 +253,32 @@ impl Mix<'_> {
         }
         let new: Vec<Cell> = area.positions().map(|at| buf[at].clone()).collect();
         let index = |x: u16, y: u16| usize::from(y) * usize::from(area.width) + usize::from(x);
+        let mut by = match &self.running.effect {
+            Effect::Known(effect) => By::Known(*effect),
+            Effect::Own(art) => {
+                By::Own(Box::new(art.at((area.width, area.height), art.fps.unwrap_or(FRAMES), self.now)))
+            }
+        };
+        let paint = |cell: &mut Cell, symbol: char, style: Style| {
+            // Sin lo que tuviera: puede ser una fila con los colores al revés.
+            let bg = cell.bg;
+            cell.set_style(Style::reset()).set_char(symbol).set_style(style).set_bg(bg);
+        };
         for (i, at) in area.positions().enumerate() {
             let (x, y) = (at.x - area.x, at.y - area.y);
             let cell = &mut buf[at];
-            match self.seen(x, y, &new[i]) {
+            let seen = match &mut by {
+                By::Known(effect) => self.seen(*effect, x, y, &new[i]),
+                By::Own(own) => match own.change(x, y, new[i].symbol().trim().is_empty()) {
+                    Change::Old(from_x, from_y) if (from_x, from_y) == (x, y) => Seen::Old,
+                    Change::Old(x, y) => Seen::OldAt(x, y),
+                    Change::New(x, y) => Seen::NewAt(x, y),
+                    Change::Ink(symbol, None) => Seen::Ink(symbol),
+                    Change::Ink(symbol, Some(style)) => Seen::Painted(symbol, style),
+                    Change::Letter(symbol) => Seen::Letter(symbol),
+                },
+            };
+            match seen {
                 Seen::New => {}
                 Seen::Old => cell.clone_from(&old[i]),
                 Seen::OldAt(x, y) => {
@@ -225,11 +288,8 @@ impl Mix<'_> {
                     }
                 }
                 Seen::NewAt(x, y) => cell.clone_from(&new[index(x, y)]),
-                Seen::Ink(symbol) => {
-                    // Sin lo que tuviera: puede ser una fila con los colores al revés.
-                    let bg = cell.bg;
-                    cell.set_style(Style::reset()).set_char(symbol).set_style(self.ink).set_bg(bg);
-                }
+                Seen::Ink(symbol) => paint(cell, symbol, self.ink),
+                Seen::Painted(symbol, style) => paint(cell, symbol, style),
                 Seen::Letter(symbol) => {
                     cell.set_char(symbol);
                 }
@@ -237,8 +297,8 @@ impl Mix<'_> {
         }
     }
 
-    fn seen(&self, x: u16, y: u16, new: &Cell) -> Seen {
-        let Running { effect, area, seed, .. } = self.running;
+    fn seen(&self, effect: Transition, x: u16, y: u16, new: &Cell) -> Seen {
+        let Running { area, seed, .. } = self.running;
         let (t, seed) = (self.done, *seed);
         let (w, h) = (f32::from(area.width), f32::from(area.height));
         let (column, row) = (f32::from(x), f32::from(y));
@@ -352,6 +412,7 @@ fn ease(t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::{Kind, included};
 
     #[test]
     fn every_effect_goes_from_the_old_to_the_new() {
@@ -363,13 +424,19 @@ mod tests {
             });
             buf
         };
-        for (effect, name, _) in &Transition::ALL[2..] {
+        let known = Transition::ALL[2..].iter().map(|(effect, name, _)| (Effect::Known(*effect), *name));
+        let own = included(Kind::Transition).map(|art| {
+            let own = Art::parse(Kind::Transition, art.text).unwrap_or_else(|e| panic!("{}: {e}", art.name));
+            (Effect::Own(Arc::new(own)), art.name)
+        });
+        for (effect, name) in known.chain(own) {
             let count = |done: f32| {
                 let old = area.positions().map(|_| screen("a")[(0, 0)].clone()).collect();
                 let running =
-                    Running { part: Part::Content, effect: *effect, start: Instant::now(), seed: 7, area, old };
+                    Running { part: Part::Content, effect: effect.clone(), start: Instant::now(), seed: 7, area, old };
                 let mut buf = screen("b");
-                Mix { done, ink: Style::new(), characters: "", running: &running }.draw(&mut buf);
+                let now = Now { time: done, seconds: done, ..Now::default() };
+                Mix { done, ink: Style::new(), characters: "", running: &running, now }.draw(&mut buf);
                 // Fuera de su zona no toca nada.
                 let outside = buf.area.positions().filter(|at| !area.contains(*at));
                 assert!(outside.into_iter().all(|at| buf[at].symbol() == "b"), "{name}");

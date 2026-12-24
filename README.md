@@ -112,6 +112,8 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/dibujo matrix` | Cambia el dibujo que se mueve detrás |
 | `/visualizador espejo` | Enseña u oculta las barras de sonido |
 | `/animaciones sí` | Enciende o apaga las animaciones |
+| `/taller fondos` | Mira, copia, edita y prueba animaciones |
+| `/crear fondo mi lluvia` | Crea una animación tuya, o una playlist |
 | `/letra Consolas 14` | Cambia la letra y su tamaño, en la ventana propia |
 | `/portada` | Enseña en grande la portada de lo que suena |
 | `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
@@ -270,19 +272,61 @@ Están apagadas por defecto: se encienden en el menú o con `enabled = true` en 
 
 - Un paso al abrir una sección, cambiar de pestaña, terminar de cargar, abrir un cuadro, cambiar de canción y
   cambiar de tema. Para cada uno se elige entre doce (cortina, persiana, descifrar, lluvia de código,
-  interferencia, fuego…), al azar o ninguno, en `[transitions]`, con lo que dura y sus letras.
+  interferencia, fuego…), uno tuyo, al azar o ninguno, en `[transitions]`, con lo que dura y sus letras.
 - Un dibujo mientras carga una sección: un casete, un vinilo, un ecualizador, una onda, un radar, la lista en
-  gris o uno tuyo, con los fotogramas que escribas en `loader_frames`.
-- La marca de la canción que suena, el giro del degradado del borde y los títulos largos que se desplazan. Lo
-  que más escribe en la terminal es el borde (unos 100 KB por segundo); `border = false` lo deja quieto.
+  gris o uno tuyo.
+- Los símbolos de la canción que suena y de lo que carga, el degradado del borde, que da vueltas o hace lo que
+  diga tu fórmula, y los títulos largos que se desplazan. Lo que más escribe en la terminal es el borde (unos
+  100 KB por segundo); `border = false` lo deja quieto.
 
 Detrás de todo puede moverse un dibujo hecho con letras: lluvia de código, lluvia, nieve, estrellas, un viaje
 espacial, olas, fuego, plasma, burbujas o notas. Se elige en «Dibujo que se mueve», y en `[scene]` se cambian
-cuánto se nota, cuánto hay, la velocidad y sus letras. También vale uno tuyo: un archivo `.txt` en la carpeta
-`fondos`, con los fotogramas separados por una línea con `---`.
+cuánto se nota, cuánto hay, la velocidad y sus letras. También vale uno tuyo.
 
 Todo se mueve solo mientras algo suena, carga o cambia: en pausa no gasta nada. La excepción es «Se mueve
 también sin música», que hay que pedir.
+
+### Crear animaciones
+
+![El taller: hacer una animación, cambiarla en el editor y verla al momento](docs/taller.gif)
+
+Transiciones, fondos que se mueven, dibujos de carga y barras de sonido se pueden hacer enteros. En el menú,
+«Crear y probar animaciones…» abre el taller, y también lo hace `Enter` sobre cualquiera de ellas o `/taller`.
+A la izquierda está la lista y a la derecha, la elegida en marcha:
+
+- «Crear una nueva…» pide un nombre y abre un archivo de texto con una animación sencilla que ya funciona. Lo
+  mismo hace `/crear fondo mi lluvia`; con `transicion`, `carga` o `barras`, las demás.
+- `e` abre el archivo de la elegida. De las que vienen incluidas hace antes una copia tuya.
+- Con el taller abierto, cada vez que se guarda el archivo se ve el cambio, sin cerrar nada. Si hay un error,
+  dice cuál.
+- `Enter` la usa: `←` y `→` eligen en qué momento va una transición. `d` borra una tuya, y lo pregunta antes.
+
+Un archivo tiene las opciones arriba y, después de una línea con `===`, el dibujo, con los cuadros separados por
+`---`. Esto es una transición entera:
+
+```
+duration = 900
+paint = { ">" = "#ff5a50", "=" = "#ff8700" }
+===
+      ___
+  ~==|   \__
+~~===| o  __>
+  ~==|___/
+```
+
+En vez de un dibujo, o además, valen fórmulas cortas. Este fondo late con los graves:
+
+```
+level = "bass * (1 - d)"
+colors = ["#7aa2f7", "#ff79c6"]
+```
+
+La [guía](animaciones/guia.txt) cuenta todo lo que se puede poner, y se abre desde el taller. Los archivos están
+junto a `config.toml`, en `transiciones`, `fondos`, `cargas` y `barras`: se pueden pasar a otra persona sin más.
+Una fórmula solo hace cuentas: no puede leer archivos, ni usar Internet, ni quedarse dando vueltas.
+
+El taller se duerme al minuto de no tocar nada. Lo que se mueve con la música la analiza mientras suena, como el
+visualizador, aunque las barras no se vean.
 
 ### Portadas
 
@@ -380,6 +424,9 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   que cambian, y `ground.rs` hace lo mismo con el fondo cuando la pantalla se queda quieta.
 - `ui/stage.rs`: los pasos de una cosa a otra. Compara cada dibujo con el anterior y los mezcla celda a celda.
   `ui/loader.rs`: lo que se ve al cargar. `scene.rs`: los dibujos que se mueven detrás.
+- `art.rs`: las animaciones de la persona, leídas de sus archivos. `formula.rs` convierte cada fórmula en una
+  lista corta de pasos una sola vez, sin saltos ni repeticiones: siempre termina. `app/studio.rs` y
+  `ui/studio.rs`: el taller. Las incluidas están en `animaciones/`.
 - `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
   `app/orders.rs` hace lo que dice cada orden.
 - `window.rs`: la ventana propia, en Windows. `window/settings.rs` añade y quita su perfil en los ajustes de
@@ -394,17 +441,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -443,6 +490,23 @@ JPG, PNG y GIF añade unos 600 KB al ejecutable.
 
 Con la 0.11.0, el buscador abierto y quieto gasta un 0,00 % y no despierta a la aplicación; escribir ocho letras
 por segundo, con sugerencias, un 0,5 % de un núcleo. La RAM pasa de 18,8 a 21,1 MB la primera vez que se abre.
+
+Con la 0.12.0, lo que gasta una animación hecha por ti frente a las que vienen incluidas, sonando algo:
+
+| | CPU de un núcleo |
+|---|---:|
+| Sin animaciones | 1,5 % |
+| Fondo «plasma» incluido / hecho con una fórmula | 2,0 % / 2,0 % |
+| Fondo «lluvia de código» incluido / hecho con una fórmula | 2,0 % / 2,3 % |
+| Fondo con un dibujo (el gato) | 1,8 % |
+| Fondo que sigue a la música, sin las barras | 4,3 % |
+| Barras incluidas / «llamas», hechas con una fórmula, a 60 | 4,5 % / 4,8 % |
+| En pausa, con cualquiera de ellas | 0,00 % |
+
+En todos los casos la aplicación ocupa entre 24,4 y 25,0 MB.
+
+El taller abierto gasta entre un 0,6 % (un fondo) y un 3 % (unas barras a 60) mientras enseña una muestra, y un
+0,00 % cuando pasa un minuto sin tocar nada.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

@@ -8,7 +8,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{fill, put};
 use crate::app::App;
-use crate::layout::Loader;
+use crate::art::Art;
+use crate::layout::{Loader, Pick};
 
 /// Lo que se ha dibujado, o nada si no cabe o no hay que dibujarlo.
 pub fn draw(area: Rect, buf: &mut Buffer, app: &App, text: &str) -> Option<()> {
@@ -17,15 +18,60 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, text: &str) -> Option<()> {
         return None;
     }
     let time = app.frame as f32 / animations.fps as f32;
-    let lines: Vec<String> = match animations.loader {
-        Loader::None => return None,
-        Loader::Skeleton => {
-            skeleton(area, buf, app, time);
-            return Some(());
+    match &animations.loader {
+        Pick::Known(loader) => known(*loader, area, buf, app, time, text)?,
+        Pick::File(file) => own(app.art(file)?, area, buf, app, (time, &app.bars()), text)?,
+    }
+    app.lively.set(true);
+    Some(())
+}
+
+/// Uno de los que vienen incluidos, cuando lleva `time` segundos.
+pub fn known(loader: Loader, area: Rect, buf: &mut Buffer, app: &App, time: f32, text: &str) -> Option<()> {
+    if loader == Loader::Skeleton {
+        skeleton(area, buf, app, time);
+        return Some(());
+    }
+    let lines = lines(loader, app, time)?;
+    let width = lines.iter().map(|line| line.width()).max()? as u16;
+    let at = room(area, buf, app, (width, lines.len() as u16), text)?;
+    for (y, line) in (at.y..).zip(&lines) {
+        put(buf, at.x, y, width, line, app.config.theme.accent());
+    }
+    Some(())
+}
+
+/// Uno de la persona.
+pub fn own(art: &Art, area: Rect, buf: &mut Buffer, app: &App, (time, bars): (f32, &[f32]), text: &str) -> Option<()> {
+    let at = room(area, buf, app, art.size, text)?;
+    let fps = art.fps.unwrap_or(app.config.animations.fps);
+    let mut live = art.at(art.size, fps, app.moment(time, bars));
+    for cell in at.positions() {
+        if let Some(ink) = live.ink(cell.x - at.x, cell.y - at.y) {
+            buf[cell].set_char(ink.symbol).set_style(ink.color.unwrap_or(app.config.theme.accent()));
         }
+    }
+    Some(())
+}
+
+/// El sitio de un dibujo de este tamaño, si cabe, con el texto debajo.
+fn room(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), text: &str) -> Option<Rect> {
+    if width > area.width || height + 2 > area.height {
+        return None;
+    }
+    let at = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height - 2) / 2, width, height };
+    let long = (text.width() as u16).min(area.width);
+    put(buf, area.x + (area.width - long) / 2, at.bottom() + 1, long, text, app.config.theme.dim());
+    Some(at)
+}
+
+fn lines(loader: Loader, app: &App, time: f32) -> Option<Vec<String>> {
+    Some(match loader {
+        Loader::None | Loader::Skeleton => return None,
         Loader::Own => {
+            let animations = &app.config.animations;
             let frames = &animations.loader_frames;
-            let frame = frames.get(app.frame % frames.len().max(1))?;
+            let frame = frames.get((time * animations.fps as f32).round() as usize % frames.len().max(1))?;
             frame.lines().map(String::from).collect()
         }
         Loader::Cassette => cassette(time),
@@ -33,22 +79,22 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, text: &str) -> Option<()> {
         Loader::Equalizer => equalizer(time),
         Loader::Wave => wave(time),
         Loader::Radar => radar(time),
+    })
+}
+
+/// Unos segundos de uno de los que vienen incluidos, escritos como los de la persona para hacer otro a partir
+/// de él.
+pub fn written(loader: Loader, app: &App) -> Option<String> {
+    const FPS: u32 = 8;
+    const SECONDS: u32 = 4;
+    let (fps, frames) = if loader == Loader::Own {
+        (app.config.animations.fps, app.config.animations.loader_frames.clone())
+    } else {
+        let one = |i| Some(lines(loader, app, i as f32 / FPS as f32)?.join("\n"));
+        (FPS, (0..FPS * SECONDS).map(one).collect::<Option<Vec<String>>>()?)
     };
-    let width = lines.iter().map(|line| line.width()).max()? as u16;
-    // Debajo, el texto.
-    let height = lines.len() as u16 + 2;
-    if width > area.width || height > area.height {
-        return None;
-    }
-    app.lively.set(true);
-    let theme = &app.config.theme;
-    let (x, y) = (area.x + (area.width - width) / 2, area.y + (area.height - height) / 2);
-    for (row, line) in lines.iter().enumerate() {
-        put(buf, x, y + row as u16, width, line, theme.accent());
-    }
-    let long = (text.width() as u16).min(area.width);
-    put(buf, area.x + (area.width - long) / 2, y + height - 1, long, text, theme.dim());
-    Some(())
+    let text = "# Cada dibujo es un cuadro, y cada --- empieza otro.";
+    Some(format!("{text}\nfps = {fps}\n===\n{}\n", frames.join("\n---\n")))
 }
 
 /// Las dos ruedas giran, y la cinta pasa de una a otra.
@@ -154,7 +200,6 @@ fn radar(time: f32) -> Vec<String> {
 
 /// Las filas que van a aparecer, en gris, con un brillo que las recorre.
 fn skeleton(area: Rect, buf: &mut Buffer, app: &App, time: f32) {
-    app.lively.set(true);
     let theme = &app.config.theme;
     let covers = app.config.ui.list_covers.max(1);
     let shine = (time * 40.0) % (f32::from(area.width) * 1.6);

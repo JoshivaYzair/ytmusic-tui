@@ -1,0 +1,5 @@
+# Unas llamas que suben.
+when = "(1 - v) * 0.8 + 0.2 * rand(floor(x / 2), floor(t * 9))"
+characters = ".:*#%@#*:."
+trail = 0.3
+colors = ["#ffd75f", "#ff8700", "#d70000"]

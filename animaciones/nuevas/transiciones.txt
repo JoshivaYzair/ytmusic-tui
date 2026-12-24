@@ -1,0 +1,30 @@
+# Una transición: lo que se ve al pasar de una cosa a otra.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-animaciones.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+
+duration = 700                  # cuánto dura, en milisegundos
+fps = 10                        # cuadros por segundo del dibujo
+
+# El dibujo de abajo cruza la pantalla y cambia lo que deja atrás. También puede ir por otro sitio:
+# left = "t * (w + dw) - dw"    # la columna: t va de 0, el principio, a 1, el final
+# top = "(h - dh) / 2"          # la fila
+
+# Sin dibujo, dice en qué momento cambia cada celda, de 0 a 1:
+# when = "u"                    # u: de izquierda a derecha · v: de arriba abajo · d: desde el centro · r: al azar
+# characters = "░▒▓"            # lo que se ve al cambiar
+# trail = 0.15                  # cuánto se ve, de 0 a 1
+
+# Colores: los del dibujo por su letra, o un degradado para todo.
+# paint = { o = "#ffcc00", ">" = "red" }
+# colors = ["#ff5a50", "#7aa2f7"]
+
+# Debajo de === va el dibujo, y cada --- empieza otro cuadro.
+===
+ /\_/\
+( o.o )=3
+ > ^ <
+---
+ /\_/\
+( -.- )=3
+ > ^ <

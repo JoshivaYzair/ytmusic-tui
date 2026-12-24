@@ -1,0 +1,4 @@
+# Celda a celda, sin orden.
+when = "r"
+characters = "·░▒"
+trail = 0.15

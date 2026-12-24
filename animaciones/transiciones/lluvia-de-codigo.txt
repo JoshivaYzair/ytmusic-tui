@@ -1,0 +1,5 @@
+# Caen columnas de letras, cada una a su hora.
+when = "0.55 * rand(x) + 0.45 * v"
+trail = 0.25
+characters = '01<>[]{}/\|*+-=:;$%&#'
+letter = "rand(x * 53 + floor(t * 12), y)"

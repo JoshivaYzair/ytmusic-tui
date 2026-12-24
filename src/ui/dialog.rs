@@ -11,8 +11,9 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{cover_at, field, fill, framed, palette, put, row_style, scroll};
+use super::{cover_at, field, fill, framed, palette, put, row_style, scroll, studio};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
+use crate::art::Kind;
 use crate::keys::Action;
 use crate::model::Menu;
 use crate::theme::PARTS;
@@ -32,6 +33,10 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Theme => "Nombre del tema",
                 Naming::Color(part) => PARTS[*part].1,
                 Naming::Value(look) => look.name(),
+                Naming::Art(Kind::Transition, _) => "Nueva transición",
+                Naming::Art(Kind::Scene, _) => "Nuevo fondo",
+                Naming::Art(Kind::Loader, _) => "Nuevo dibujo de carga",
+                Naming::Art(Kind::Bars, _) => "Nuevas barras",
             };
             let hint = match what {
                 Naming::Color(part) if PARTS[*part].2 => "\"#rrggbb\" o un nombre; con comas, un degradado",
@@ -44,6 +49,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Value(Look::SceneFrames) => "Un número entre 1 y 60",
                 Naming::Value(Look::VolumeWidth) => "Un número entre 4 y 40",
                 Naming::Value(Look::Duration) => "Milisegundos, entre 50 y 3000",
+                Naming::Value(Look::Playing | Look::Loading) => "Cada cuadro, separado por un espacio: ♪ ♫",
+                Naming::Value(Look::Border) => "Una fórmula: p es la vuelta al panel; t, los segundos",
+                Naming::Value(Look::Titles) => "Un número entre 1 y 40",
                 Naming::Value(Look::Opacity) => "Un número entre 20 y 100",
                 Naming::Value(Look::Padding) => "Un número entre 0 y 60",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
@@ -73,17 +81,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             // Todos miden lo mismo: al pasar de uno a otro no cambia de tamaño.
             let most = Look::GROUPS.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0) as u16;
             let inner = popup(area, buf, app, (62, most + 2), "Personalizar", &hint);
-            let mut x = inner.x + 1;
-            for (i, (name, _)) in Look::GROUPS.iter().enumerate() {
-                let room = inner.right().saturating_sub(x);
-                // Donde no caben los nombres, al menos se lee el del elegido.
-                if i < group && inner.width < 62 {
-                    continue;
-                }
-                let style = if i == group { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
-                put(buf, x, inner.y, room, name, style);
-                x += (name.width() as u16 + 2).min(room);
-            }
+            tabs(inner, buf, app, group, Look::GROUPS.iter().map(|(name, _)| *name));
             let under = 2.min(inner.height);
             let inner = Rect { y: inner.y + under, height: inner.height - under, ..inner };
             list(inner, buf, app, (row, offset, rows.len()), |i| {
@@ -91,6 +89,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 (name.into(), app.look(look).into())
             });
         }
+        Dialog::Studio(open) => studio::draw(area, buf, app, open),
         Dialog::Gallery { selected, offset } => gallery(area, buf, app, *selected, offset),
         // Va en otro sitio de la pantalla.
         Dialog::Cover => {}
@@ -180,8 +179,23 @@ fn gallery(area: Rect, buf: &mut Buffer, app: &App, selected: usize, offset: &Ce
     }
 }
 
+/// Los nombres de los grupos, en una línea.
+pub fn tabs(area: Rect, buf: &mut Buffer, app: &App, now: usize, names: impl Iterator<Item = &'static str> + Clone) {
+    let theme = &app.config.theme;
+    let mut x = area.x + 1;
+    // Donde no caben todos, al menos se lee el del elegido.
+    let long: usize = names.clone().map(|name| name.width() + 2).sum();
+    let first = if long > usize::from(area.width) { now } else { 0 };
+    for (i, name) in names.enumerate().skip(first) {
+        let room = area.right().saturating_sub(x);
+        let style = if i == now { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
+        put(buf, x, area.y, room, name, style);
+        x += (name.width() as u16 + 2).min(room);
+    }
+}
+
 /// Una lista en la que se elige: cada fila, con un texto a la izquierda y otro a la derecha.
-fn list<'a>(
+pub fn list<'a>(
     area: Rect,
     buf: &mut Buffer,
     app: &App,

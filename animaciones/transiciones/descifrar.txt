@@ -1,0 +1,6 @@
+# Las letras cambian sin parar hasta dar con la suya, de izquierda a derecha.
+when = "0.6 * u + 0.4 * r"
+trail = 0.5
+text = true                                    # solo donde va a haber algo escrito, y con sus colores
+characters = "abcdefghijkmnopqrstuvxyz0123456789#%&*+=?"
+letter = "rand(x * 53 + floor(t * 12), y)"

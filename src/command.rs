@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::art;
 use crate::keys::Action;
 use crate::player::Repeat;
 
@@ -26,6 +27,10 @@ pub enum Kind {
     Scene,
     Visualizer,
     Animations,
+    /// El taller de las animaciones.
+    Studio,
+    /// Una animación o una playlist.
+    Create,
     Font,
     Customize,
     Set,
@@ -101,7 +106,7 @@ orders! {
         "Marca con ♥ la canción elegida, o la que suena", "";
     Kind::Save, "guardar" ["save", "g"], Maybe "playlist",
         "Guarda la canción en una playlist tuya", "Si no hay ninguna que se llame así, la crea.";
-    Kind::New, "nueva" ["new", "crear"], Something "nombre",
+    Kind::New, "nueva" ["new"], Something "nombre",
         "Crea una playlist en este PC", "";
     Kind::Search, "buscar" ["search", "b"], Something "texto",
         "Busca en YouTube Music", "Con album, artista o playlist delante, abre esa pestaña de los resultados.";
@@ -117,6 +122,12 @@ orders! {
         "Enseña u oculta las barras de sonido", "";
     Kind::Animations, "animaciones" ["animations", "anim"], Maybe "sí",
         "Enciende o apaga las animaciones", "";
+    Kind::Studio, "taller" ["studio", "animacion"], Maybe "fondos",
+        "Mira, copia, edita y prueba animaciones", "";
+    Kind::Create, "crear" ["create"], Something "fondo mi lluvia",
+        "Crea una animación tuya, o una playlist",
+        "Primero qué: transicion, fondo, carga o barras. Después, su nombre. Se abre un archivo que ya hace algo, y cada \
+         vez que lo guardas se ve el cambio. Con playlist delante, o sin nada de eso, crea una playlist.";
     Kind::Font, "letra" ["font", "fuente"], Something "Consolas 14",
         "Cambia la letra y su tamaño, en la ventana propia", "El nombre, el tamaño o los dos.";
     Kind::Do(Action::FullCover), "portada" ["cover", "f"], Nothing "",
@@ -268,6 +279,20 @@ pub fn clock(text: &str) -> Option<Duration> {
     let parts: Option<Vec<u64>> = text.split(':').map(|part| part.parse().ok().filter(|_| part.len() < 4)).collect();
     let parts = parts.filter(|parts| matches!(parts.len(), 2 | 3) && parts[1..].iter().all(|n| *n < 60))?;
     Some(Duration::from_secs(parts.iter().fold(0, |sum, part| sum * 60 + part)))
+}
+
+/// Qué se quiere crear, y cómo se va a llamar. `None`: no es una animación.
+pub fn creating(rest: &str) -> (Option<art::Kind>, &str) {
+    let (what, name) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let kind = match &*fold(what) {
+        "transicion" | "transiciones" | "transition" => art::Kind::Transition,
+        "fondo" | "fondos" | "dibujo" | "scene" => art::Kind::Scene,
+        "carga" | "cargas" | "cargador" | "loader" => art::Kind::Loader,
+        "barra" | "barras" | "visualizador" | "bars" => art::Kind::Bars,
+        "playlist" | "lista" if !name.is_empty() => return (None, name.trim()),
+        _ => return (None, rest),
+    };
+    (Some(kind), name.trim())
 }
 
 /// Sí o no, como lo escriba cada cual.

@@ -4,8 +4,9 @@
 use ratatui::style::Color;
 
 use super::*;
+use crate::art::Kind;
 use crate::config::{colors, quoted};
-use crate::layout::{Bars, Borders, Loader, Meter, Panel, PlayerSize, Row, Transition, Transitions};
+use crate::layout::{Borders, Listed, Loader, Panel, Pick, PlayerSize, Row, Transition, Transitions, file_name};
 use crate::scene;
 use crate::theme::{BASIC, PARTS};
 use crate::window::{self, Place};
@@ -44,9 +45,14 @@ pub enum Look {
     BarsHeight,
     Frames,
     Animations,
+    Studio,
     Loader,
     Passing(Moment),
     Duration,
+    Playing,
+    Loading,
+    Border,
+    Titles,
     Window,
     Font,
     FontSize,
@@ -68,7 +74,7 @@ pub enum Moment {
 }
 
 impl Moment {
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Self::Section => "section",
             Self::Tab => "tab",
@@ -79,14 +85,14 @@ impl Moment {
         }
     }
 
-    fn of(self, all: &Transitions) -> Transition {
+    pub(super) fn of(self, all: &Transitions) -> &Pick<Transition> {
         match self {
-            Self::Section => all.section,
-            Self::Tab => all.tab,
-            Self::Load => all.load,
-            Self::Dialog => all.dialog,
-            Self::Song => all.song,
-            Self::Theme => all.theme,
+            Self::Section => &all.section,
+            Self::Tab => &all.tab,
+            Self::Load => &all.load,
+            Self::Dialog => &all.dialog,
+            Self::Song => &all.song,
+            Self::Theme => &all.theme,
         }
     }
 }
@@ -155,6 +161,7 @@ impl Look {
             "Animación",
             &[
                 (Self::Animations, "Animaciones"),
+                (Self::Studio, "Crear y probar animaciones…"),
                 (Self::Loader, "Mientras carga"),
                 (Self::Passing(Moment::Section), "Al abrir una sección"),
                 (Self::Passing(Moment::Tab), "Al cambiar de pestaña"),
@@ -163,6 +170,10 @@ impl Look {
                 (Self::Passing(Moment::Song), "Al cambiar de canción"),
                 (Self::Passing(Moment::Theme), "Al cambiar de tema"),
                 (Self::Duration, "Cuánto duran"),
+                (Self::Playing, "Símbolo de lo que suena"),
+                (Self::Loading, "Símbolo de lo que carga"),
+                (Self::Border, "Color del borde"),
+                (Self::Titles, "Títulos largos, letras por segundo"),
             ],
         ),
         (
@@ -217,6 +228,17 @@ const GRADIENTS: [&str; 4] =
 const SCENE_FRAMES: [u32; 7] = [4, 8, 10, 15, 20, 30, 60];
 const VOLUME_WIDTHS: [u16; 7] = [6, 8, 10, 16, 24, 32, 40];
 const DURATIONS: [u32; 8] = [150, 250, 350, 500, 750, 1000, 1500, 2500];
+const TITLES: [u32; 7] = [2, 4, 6, 8, 12, 20, 40];
+/// Los cuadros de los símbolos pequeños, separados por espacios; vacío, quieto.
+const PLAYING: [&str; 6] = ["", "▁ ▃ ▅ ▇ ▅ ▃", "♪ ♫", "· • ● •", "◐ ◓ ◑ ◒", "> >> >"];
+const LOADING: [&str; 6] = ["", "⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏", "| / - \\", "◜ ◝ ◞ ◟", "▖ ▘ ▝ ▗", ". .. ."];
+/// Lo que puede hacer el degradado del borde: su fórmula y su nombre.
+const BORDERS: [(&str, &str); 4] = [
+    ("", "da vueltas"),
+    ("abs(p * 2 - 1) + t / 3", "en espejo"),
+    ("p + bass / 2", "con los graves"),
+    ("noise(p * 6, t)", "a su aire"),
+];
 const OPACITIES: [u8; 7] = [40, 50, 60, 70, 80, 90, 100];
 const PADDINGS: [u16; 6] = [0, 4, 8, 16, 24, 40];
 
@@ -243,7 +265,7 @@ impl App {
         let (layout, bars) = (&self.config.layout, &self.config.visualizer);
         match look {
             Look::Theme => self.config.theme.name.clone(),
-            Look::Colors | Look::NewTheme => String::new(),
+            Look::Colors | Look::NewTheme | Look::Studio => String::new(),
             Look::File => self.file().and_then(|path| path.file_name()?.to_str()).unwrap_or("no hay").into(),
             Look::Background => match &*self.config.background.image {
                 "" => "ninguna".into(),
@@ -254,7 +276,7 @@ impl App {
                 "" => "ninguno".into(),
                 name => {
                     let known = scene::ALL.iter().find(|(known, _)| *known == name);
-                    known.map_or(name.rsplit(['/', '\\']).next().unwrap_or(name), |(_, text)| text).into()
+                    known.map_or(file_name(name), |(_, text)| text).into()
                 }
             },
             Look::SceneStrength => format!("{} %", self.config.scene.strength),
@@ -283,9 +305,7 @@ impl App {
             Look::PlayerSize => "completo".into(),
             Look::Visualizer if !bars.enabled => "no".into(),
             Look::Visualizer => PLACES[self.place(Row::Visualizer)].into(),
-            Look::Bars => {
-                Bars::ALL.iter().find(|(style, ..)| *style == bars.style).map_or("", |(.., text)| text).into()
-            }
+            Look::Bars => bars.style.text().into(),
             Look::BarsHeight => format!("{} filas", bars.height),
             // Los que se ven de verdad pueden ser menos: depende del equipo.
             Look::Frames => match self.spectrum.as_ref().map(Spectrum::frames_per_second) {
@@ -294,7 +314,7 @@ impl App {
             },
             Look::Ground if self.config.theme.background == Color::Reset => "el de la terminal".into(),
             Look::Ground => "el del tema".into(),
-            Look::Volume => named(Meter::ALL, self.config.volume.style),
+            Look::Volume => self.config.volume.style.text().into(),
             Look::VolumeWidth => format!("{} celdas", self.config.volume.width),
             Look::VolumePercent => yes(self.config.volume.percent),
             Look::VolumePopup => yes(self.config.volume.popup),
@@ -311,9 +331,18 @@ impl App {
             Look::Retro => yes(self.config.window.retro),
             Look::Padding => format!("{} puntos", self.config.window.padding),
             Look::Animations => yes(self.config.animations.enabled),
-            Look::Loader => named(Loader::ALL, self.config.animations.loader),
-            Look::Passing(moment) => named(Transition::ALL, moment.of(&self.config.transitions)),
+            Look::Loader => self.config.animations.loader.text().into(),
+            Look::Passing(moment) => moment.of(&self.config.transitions).text().into(),
             Look::Duration => format!("{} ms", self.config.transitions.duration),
+            Look::Playing => frames(&self.config.animations.playing),
+            Look::Loading => frames(&self.config.animations.loading),
+            Look::Border if !self.config.animations.border => "quieto".into(),
+            Look::Border => {
+                let now = &self.config.animations.border_color;
+                BORDERS.iter().find(|(formula, _)| formula == now).map_or("con tu fórmula", |(_, name)| name).into()
+            }
+            Look::Titles if !self.config.animations.titles => "quietos".into(),
+            Look::Titles => self.config.animations.titles_speed.to_string(),
         }
     }
 
@@ -401,6 +430,11 @@ impl App {
                     }
                 }
                 Look::Background => self.open_gallery(),
+                Look::Studio => self.open_studio(Kind::Transition, None, None),
+                Look::Passing(moment) => self.open_studio(Kind::Transition, Some(moment), None),
+                Look::Scene => self.open_studio(Kind::Scene, None, None),
+                Look::Loader => self.open_studio(Kind::Loader, None, None),
+                Look::Bars => self.open_studio(Kind::Bars, None, None),
                 look if look.needs_window() && !self.has_window(look) => self.change(look, true),
                 Look::Strength
                 | Look::Frames
@@ -411,6 +445,10 @@ impl App {
                 | Look::SceneFrames
                 | Look::VolumeWidth
                 | Look::Duration
+                | Look::Playing
+                | Look::Loading
+                | Look::Border
+                | Look::Titles
                 | Look::Opacity
                 | Look::Padding => self.ask_name(Naming::Value(look), None),
                 _ => self.change(look, true),
@@ -471,7 +509,7 @@ impl App {
         }
         let settings = match look {
             Look::Theme => return self.change_theme(forward),
-            Look::Colors | Look::NewTheme | Look::File => return,
+            Look::Colors | Look::NewTheme | Look::File | Look::Studio => return,
             Look::Ground => {
                 let terminal = self.config.theme.background == Color::Reset;
                 if terminal && !self.config.overrides(GROUND[0]) {
@@ -500,7 +538,7 @@ impl App {
                 // El primero es no tener ninguno; al final, los de la persona.
                 let mut all = vec![String::new()];
                 all.extend(scene::ALL.iter().map(|(name, _)| (*name).into()));
-                all.extend(self.config.scenes());
+                all.extend(self.config.arts(Kind::Scene));
                 let at = all.iter().position(|name| *name == self.config.scene.name);
                 set("scene", "name", quoted(&all[self::turn(at, all.len(), forward)]))
             }
@@ -567,8 +605,7 @@ impl App {
                 all
             }
             Look::Bars => {
-                let at = Bars::ALL.iter().position(|(style, ..)| *style == self.config.visualizer.style);
-                set("visualizer", "style", quoted(Bars::ALL[self::turn(at, Bars::ALL.len(), forward)].1))
+                set("visualizer", "style", next(&self.config.visualizer.style, self.config.arts(Kind::Bars), forward))
             }
             Look::BarsHeight => {
                 let height = self.config.visualizer.height;
@@ -576,7 +613,7 @@ impl App {
                 set("visualizer", "height", height.to_string())
             }
             Look::Frames => set("visualizer", "fps", near(&FRAMES, self.config.visualizer.fps, forward).to_string()),
-            Look::Volume => set("volume", "style", next(Meter::ALL, self.config.volume.style, forward)),
+            Look::Volume => set("volume", "style", next(&Pick::Known(self.config.volume.style), Vec::new(), forward)),
             Look::VolumeWidth => {
                 set("volume", "width", near(&VOLUME_WIDTHS, self.config.volume.width, forward).to_string())
             }
@@ -584,19 +621,51 @@ impl App {
             Look::VolumePopup => toggle("volume", "popup", self.config.volume.popup),
             Look::Animations => toggle("animations", "enabled", self.config.animations.enabled),
             Look::Loader => {
-                let loader = next(Loader::ALL, self.config.animations.loader, forward);
+                let own = self.config.arts(Kind::Loader);
+                let loader = next(&self.config.animations.loader, own.clone(), forward);
                 // Sin fotogramas propios no hay nada que enseñar.
                 let empty = self.config.animations.loader_frames.is_empty() && loader == quoted("own");
-                let loader = if empty { next(Loader::ALL, Loader::Own, forward) } else { loader };
+                let loader = if empty { next(&Pick::Known(Loader::Own), own, forward) } else { loader };
                 set("animations", "loader", loader)
             }
             Look::Passing(moment) => {
-                let effect = next(Transition::ALL, moment.of(&self.config.transitions), forward);
+                let now = moment.of(&self.config.transitions);
+                let effect = next(now, self.config.arts(Kind::Transition), forward);
                 set("transitions", moment.key(), effect)
             }
             Look::Duration => {
                 let duration = near(&DURATIONS, self.config.transitions.duration, forward);
                 set("transitions", "duration", duration.to_string())
+            }
+            Look::Playing | Look::Loading => {
+                let animations = &self.config.animations;
+                let (key, all, now) = match look {
+                    Look::Playing => ("playing", &PLAYING, &animations.playing),
+                    _ => ("loading", &LOADING, &animations.loading),
+                };
+                let now = now.join(" ");
+                let at = all.iter().position(|frames| *frames == now);
+                set("animations", key, array(all[self::turn(at, all.len(), forward)]))
+            }
+            Look::Border => {
+                let animations = &self.config.animations;
+                // El primero es quieto.
+                let at = BORDERS.iter().position(|(formula, _)| *formula == animations.border_color).map(|at| at + 1);
+                let at = if animations.border { at } else { Some(0) };
+                match self::turn(at, BORDERS.len() + 1, forward).checked_sub(1) {
+                    None => set("animations", "border", "false".into()),
+                    Some(at) => border(BORDERS[at].0).into(),
+                }
+            }
+            Look::Titles => {
+                let animations = &self.config.animations;
+                // Lo mismo.
+                let at = TITLES.iter().position(|speed| *speed >= animations.titles_speed).map(|at| at + 1);
+                let at = if animations.titles { at } else { Some(0) };
+                match self::turn(at, TITLES.len() + 1, forward).checked_sub(1) {
+                    None => set("animations", "titles", "false".into()),
+                    Some(at) => titles(TITLES[at].to_string()).into(),
+                }
             }
             Look::Window if window::SUPPORTED && !self.config.window.own => return self.ask_window(),
             Look::Window if window::SUPPORTED => {
@@ -635,12 +704,23 @@ impl App {
     fn preview(&mut self, look: Look) {
         match look {
             Look::Passing(moment) if self.config.animations.enabled => {
-                self.stage.borrow_mut().play(moment.of(&self.config.transitions));
+                self.stage.borrow_mut().play(moment.of(&self.config.transitions).clone());
             }
-            Look::Passing(_) | Look::Loader | Look::Duration if !self.config.animations.enabled => {
+            Look::Border if self.config.theme.border_active.is_flat() => {
+                self.notice = Some("El borde de este tema es de un color: ponle un degradado en Tema, colores".into());
+            }
+            Look::Passing(_)
+            | Look::Loader
+            | Look::Duration
+            | Look::Playing
+            | Look::Loading
+            | Look::Border
+            | Look::Titles
+                if !self.config.animations.enabled =>
+            {
                 self.notice = Some("Se verá al encender las animaciones".into());
             }
-            Look::Duration => self.stage.borrow_mut().play(self.config.transitions.dialog),
+            Look::Duration => self.stage.borrow_mut().play(self.config.transitions.dialog.clone()),
             _ => {}
         }
     }
@@ -665,6 +745,10 @@ impl App {
             Look::SceneFrames => self.config.scene.fps.to_string(),
             Look::VolumeWidth => self.config.volume.width.to_string(),
             Look::Duration => self.config.transitions.duration.to_string(),
+            Look::Playing => self.config.animations.playing.join(" "),
+            Look::Loading => self.config.animations.loading.join(" "),
+            Look::Border => self.config.animations.border_color.clone(),
+            Look::Titles => self.config.animations.titles_speed.to_string(),
             Look::Opacity => self.config.window.opacity.to_string(),
             Look::Padding => self.config.window.padding.to_string(),
             _ => self.config.font.name.clone(),
@@ -673,8 +757,25 @@ impl App {
 
     /// Cambia una fila del menú por lo que se ha escrito.
     pub(super) fn write(&mut self, look: Look, text: &str) -> Result<(), String> {
+        let all = match look {
+            Look::Border => border(text).into(),
+            Look::Titles => titles(text.parse::<u32>().map_err(|_| "Escribe un número")?.to_string()).into(),
+            _ => vec![self.setting(look, text)?],
+        };
+        if matches!(all[0].section, "background" | "scene") {
+            self.config.set_in_theme(&all)?;
+        } else {
+            all.iter().try_for_each(|setting| self.config.set(setting))?;
+        }
+        self.configured();
+        Ok(())
+    }
+
+    fn setting(&self, look: Look, text: &str) -> Result<Setting, String> {
         let number = || text.parse::<u32>().map(|n| n.to_string()).map_err(|_| "Escribe un número".to_owned());
-        let setting = match look {
+        Ok(match look {
+            Look::Playing => Setting::new("animations", "playing", array(text)),
+            Look::Loading => Setting::new("animations", "loading", array(text)),
             Look::Frames => Setting::new("visualizer", "fps", number()?),
             Look::FontSize => Setting::new("font", "size", number()?),
             Look::Strength => Setting::new("background", "strength", number()?),
@@ -688,14 +789,7 @@ impl App {
             Look::Opacity => Setting::new("window", "opacity", number()?),
             Look::Padding => Setting::new("window", "padding", number()?),
             _ => Setting::new("font", "name", quoted(text)),
-        };
-        if matches!(setting.section, "background" | "scene") {
-            self.config.set_in_theme(&[setting])?;
-        } else {
-            self.config.set(&setting)?;
-        }
-        self.configured();
-        Ok(())
+        })
     }
 
     /// Las piezas de la pantalla con una en otro sitio, tal como se escriben en el archivo.
@@ -724,17 +818,19 @@ impl App {
     /// Pone al día lo que no lee la configuración en cada dibujo.
     pub(super) fn configured(&mut self) {
         self.player.configure(&self.config.player);
-        let on = self.config.visualizer.enabled;
-        if on != self.spectrum.is_some() {
-            self.spectrum = on.then(Spectrum::default);
-        }
         self.set_scene(false);
+        self.set_arts(false);
+        self.set_ears();
         self.restyle = true;
     }
 
     /// Aplica los cambios hechos en los archivos con otro programa. Devuelve si había alguno.
     pub fn reload(&mut self) -> bool {
-        let Some(done) = self.config.reload() else { return self.set_scene(true) };
+        let done = self.config.reload();
+        let arts = self.set_scene(true) | self.set_arts(true);
+        self.refresh_studio();
+        self.set_ears();
+        let Some(done) = done else { return arts || self.studio().is_some() };
         self.configured();
         match done {
             Ok(()) => {
@@ -851,15 +947,32 @@ fn yes(on: bool) -> String {
     if on { "sí" } else { "no" }.into()
 }
 
-/// El nombre en el menú de una opción.
-fn named<T: PartialEq>(all: &[(T, &str, &str)], now: T) -> String {
-    all.iter().find(|(option, ..)| *option == now).map_or("", |(.., text)| text).into()
+fn frames(all: &[String]) -> String {
+    if all.is_empty() { "quieto".into() } else { all.join(" ") }
 }
 
-/// La opción siguiente, o la anterior, tal como se escribe en el archivo.
-fn next<T: PartialEq>(all: &[(T, &str, &str)], now: T, forward: bool) -> String {
-    let at = all.iter().position(|(option, ..)| *option == now);
-    quoted(all[turn(at, all.len(), forward)].1)
+/// Los cuadros que se escriben separados por espacios, como lista de TOML.
+fn array(frames: &str) -> String {
+    let all: Vec<String> = frames.split_whitespace().map(quoted).collect();
+    format!("[{}]", all.join(", "))
+}
+
+fn border(formula: &str) -> [Setting; 2] {
+    let color = Setting::new("animations", "border_color", quoted(formula));
+    [color, Setting::new("animations", "border", "true".into())]
+}
+
+fn titles(speed: String) -> [Setting; 2] {
+    let speed = Setting::new("animations", "titles_speed", speed);
+    [speed, Setting::new("animations", "titles", "true".into())]
+}
+
+/// La opción siguiente, o la anterior, tal como se escribe en el archivo: las que hay y, después, los archivos
+/// de la persona.
+fn next<T: Listed>(now: &Pick<T>, own: Vec<String>, forward: bool) -> String {
+    let all: Vec<String> = T::ALL.iter().map(|(_, key, _)| (*key).into()).chain(own).collect();
+    let at = all.iter().position(|key| key == now.key());
+    quoted(&all[turn(at, all.len(), forward)])
 }
 
 /// El valor siguiente, o el anterior, de una lista ordenada que da la vuelta. `now` puede no estar.

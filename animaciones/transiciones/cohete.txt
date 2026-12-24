@@ -1,0 +1,14 @@
+# Un dibujo que cruza la pantalla y cambia lo que deja atrás.
+fps = 12
+duration = 900
+paint = { "=" = "#ff8700", "~" = "#ffd75f", ">" = "#ff5a50" }
+===
+      ___
+  ~==|   \__
+~~===| o  __>
+  ~==|___/
+---
+      ___
+~~~==|   \__
+  ~==| o  __>
+~~~==|___/

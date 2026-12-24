@@ -1,0 +1,4 @@
+# Partidas en trozos, como las de un equipo de música.
+characters = "▄"
+level = "bar * h > h - 1 - y or y == h - 1"
+color = "1 - v"

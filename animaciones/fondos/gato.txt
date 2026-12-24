@@ -1,0 +1,17 @@
+# Un gato que pasea por abajo, con estrellas detrás.
+fps = 4
+behind = "stars"
+left = "t * 6 % (w + dw) - dw"                 # de izquierda a derecha, y vuelta a empezar
+top = "h - dh"                                 # pegado al borde de abajo
+===
+            /\_/\
+   ________( o.o )
+  /         > ^ <
+ /  |  ____  |
+~   |_|    |_|
+---
+            /\_/\
+   ________( o.o )
+  /         > ^ <
+~/   | ____ |
+    /_/    \_\

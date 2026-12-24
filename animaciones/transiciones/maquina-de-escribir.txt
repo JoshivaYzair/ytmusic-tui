@@ -1,0 +1,4 @@
+# Como si se escribiera, fila a fila.
+when = "(y * w + x) / (w * h)"
+characters = "█"
+trail = 0.003

@@ -1,0 +1,6 @@
+# Desde el centro hacia arriba y hacia abajo.
+characters = "░▒▓█"
+define = "fill = max(bar, 0.1) * h / 2 - abs(y + 0.5 - h / 2) + 0.5"
+level = "fill"
+letter = "fill"
+color = "abs(v - 0.5) * 2"

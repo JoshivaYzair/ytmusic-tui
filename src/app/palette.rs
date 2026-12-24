@@ -6,8 +6,8 @@
 use super::*;
 use crate::command::{Kind, Line, Options, Order, Takes, find, fold, likeness, starting, ways};
 use crate::config::entries;
-use crate::layout::{Bars, Symbols};
-use crate::{scene, window};
+use crate::layout::{Bars, Listed, Symbols, file_name};
+use crate::{art, scene, window};
 
 /// Lo que se espera sin escribir antes de preguntar a YouTube Music.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -453,6 +453,7 @@ impl App {
                 | Kind::Animations
                 | Kind::Customize
                 | Kind::Visualizer
+                | Kind::Studio
         );
         match rest.is_empty() {
             true if order.takes != Takes::Something => palette.rows.insert(0, as_is),
@@ -497,10 +498,12 @@ impl App {
             Kind::Animations => two(Some(config.animations.enabled)),
             Kind::Visualizer => {
                 let on = config.visualizer.enabled;
-                let style = |(style, _, text): &(Bars, &str, &str)| {
-                    ((*text).into(), String::new(), on && *style == config.visualizer.style)
-                };
-                two((!on).then_some(false)).into_iter().chain(Bars::ALL.iter().map(style)).collect()
+                let now = config.visualizer.style.key();
+                let known = Bars::ALL.iter().map(|(_, key, text)| (*text, *key));
+                let own = config.arts(art::Kind::Bars);
+                let own = own.iter().map(|file| (file_name(file), &**file));
+                let style = |(text, key): (&str, &str)| (text.into(), String::new(), on && key == now);
+                two((!on).then_some(false)).into_iter().chain(known.chain(own).map(style)).collect()
             }
             Kind::Save => self.own_playlists().iter().map(|p| ((*p.title).into(), String::new(), false)).collect(),
             Kind::Theme => {
@@ -526,13 +529,21 @@ impl App {
             Kind::Scene => {
                 let now = &config.scene.name;
                 let known = scene::ALL.iter().map(|(name, text)| ((*name).into(), (*text).into(), name == now));
-                let own = config.scenes().into_iter().map(|name| {
-                    let is = name == *now;
-                    (name, String::new(), is)
-                });
+                let own = config
+                    .arts(art::Kind::Scene)
+                    .into_iter()
+                    .map(|file| (file_name(&file).into(), String::new(), file == *now));
                 let none = ("no".into(), "ninguno".into(), now.is_empty());
                 known.chain(own).chain([none]).collect()
             }
+            Kind::Studio => art::Kind::ALL.map(|kind| (kind.folder().into(), kind.title().into(), false)).into(),
+            Kind::Create => plain(&[
+                ("transicion", "Una transición, para pasar de una cosa a otra"),
+                ("fondo", "Un fondo que se mueve detrás de todo"),
+                ("carga", "Un dibujo para mientras carga"),
+                ("barras", "Unas barras de sonido"),
+                ("playlist", "Una playlist en este PC"),
+            ]),
             Kind::Font => {
                 let now = &config.font.name;
                 window::installed()

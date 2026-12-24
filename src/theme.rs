@@ -58,6 +58,11 @@ pub fn built_in(name: &str) -> Option<Table> {
 pub struct Gradient(Vec<Style>);
 
 impl Gradient {
+    /// Al menos uno.
+    pub fn new(colors: Vec<Style>) -> Self {
+        Self(colors)
+    }
+
     /// Con un solo color no hay nada que repartir.
     pub fn is_flat(&self) -> bool {
         self.0.len() == 1

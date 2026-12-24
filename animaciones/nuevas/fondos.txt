@@ -1,0 +1,31 @@
+# Un fondo: se mueve detrás de todo, donde no hay nada escrito.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-animaciones.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+
+fps = 4                         # cuadros por segundo
+
+# Dónde está el dibujo. Sin esto, en el centro. t son los segundos.
+left = "t * 5 % (w + dw) - dw"  # cruza de izquierda a derecha
+top = "h - dh - 1"              # la fila: h es el alto de la pantalla y dh, el del dibujo
+# repeat = true                 # llena la pantalla con copias
+# behind = "stars"              # detrás, uno de los que ya vienen: stars, snow, rain, matrix…
+
+# En vez de un dibujo, o además, una fórmula que dice cuánto se ve cada celda, de 0 a 1:
+# level = "0.5 + 0.5 * sin(x / 8 + t) * sin(y / 4 - t)"
+# characters = " .:-=+*#"       # de menos a más
+# Con la música: music, bass (graves), mid, high (agudos)
+# level = "bass * (1 - d)"
+
+# paint = { o = "#ffcc00" }
+# colors = ["#ff5a50", "#7aa2f7"]
+
+# Debajo de === va el dibujo, y cada --- empieza otro cuadro.
+===
+  o
+ /|\
+ / \
+---
+ \o/
+  |
+ / \

@@ -6,7 +6,7 @@
 mod content;
 mod cover;
 mod dialog;
-mod loader;
+pub mod loader;
 pub mod margin;
 mod palette;
 mod player;
@@ -14,6 +14,7 @@ mod scene;
 mod sidebar;
 mod spectrum;
 mod stage;
+mod studio;
 mod volume;
 
 use std::cell::Cell;
@@ -27,7 +28,7 @@ use ratatui::symbols::border;
 use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Content, Dialog, Focus, Input};
+use crate::app::{App, Content, Dialog, Focus, HEARD, Input};
 use crate::image::Picture;
 use crate::keys::Action;
 use crate::layout::{Panel, PlayerSize, Row};
@@ -49,6 +50,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let (theme, layout) = (&app.config.theme, &app.config.layout);
     let ground = scene::ground(app);
     frame.buffer_mut().set_style(area, Style::new().bg(ground).fg(theme.text));
+    app.clock.set(Some(now));
     app.room.set(0);
     app.lively.set(false);
     app.pictures.cover_room.set((0, 0));
@@ -83,9 +85,12 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         if bars >= 2 {
             app.room.set(spectrum::room(area.width - 2, &app.config.visualizer));
         }
-        if bars < 2 || app.spectrum.is_none() {
+        if bars < 2 || !app.config.visualizer.enabled {
             bars = 0;
         }
+    }
+    if app.room.get() == 0 && app.listens() {
+        app.room.set(HEARD);
     }
     let buf = frame.buffer_mut();
     let mut middle = area;
@@ -264,9 +269,13 @@ fn around(area: Rect, buf: &mut Buffer, app: &App) {
     const SECONDS: usize = 6;
     let animations = &app.config.animations;
     let mut start = 0.0;
+    let bars = app.bars();
+    let mut own = None;
     if animations.enabled && animations.border {
         let turn = SECONDS * animations.fps as usize;
         start = (app.frame % turn) as f32 / turn as f32;
+        let now = app.moment(app.frame as f32 / animations.fps as f32, &bars);
+        own = app.arts.border.as_ref().map(|border| border.at((area.width, area.height), &now));
         if app.player.is_playing() {
             app.lively.set(true);
         }
@@ -275,7 +284,9 @@ fn around(area: Rect, buf: &mut Buffer, app: &App) {
     // Una celda es el doble de alta que de ancha.
     let length = f32::from(2 * width + 4 * height);
     let mut paint = |x, y, at: u16| {
-        let style = app.config.theme.border_active.around(f32::from(at) / length - start);
+        let place = f32::from(at) / length;
+        let place = own.as_mut().map_or(place - start, |own| own(place));
+        let style = app.config.theme.border_active.around(place);
         buf[(x, y)].set_style(style);
     };
     for i in 0..=width {

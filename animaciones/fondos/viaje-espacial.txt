@@ -1,0 +1,9 @@
+# Rayas que salen del centro cada vez más deprisa.
+define = """
+ray = floor(a * 180)
+part = (t * (0.15 + 0.25 * rand(ray, 21)) + rand(ray, 22)) % 1
+far = part ^ 2
+"""
+level = "if(rand(ray, 23) < density and d <= far and d > far - 0.02 - 0.08 * far, 0.25 + 0.75 * part, 0)"
+letter = "part"
+color = "part"

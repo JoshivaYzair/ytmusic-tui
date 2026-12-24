@@ -6,10 +6,10 @@ use super::look::ELSEWHERE;
 use super::*;
 use crate::command::{self, Kind, Options, fold, likeness};
 use crate::config::{entries, quoted};
-use crate::layout::Bars;
+use crate::layout::{Bars, Listed, file_name};
 use crate::player::{Repeat, any};
 use crate::theme::PARTS;
-use crate::{scene, window};
+use crate::{art, scene, window};
 
 /// Algo que se ha pedido con una orden y que suena, o va a la cola, cuando llega.
 #[derive(Debug)]
@@ -100,11 +100,17 @@ impl App {
             }
             Kind::Visualizer => {
                 let style = Bars::ALL.iter().find(|(_, key, text)| [fold(key), fold(text)].contains(&fold(rest)));
-                let on = if style.is_some() { true } else { yes_or_no(rest)? };
-                if let Some((_, key, _)) = style {
-                    self.set("visualizer", "style", quoted(key));
+                let own = || closest(self.config.arts(art::Kind::Bars), rest);
+                let style = match (style, command::yes(rest)) {
+                    (Some((_, key, _)), _) => Some((*key).to_owned()),
+                    (_, Some(_)) => None,
+                    _ => Some(own().ok_or("Escribe sí, no o el nombre de unas barras")?),
+                };
+                let on = style.is_some() || yes_or_no(rest)?;
+                if let Some(key) = style {
+                    self.set("visualizer", "style", quoted(&key));
                 }
-                if on != self.spectrum.is_some() {
+                if on != self.config.visualizer.enabled {
                     self.toggle_spectrum();
                 }
             }
@@ -122,12 +128,25 @@ impl App {
                 let name = match (known, command::yes(rest)) {
                     (Some((name, _)), _) => (*name).to_owned(),
                     (_, Some(false)) => String::new(),
-                    _ => closest(self.config.scenes(), rest).ok_or("No hay ningún dibujo que se llame así")?,
+                    _ => closest(self.config.arts(art::Kind::Scene), rest)
+                        .ok_or("No hay ningún dibujo que se llame así")?,
                 };
                 self.decorate(&[Setting::new("scene", "name", quoted(&name))]);
-                let name = if name.is_empty() { "ninguno" } else { &name };
+                let name = if name.is_empty() { "ninguno" } else { file_name(&name) };
                 self.notice.get_or_insert(format!("Dibujo que se mueve: {name}"));
             }
+            Kind::Studio => {
+                let (kind, name) = command::creating(rest);
+                if !rest.is_empty() && (kind.is_none() || !name.is_empty()) {
+                    return Err("Escribe transiciones, fondos, cargas o barras".into());
+                }
+                self.open_studio(kind.unwrap_or(art::Kind::Transition), None, None);
+            }
+            Kind::Create => match command::creating(rest) {
+                (Some(kind), "") => self.ask_name(Naming::Art(kind, None), None),
+                (Some(kind), name) => self.create_art(name, kind, None)?,
+                (None, name) => self.name(name, &Naming::New, None)?,
+            },
             Kind::Font => self.font(rest)?,
             Kind::Customize => {
                 let group = Look::GROUPS.iter().find(|(name, _)| likeness(&fold(name), &fold(rest)).is_some());

@@ -1,0 +1,26 @@
+# Dibujada cuadro a cuadro. Cada cuadro se estira hasta llenar la zona:
+#   un espacio  deja lo de antes
+#   #           deja ver lo nuevo
+#   lo demás    se ve tal cual
+stretch = true
+duration = 500
+===
+        
+   ++   
+   ++   
+        
+---
+   ++   
+  +##+  
+  +##+  
+   ++   
+---
+ ++##++ 
+++####++
+++####++
+ ++##++ 
+---
++######+
+########
+########
++######+

@@ -5,6 +5,9 @@ use ratatui::symbols::border;
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
+use crate::art::{self, Border};
+use crate::scene;
+
 /// Las piezas de la pantalla, de arriba abajo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -205,10 +208,14 @@ pub struct Animations {
     pub loading: Vec<String>,
     /// El degradado del borde activo da vueltas.
     pub border: bool,
+    /// Una fórmula que dice qué parte del degradado le toca a cada punto del borde; vacía, da vueltas.
+    pub border_color: String,
     /// Los títulos que no caben en el reproductor se desplazan.
     pub titles: bool,
+    /// Letras por segundo.
+    pub titles_speed: u32,
     /// El dibujo que se ve mientras carga una sección.
-    pub loader: Loader,
+    pub loader: Pick<Loader>,
     /// Los fotogramas de uno propio, cada uno con sus líneas.
     pub loader_frames: Vec<String>,
 }
@@ -220,6 +227,9 @@ impl Animations {
                 return Err(format!("animations.{name}: hasta 60 fotogramas de dos celdas como mucho"));
             }
         }
+        if !self.border_color.is_empty() {
+            Border::new(&self.border_color).map_err(|e| format!("animations.border_color: {e}"))?;
+        }
         let bad = |frame: &String| frame.lines().count() > 20 || frame.lines().any(|l| l.contains(char::is_control));
         if self.loader_frames.len() > 120 || self.loader_frames.iter().any(bad) {
             return Err("animations.loader_frames: hasta 120 fotogramas de 20 líneas como mucho".into());
@@ -228,26 +238,71 @@ impl Animations {
     }
 }
 
-/// La forma de las barras del visualizador.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Bars {
-    Bars,
-    /// Crecen hacia arriba y hacia abajo desde el centro.
-    Mirror,
-    /// Partidas en segmentos, como las de un equipo de música.
-    Leds,
-    /// Solo la punta.
-    Line,
+/// Lo que se elige de una lista.
+pub trait Listed: Copy + PartialEq + 'static {
+    /// Cada opción, con su nombre en la configuración y en el menú.
+    const ALL: &'static [(Self, &'static str, &'static str)];
+
+    /// Su nombre en el menú.
+    fn text(self) -> &'static str {
+        Self::ALL.iter().find(|(option, ..)| *option == self).map_or("", |(.., text)| text)
+    }
 }
 
-impl Bars {
-    pub const ALL: [(Self, &str, &str); 4] = [
-        (Self::Bars, "bars", "barras"),
-        (Self::Mirror, "mirror", "espejo"),
-        (Self::Leds, "leds", "segmentos"),
-        (Self::Line, "line", "línea"),
-    ];
+/// Una de las animaciones que vienen incluidas o el archivo de una de la persona.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum Pick<T: Listed> {
+    Known(T),
+    /// Tal como se escribe en la configuración.
+    File(String),
+}
+
+impl<T: Listed> TryFrom<String> for Pick<T> {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        if scene::is_file(&name) {
+            return Ok(Self::File(name));
+        }
+        let known = T::ALL.iter().find(|(_, key, _)| *key == name);
+        known.map(|(option, ..)| Self::Known(*option)).ok_or_else(|| {
+            let all: Vec<&str> = T::ALL.iter().map(|(_, key, _)| *key).collect();
+            format!("no existe \"{name}\". Hay: {}, o un archivo .{}", all.join(", "), art::FILE)
+        })
+    }
+}
+
+impl<T: Listed> Pick<T> {
+    pub fn known(&self) -> Option<T> {
+        if let Self::Known(option) = self { Some(*option) } else { None }
+    }
+
+    pub fn file(&self) -> Option<&str> {
+        if let Self::File(name) = self { Some(name) } else { None }
+    }
+
+    /// Cómo se escribe en la configuración.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::File(name) => name,
+            Self::Known(now) => T::ALL.iter().find(|(option, ..)| option == now).map_or("", |(_, key, _)| key),
+        }
+    }
+
+    /// Su nombre en el menú.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::File(name) => file_name(name),
+            Self::Known(now) => now.text(),
+        }
+    }
+}
+
+/// El nombre de un archivo sin su carpeta ni su terminación.
+pub fn file_name(file: &str) -> &str {
+    let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+    name.rsplit_once('.').map_or(name, |(name, _)| name)
 }
 
 /// Una lista de opciones con su nombre en la configuración y en el menú.
@@ -259,10 +314,23 @@ macro_rules! options {
             $($(#[$about])* #[serde(rename = $key)] $option,)+
         }
 
-        impl $name {
-            pub const ALL: &[(Self, &str, &str)] = &[$((Self::$option, $key, $text)),+];
+        impl Listed for $name {
+            const ALL: &'static [(Self, &'static str, &'static str)] = &[$((Self::$option, $key, $text)),+];
         }
     };
+}
+
+options! {
+    /// La forma de las barras del visualizador.
+    Bars {
+        Bars: "bars", "barras";
+        /// Crecen hacia arriba y hacia abajo desde el centro.
+        Mirror: "mirror", "espejo";
+        /// Partidas en segmentos, como las de un equipo de música.
+        Leds: "leds", "segmentos";
+        /// Solo la punta.
+        Line: "line", "línea";
+    }
 }
 
 options! {
@@ -334,17 +402,17 @@ options! {
 #[serde(deny_unknown_fields)]
 pub struct Transitions {
     /// Al abrir una sección, un álbum, un artista o una playlist, y al volver.
-    pub section: Transition,
+    pub section: Pick<Transition>,
     /// Al cambiar de pestaña en los resultados.
-    pub tab: Transition,
+    pub tab: Pick<Transition>,
     /// Cuando llega lo que se estaba cargando.
-    pub load: Transition,
+    pub load: Pick<Transition>,
     /// Al abrir, cambiar y cerrar un cuadro.
-    pub dialog: Transition,
+    pub dialog: Pick<Transition>,
     /// Al cambiar de canción, en el reproductor.
-    pub song: Transition,
+    pub song: Pick<Transition>,
     /// Al cambiar de tema, en toda la pantalla.
-    pub theme: Transition,
+    pub theme: Pick<Transition>,
     /// En milisegundos.
     pub duration: u32,
     pub fps: u32,

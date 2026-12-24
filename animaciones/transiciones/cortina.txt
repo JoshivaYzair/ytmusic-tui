@@ -1,0 +1,4 @@
+# Se abre desde el centro hacia los lados.
+when = "abs(u - 0.5) * 2"
+characters = "▓▒░"
+trail = 0.08

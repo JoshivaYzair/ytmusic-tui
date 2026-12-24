@@ -3,8 +3,10 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 
 use crate::app::App;
+use crate::art::Art;
 use crate::config::Visualizer;
 use crate::layout::Bars;
+use crate::spectrum::Spectrum;
 
 /// De una celda vacía a una llena, por octavos.
 const LEVELS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -15,32 +17,67 @@ pub fn room(width: u16, bars: &Visualizer) -> usize {
 }
 
 pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
-    let bars = &app.config.visualizer;
+    // En silencio, y antes del primer fotograma, queda una línea.
+    let count = room(area.width, &app.config.visualizer);
+    let mut heights = app.bars();
+    heights.resize(count, 0.0);
+    let own = app.config.visualizer.style.file().map(|file| app.art(file));
+    match (own, app.config.visualizer.style.known()) {
+        (Some(Some(art)), _) => {
+            own_bars(art, area, buf, app, &heights, app.spectrum.as_ref().map_or(0.0, Spectrum::time))
+        }
+        // Si el suyo no se puede usar, las de siempre.
+        (_, known) => bars(known.unwrap_or(Bars::Bars), area, buf, app, &heights),
+    }
+}
+
+/// La columna en la que empieza cada barra.
+fn columns(area: Rect, bars: &Visualizer) -> impl Iterator<Item = u16> {
     let step = bars.bar_width + bars.bar_gap;
-    let count = room(area.width, bars);
-    let left = area.x + (area.width - (count as u16 * step).saturating_sub(bars.bar_gap)) / 2;
+    let count = room(area.width, bars) as u16;
+    let left = area.x + (area.width - (count * step).saturating_sub(bars.bar_gap)) / 2;
+    (0..count).map(move |i| left + i * step)
+}
+
+/// Las de la persona. `time` son los segundos que lleva sonando.
+pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, heights: &[f32], time: f32) {
+    let fps = art.fps.unwrap_or(app.config.animations.fps);
+    let mut live = art.at((area.width, area.height), fps, app.moment(time, heights));
+    for (i, left) in columns(area, &app.config.visualizer).enumerate() {
+        live.go_to_bar(i);
+        for x in left..left + app.config.visualizer.bar_width {
+            for y in area.y..area.bottom() {
+                if let Some(ink) = live.ink(x - area.x, y - area.y) {
+                    let style = ink.color.unwrap_or_else(|| app.config.theme.visualizer.at(ink.tint));
+                    buf[(x, y)].set_char(ink.symbol).set_style(style);
+                }
+            }
+        }
+    }
+}
+
+/// Unas de las que vienen incluidas.
+pub fn bars(kind: Bars, area: Rect, buf: &mut Buffer, app: &App, heights: &[f32]) {
     // En espejo, cada mitad mide la mitad.
-    let mirror = bars.style == Bars::Mirror;
+    let mirror = kind == Bars::Mirror;
     let rows = if mirror { area.height / 2 } else { area.height };
     let base = area.y + if mirror { rows } else { area.height };
-    // En silencio, y antes del primer fotograma, queda una línea.
-    let heights = app.spectrum.iter().flat_map(|s| s.heights()).chain(std::iter::repeat(0.0));
-    for (i, height) in heights.take(count).enumerate() {
+    let width = app.config.visualizer.bar_width;
+    for (x, height) in columns(area, &app.config.visualizer).zip(heights) {
         let eighths = ((height * f32::from(rows * 8)).round() as usize).max(1);
-        let x = left + i as u16 * step;
         for row in 0..rows {
             let level = eighths.saturating_sub(usize::from(row) * 8).min(8);
             if level == 0 {
                 break;
             }
             let last = eighths <= usize::from(row + 1) * 8;
-            let symbol = match bars.style {
+            let symbol = match kind {
                 Bars::Leds => "▄",
                 Bars::Line if !last => continue,
                 _ => LEVELS[level],
             };
             let style = app.config.theme.visualizer.at(f32::from(row) / f32::from(rows.max(2) - 1));
-            for x in x..x + bars.bar_width {
+            for x in x..x + width {
                 buf[(x, base - 1 - row)].set_symbol(symbol).set_style(style);
                 if mirror {
                     // No hay símbolos que se llenen desde arriba: se dibuja lo que falta, al revés.

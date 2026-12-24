@@ -1,0 +1,7 @@
+# Cada barra es una llama que tiembla.
+characters = ".:*#%@"
+define = "heat = (bar * h * (0.7 + 0.6 * rand(x, floor(t * 12))) - (h - 1 - y)) / h"
+level = "heat > 0"
+letter = "heat * 2"
+colors = ["#d70000", "#ff8700", "#ffd75f"]
+color = "heat * 2"

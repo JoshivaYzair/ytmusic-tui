@@ -1,0 +1,12 @@
+# Las filas saltan hacia los lados, como una tele con mala señal.
+define = """
+step = floor(t * 7)
+jump = if(rand(y, step) < 0.4 * (1 - t), floor(rand(y, step + 9) * 9) - 4, 0)
+from = clamp(x + jump, 0, w - 1)
+"""
+when = "rand(floor(y / 2), 7)"
+trail = 0.04
+characters = '▚▞▘▝#%/\'
+letter = "rand(x, y + step)"
+old_x = "from"
+new_x = "from"

@@ -1,12 +1,14 @@
 //! Estado de la aplicación y cómo lo cambia cada acción.
 
 mod account;
+mod arts;
 mod gallery;
 mod look;
 mod orders;
 mod palette;
 mod pictures;
 mod scene;
+mod studio;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -20,7 +22,6 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::Rect;
 
 use crate::account::{Change, Job as AccountJob, LIKES};
-use crate::audio;
 use crate::config::{Config, Setting};
 use crate::keys::{Action, typed};
 use crate::layout::Row;
@@ -31,13 +32,18 @@ use crate::spectrum::Spectrum;
 use crate::ui::Stage;
 use crate::window::Place;
 use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request, is_group};
+use crate::{art, audio};
 pub use account::{Choice, Connect, Step};
+use arts::Arts;
+pub use arts::HEARD;
 pub use gallery::Choose;
 pub use look::{Look, Moment};
 use orders::Asked;
 pub use palette::{Icon, Offer, Palette, Target};
 pub use pictures::Pictures;
 use scene::Backdrop;
+pub use scene::Moving;
+pub use studio::{Row as ArtRow, Sample, Studio};
 
 const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
@@ -239,6 +245,8 @@ pub enum Dialog {
     Look { look: Look, offset: Cell<usize> },
     /// Elegir la imagen de fondo.
     Gallery { selected: usize, offset: Cell<usize> },
+    /// El taller de las animaciones.
+    Studio(Box<Studio>),
     /// La portada de lo que suena, en grande.
     Cover,
     /// Los colores del tema.
@@ -267,6 +275,8 @@ pub enum Naming {
     Color(usize),
     /// Lo que vale una fila del menú de personalizar.
     Value(Look),
+    /// Una animación, y el momento que se tenía elegido.
+    Art(art::Kind, Option<Moment>),
 }
 
 #[derive(Debug)]
@@ -275,6 +285,12 @@ pub enum Confirmed {
     Disconnect,
     /// Abrir la aplicación en su propia ventana.
     Window,
+    /// Borrar una animación de la persona.
+    Art {
+        kind: art::Kind,
+        moment: Option<Moment>,
+        file: String,
+    },
 }
 
 /// Lo que identifica lo que hay en pantalla, para saber cuándo cambia.
@@ -377,6 +393,9 @@ pub struct App {
     /// El cuadro abierto; lo dice el dibujo.
     pub dialog_area: Cell<Rect>,
     backdrop: Backdrop,
+    pub arts: Arts,
+    /// El momento que se está dibujando; lo dice el dibujo.
+    pub clock: Cell<Option<Instant>>,
     /// Hasta cuándo se ve el volumen en grande.
     volume_until: Option<Instant>,
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
@@ -411,7 +430,7 @@ impl App {
     pub fn new(config: Config, library: Library) -> Self {
         let mut app = Self {
             player: Player::new(&config.player),
-            spectrum: config.visualizer.enabled.then(Spectrum::default),
+            spectrum: None,
             place: Place::default(),
             // Aunque sea la de siempre: el ejecutable puede haber cambiado de carpeta.
             restyle: true,
@@ -422,6 +441,8 @@ impl App {
             stage: RefCell::default(),
             dialog_area: Cell::default(),
             backdrop: Backdrop::default(),
+            arts: Arts::default(),
+            clock: Cell::default(),
             volume_until: None,
             config,
             focus: Focus::Sidebar,
@@ -453,6 +474,8 @@ impl App {
             last_id: 0,
         };
         app.set_scene(false);
+        app.set_arts(false);
+        app.set_ears();
         app.open_section(Section::Home, Instant::now());
         app
     }
@@ -482,6 +505,8 @@ impl App {
         } else {
             action.is_some_and(|a| self.act(a, now))
         };
+        // Lo que se enseña en el taller también puede querer oír la música.
+        self.set_ears();
         changed || had_notice
     }
 
@@ -515,6 +540,7 @@ impl App {
                         Naming::Color(part) => self.open_colors(*part),
                         Naming::Value(Look::Background) => self.open_gallery(),
                         Naming::Value(look) => self.open_look(*look),
+                        Naming::Art(kind, moment) => self.open_studio(*kind, *moment, None),
                         _ => {}
                     }
                     return true;
@@ -565,6 +591,11 @@ impl App {
                     return true;
                 }
             }
+            Dialog::Studio(studio) => {
+                if !self.studio_key(studio, ev, action) {
+                    return true;
+                }
+            }
             Dialog::Colors { selected, .. } => {
                 if !self.colors_key(selected, ev, action) {
                     return true;
@@ -604,12 +635,18 @@ impl App {
                 }
             }
             Dialog::Confirm { what, .. } => match action {
-                Some(Action::Back) => return true,
+                Some(Action::Back) => {
+                    if let Confirmed::Art { kind, moment, file } = what {
+                        self.open_studio(*kind, *moment, Some(file));
+                    }
+                    return true;
+                }
                 Some(Action::Select) => {
                     match what {
                         Confirmed::Delete(playlist) => self.delete(playlist),
                         Confirmed::Disconnect => self.disconnect(),
                         Confirmed::Window => self.open_window(),
+                        Confirmed::Art { kind, moment, file } => self.delete_art(*kind, *moment, file),
                     }
                     return true;
                 }
@@ -697,7 +734,7 @@ impl App {
     }
 
     fn toggle_spectrum(&mut self) {
-        let on = self.spectrum.is_none();
+        let on = !self.config.visualizer.enabled;
         self.configure(&Setting::new("visualizer", "enabled", on.to_string()));
         let state = match (on, self.room.get()) {
             (false, _) => "no",
@@ -720,6 +757,7 @@ impl App {
             self.next_background(now),
             self.next_scene(now),
             self.next_transition(now),
+            self.next_studio(now),
             self.next_question(now),
             volume,
         ];
@@ -758,8 +796,10 @@ impl App {
             loading: self.is_empty() && view.list().is_some_and(|l| matches!(l.load, Load::Loading(_))),
             dialog: hash(&|h| {
                 self.dialog.as_ref().map(std::mem::discriminant).hash(h);
-                if let Some(Dialog::Look { look, .. }) = &self.dialog {
-                    look.place().0.hash(h);
+                match &self.dialog {
+                    Some(Dialog::Look { look, .. }) => look.place().0.hash(h),
+                    Some(Dialog::Studio(studio)) => studio.kind.folder().hash(h),
+                    _ => {}
                 }
             }),
             song: hash(&|h| self.player.track().map(|track| &track.id).hash(h)),
@@ -777,20 +817,21 @@ impl App {
     /// Si hay algo en pantalla que se dibuja muchas veces por segundo.
     pub fn is_moving(&self, now: Instant) -> bool {
         let next = [self.next_frame(now), self.next_tick(now), self.next_scene(now), self.next_transition(now)];
-        next.iter().any(Option::is_some)
+        next.iter().any(Option::is_some) || self.studio_moves(now)
     }
 
     /// Calcula los fotogramas que ya tocan. `listen` da el sonido y sus muestras por segundo, para
     /// el visualizador. Devuelve si hay algo que volver a dibujar.
     pub fn animate(&mut self, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) -> bool {
         let due = self.next_frame(now).is_some_and(|wait| wait.is_zero());
+        let period = Duration::from_secs(1) / self.ears_fps();
         if let Some(spectrum) = self.spectrum.as_mut().filter(|_| due) {
-            let period = Duration::from_secs(1) / self.config.visualizer.fps;
             spectrum.update(self.room.get(), period, now, listen);
         }
         self.ask_words(now);
         // Todos, aunque ya se sepa que hay que dibujar.
-        self.tick(now) | self.move_background(now) | self.move_scene(now) | due
+        let seen = due && self.config.visualizer.enabled;
+        self.tick(now) | self.move_background(now) | self.move_scene(now) | self.watch_studio(now) | seen
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
@@ -1352,6 +1393,7 @@ impl App {
     fn name(&mut self, name: &str, what: &Naming, track: Option<&Arc<Track>>) -> Result<(), String> {
         match what {
             Naming::Theme => return self.create_theme(name),
+            Naming::Art(kind, moment) => return self.create_art(name, *kind, *moment),
             Naming::Color(part) => {
                 self.paint(*part, name)?;
                 self.open_colors(*part);
@@ -1372,7 +1414,7 @@ impl App {
             return Err("Escribe un nombre para la playlist".into());
         }
         let rename = match what {
-            Naming::New | Naming::Theme | Naming::Color(_) | Naming::Value(_) => None,
+            Naming::New | Naming::Theme | Naming::Color(_) | Naming::Value(_) | Naming::Art(..) => None,
             Naming::Rename(Playlist::Pc(id)) => Some(*id),
             Naming::NewInAccount => {
                 self.ask(Change::Create { name: name.into(), track: track.cloned() });

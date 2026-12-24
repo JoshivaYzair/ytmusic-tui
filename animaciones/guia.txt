@@ -1,0 +1,108 @@
+CÓMO HACER TUS ANIMACIONES
+
+Cada animación es un archivo de texto. Va en la carpeta de lo que sea, junto a config.toml:
+
+  transiciones   al pasar de una cosa a otra
+  fondos         detrás de todo
+  cargas         mientras llega una sección
+  barras         las barras de sonido
+
+Un archivo tiene hasta dos partes, separadas por una línea que solo tenga ===
+
+  fps = 4                      arriba, las opciones
+  colors = ["#ff5a50", "blue"]
+  ===
+  (^_^)                        abajo, el dibujo
+  ---                          esta línea empieza otro cuadro
+  (-_-)
+
+Se puede hacer solo con un dibujo, solo con fórmulas o con las dos cosas. Al guardar el archivo con el taller
+abierto se ve el cambio. En el taller, "editar" una de las que ya vienen te da una copia para cambiarla.
+
+
+OPCIONES DE TODAS
+
+  fps          cuadros por segundo
+  characters   las letras que usan las fórmulas, de menos a más
+  colors       un color o un degradado, como ["#ff5a50", "yellow"]; sin él, los del tema
+  paint        el color de cada letra, como { o = "red", "*+" = "#ffff00" }
+  left, top    la columna y la fila del dibujo; sin ellas, en el centro
+  solid        false: por los huecos de dentro del dibujo se ve lo que hay detrás
+  frame        qué cuadro del dibujo se ve; sin ella, uno detrás de otro
+  letter       cuál de las letras de characters, de 0 a 1
+  color        qué parte del degradado, de 0 a 1
+  define       cuentas que usan las demás fórmulas, como "a = x / w; b = a * 2"
+
+FONDOS, CARGAS Y BARRAS
+
+  level        cuánto se ve cada celda: 0 nada, 1 todo
+  light        cuánto brilla, si no es lo mismo que level
+  repeat       true: copias del dibujo por todas partes
+  behind       solo en fondos: uno de los que ya vienen, detrás del tuyo
+  width        solo en cargas: lo que ocupa de ancho, si no hay dibujo
+  height       y de alto
+
+TRANSICIONES
+
+  duration     cuánto dura, en milisegundos
+  when         en qué momento cambia cada celda: 0 al principio, 1 al final
+  trail        cuánto se ven las letras de characters al cambiar, de 0 a 1
+  text         true: esas letras solo salen donde va a haber algo escrito
+  pace         cambia el ritmo: "1 - (1 - t) ^ 3" empieza deprisa y acaba despacio
+  old_x old_y  de qué columna y fila sale lo de antes
+  new_x new_y  y lo nuevo
+  stretch      true: cada cuadro del dibujo se estira hasta llenar la zona. Un espacio deja lo de antes, # deja
+               ver lo nuevo, y lo demás se ve tal cual
+
+
+FÓRMULAS
+
+Son cuentas normales entre comillas: + - * / % (el resto) ^ (elevado a) < > <= >= == != and or
+
+  x y          la columna y la fila de la celda, desde 0
+  w h          el ancho y el alto
+  u v          lo mismo que x e y, pero de 0 a 1
+  d            la distancia al centro: 1 en las esquinas
+  a            el ángulo alrededor del centro, de 0 a 1
+  r            un número al azar para cada celda, siempre el mismo
+  t            los segundos que lleva; en una transición, de 0 a 1
+  s            los segundos, también en las transiciones
+  dw dh        lo que mide el dibujo
+  f            qué cuadro del dibujo se está viendo
+  density      lo que ponga "Cuánto hay" en el menú, de 0 a 1
+  song         por dónde va la canción, de 0 a 1
+  volume       el volumen, de 0 a 1
+  music        cuánto suena ahora, de 0 a 1
+  bass mid high   los graves, los medios y los agudos
+  bar          la barra de sonido de esta columna; i, cuál es, y n, cuántas hay
+  p            solo para el borde: la vuelta al panel, de 0 a 1
+
+  if(a, b, c)         b si a se cumple y, si no, c
+  sin cos tan abs sqrt exp log floor ceil round
+  fract(a)            lo que va detrás del punto
+  min(a, b) max(a, b) clamp(a, menos, más)
+  mix(a, b, c)        entre a y b, según c
+  smooth(a, b, c)     de 0 a 1 mientras c va de a hasta b
+  hypot(a, b)         la distancia; angle(a, b), el ángulo de 0 a 1
+  rand(a) rand(a, b)  un número al azar para cada número entero
+  noise(a) noise(a, b)  lo mismo, pero cambia poco a poco: nubes, humo, fuego
+
+Los decimales van con punto: 0.5
+
+
+EL BORDE
+
+El color del borde del panel activo también puede ser una fórmula. En config.toml:
+
+  [animations]
+  border_color = "p * 2 - t / 3"
+
+  [theme]
+  border_active = ["#7aa2f7", "#ff79c6"]
+
+
+Y ADEMÁS, EN config.toml
+
+  [animations]  playing y loading, los cuadros de los símbolos pequeños
+                titles_speed, a cuántas letras por segundo se mueven los títulos largos
+  [transitions] cuál va en cada momento

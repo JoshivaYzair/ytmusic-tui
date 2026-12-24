@@ -1,0 +1,4 @@
+# De izquierda a derecha, con un borde de puntos.
+when = "u"
+characters = "░▒▓█▓▒░"
+trail = 0.12

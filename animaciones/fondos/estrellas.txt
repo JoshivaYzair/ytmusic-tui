@@ -1,0 +1,4 @@
+# Cada una brilla a su ritmo.
+characters = ".+*"
+level = "if(rand(x + 7, y + 13) < density * 0.08, 0.5 + 0.5 * sin(t * (0.6 + 2 * r) + r * 2 * pi), 0)"
+color = "r"

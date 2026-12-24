@@ -41,6 +41,8 @@ pub struct Spectrum {
     last: Option<Instant>,
     /// Cuándo toca el próximo fotograma.
     due: Option<Instant>,
+    /// Los segundos que lleva moviéndose, sin las pausas.
+    time: f32,
     /// Los fotogramas dibujados desde un momento, y los que salieron en el último segundo.
     drawn: Option<(Instant, u32)>,
     rate_seen: u32,
@@ -60,6 +62,7 @@ impl Default for Spectrum {
             loudest: QUIET,
             last: None,
             due: None,
+            time: 0.0,
             drawn: None,
             rate_seen: 0,
         }
@@ -70,6 +73,10 @@ impl Spectrum {
     /// Altura de cada barra, de 0 a 1.
     pub fn heights(&self) -> impl Iterator<Item = f32> {
         self.bars.iter().map(|b| b.height)
+    }
+
+    pub fn time(&self) -> f32 {
+        self.time
     }
 
     /// Todas las barras están abajo.
@@ -121,6 +128,7 @@ impl Spectrum {
         // Tras una pausa larga, el primer fotograma no da un salto.
         let time = self.last.map_or(0.0, |last| (now - last).as_secs_f32()).min(0.1);
         self.last = Some(now);
+        self.time += time;
         self.loudest = (self.loudest * (-time / MEMORY).exp()).max(QUIET);
         let hertz = rate as f32 / SIZE as f32;
         let level = |band: &[usize]| {

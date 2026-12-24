@@ -1,0 +1,6 @@
+# Lo nuevo empuja a lo de antes hacia la izquierda.
+pace = "1 - (1 - t) ^ 3"                       # empieza deprisa y acaba despacio
+when = "1 - x / w"
+trail = 0
+old_x = "x + floor(t * w)"                     # de qué columna sale lo de antes
+new_x = "max(0, x + floor(t * w) - w)"         # y de cuál lo nuevo
