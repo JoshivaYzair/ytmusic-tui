@@ -1,16 +1,16 @@
 //! La letra de lo que suena. Las respuestas de LRCLIB también son de mentira.
 
 use ratatui::crossterm::event::MouseEventKind;
-use ytmusic_tui::lyrics::{Line, Lyrics, Reply};
+use ytmusic_tui::lyrics::{Line, Lyrics, Reply, Word};
 
 use super::*;
 
 /// Una línea cada cuatro segundos, a partir del diez.
 fn verses(count: u32) -> Lyrics {
-    let line = |n| Line { at: 10_000 + 4_000 * n, text: format!("verso {}", n + 1).into() };
-    let mut lines = vec![Line { at: 0, text: "".into() }];
+    let line = |n| Line::new(10_000 + 4_000 * n, &format!("verso {}", n + 1));
+    let mut lines = vec![Line::new(0, "")];
     lines.extend((0..count).map(line));
-    Lyrics::Timed { lines, other: None }
+    Lyrics::Timed { lines, other: None, exact: true }
 }
 
 impl Screen {
@@ -144,7 +144,7 @@ fn a_lyric_that_is_not_in_time_can_be_moved() {
     let mut s = Screen::playing(100, 24, &format!("{COLORS}[lyrics]\noffset = -200"));
     s.write(".").shows(&["No hay ninguna letra a la vista: se abre con k"]);
     let Lyrics::Timed { lines, .. } = verses(30) else { unreachable!() };
-    s.write("k").lyrics(Ok(Lyrics::Timed { lines, other: Some(Duration::from_secs(190)) }));
+    s.write("k").lyrics(Ok(Lyrics::Timed { lines, other: Some(Duration::from_secs(190)), exact: true }));
     s.shows(&["Tiempos de otra versión, de 3:10: se ajusta con «,» y «.»"]);
     // La de la configuración ya la atrasa un poco.
     s.after(10_100);
@@ -241,8 +241,8 @@ fn the_lyrics_have_their_own_options() {
     assert_eq!(edge(&mut s), 2);
     // Una línea más larga que su sitio ocupa varias filas, y ninguna se corta.
     let long = "夜の電車が走る街で君を待つ".repeat(5);
-    let lines = vec![Line { at: 0, text: long.clone().into() }, Line { at: 5_000, text: "fin".into() }];
-    s.write("n").lyrics(Ok(Lyrics::Timed { lines, other: None }));
+    let lines = vec![Line::new(0, &long), Line::new(5_000, "fin")];
+    s.write("n").lyrics(Ok(Lyrics::Timed { lines, other: None, exact: true }));
     let shown: String = s.text().lines().take(8).collect();
     let shown: String = shown.chars().filter(|c| long.contains(*c)).collect();
     assert_eq!(shown, long);
@@ -262,7 +262,7 @@ fn every_size_has_room_for_the_lyrics() {
                 lines[7].text = long.into();
                 lines[19].text = long.into();
                 let other = Some(Duration::from_secs(200));
-                s.lyrics(Ok(Lyrics::Timed { lines, other }));
+                s.lyrics(Ok(Lyrics::Timed { lines, other, exact: true }));
                 (0..22).for_each(|_| {
                     s.wait(4).text();
                 });
@@ -279,7 +279,7 @@ fn every_size_has_room_for_the_lyrics() {
 #[test]
 fn lines_sung_at_the_same_time_go_together() {
     // Con el alfabeto de cada idioma y, debajo, cómo se lee.
-    let line = |at, text: &str| Line { at, text: text.into() };
+    let line = |at, text: &str| Line::new(at, text);
     let lines = vec![
         line(0, "光"),
         line(0, "hikari"),
@@ -290,7 +290,7 @@ fn lines_sung_at_the_same_time_go_together() {
     ];
     let config = format!("{COLORS}[layout]\nplayer = \"lyrics\"\n");
     let mut s = Screen::playing(100, 24, &config);
-    s.write("k").lyrics(Ok(Lyrics::Timed { lines, other: None }));
+    s.write("k").lyrics(Ok(Lyrics::Timed { lines, other: None, exact: true }));
     s.wait(12).text();
     assert_eq!((s.ink("hikari"), s.ink("umi"), s.ink("sora")), (Color::Gray, Color::Red, Color::Blue));
     // Sin hueco entre las dos, y con hueco hasta las siguientes.
@@ -304,4 +304,94 @@ fn lines_sung_at_the_same_time_go_together() {
     assert_eq!(s.secs(), 0.0);
     // En el reproductor va la primera, y después la siguiente.
     s.write("k").wait(1).shows(&["光", "海"]).hides("hikari");
+}
+
+/// Dos versos con el tiempo de cada palabra: a partir del diez, una cada segundo.
+fn by_word(exact: bool) -> Lyrics {
+    let line = |at, text: &str| {
+        let ends = text.match_indices(' ').map(|(end, _)| end).chain([text.len()]);
+        let words = ends.zip(0..).map(|(end, n)| Word { at: at + 1_000 * n, end: end as u16 }).collect();
+        Line { words, ..Line::new(at, text) }
+    };
+    let lines = vec![Line::new(0, ""), line(10_000, "uno dos tres"), line(20_000, "cuatro")];
+    Lyrics::Timed { lines, other: None, exact }
+}
+
+#[test]
+fn each_word_stands_out_when_it_is_sung() {
+    let (red, blue, gray) = (Color::Red, Color::Blue, Color::Gray);
+    let mut s = Screen::playing(100, 24, COLORS);
+    s.write("k").lyrics(Ok(by_word(true)));
+    s.wait(10).hides("aproximadas");
+    let inks = |s: &mut Screen| ["uno", "dos", "tres", "cuatro"].map(|word| s.ink(word));
+    assert_eq!(inks(&mut s), [red, blue, blue, blue]);
+    // Despierta con cada palabra, y después con la línea siguiente.
+    s.after(600);
+    for expected in [[blue, red, blue, blue], [blue, blue, red, blue]] {
+        let wait = s.app.next_update(s.now).unwrap();
+        assert!((395..=405).contains(&wait.as_millis()), "{wait:?}");
+        s.now += wait;
+        assert_eq!(inks(&mut s), expected);
+        s.after(599);
+    }
+    s.wait(8);
+    assert_eq!(inks(&mut s), [gray, gray, gray, red]);
+    // En pausa, nunca.
+    s.write(" ").text();
+    assert_eq!(s.app.next_update(s.now), None);
+
+    // Se puede ir llenando la línea, o resaltarse entera.
+    let ways = [("fill", [red, red, blue, blue]), ("line", [red, red, red, blue]), ("word", [blue, red, blue, blue])];
+    for (value, expected) in ways {
+        let mut s = Screen::playing(100, 24, &format!("{COLORS}[lyrics]\nhighlight = \"{value}\"\n"));
+        s.write("k").lyrics(Ok(by_word(true)));
+        s.wait(11);
+        assert_eq!(inks(&mut s), expected, "{value}");
+    }
+}
+
+#[test]
+fn what_stands_out_can_be_chosen() {
+    let (red, blue) = (Color::Red, Color::Blue);
+    let mut s = Screen::playing(100, 24, COLORS);
+    s.write("k").lyrics(Ok(by_word(false)));
+    s.wait(11).shows(&["Letra · LRCLIB · palabras aproximadas"]);
+    let inks = |s: &mut Screen| ["uno", "dos", "tres", "cuatro"].map(|word| s.ink(word));
+    assert_eq!(inks(&mut s), [blue, red, blue, blue]);
+    // Con una orden, sin cerrar la letra, y en el menú.
+    s.press(KeyCode::Esc).say("/letra llenando");
+    s.shows(&["se resalta: se va llenando"]).write("k");
+    assert_eq!(inks(&mut s), [red, red, blue, blue]);
+    s.press(KeyCode::Esc).say("/letra pal");
+    assert_eq!(s.app.config.lyrics.highlight, ytmusic_tui::layout::Highlight::Word);
+    // La palabra va en un bloque o subrayada; con la línea entera, no.
+    let has = |s: &mut Screen, mark| {
+        let at = s.find("dos");
+        s.terminal.backend().buffer()[at].modifier.contains(mark)
+    };
+    assert!(has(s.write("k"), Modifier::REVERSED));
+    s.press(KeyCode::Esc).row(Look::LyricsMark).press(KeyCode::Right).shows(&["subrayada"]);
+    s.press(KeyCode::Esc).write("k");
+    assert!(has(&mut s, Modifier::UNDERLINED) && !has(&mut s, Modifier::REVERSED));
+    s.press(KeyCode::Esc);
+    s.row(Look::LyricsGuess).shows(&["calcularlo"]).press(KeyCode::Right).shows(&["la línea entera"]);
+    s.press(KeyCode::Esc).write("k").hides("aproximadas");
+    assert_eq!(inks(&mut s), [red, red, red, blue]);
+    assert!(!has(&mut s, Modifier::UNDERLINED));
+}
+
+#[test]
+fn the_player_follows_each_word() {
+    let mut s = Screen::playing(100, 24, &format!("{COLORS}[layout]\nplayer = \"lyrics\"\n"));
+    s.lyrics(Ok(by_word(true)));
+    s.wait(11);
+    assert_eq!(["uno", "dos", "tres"].map(|word| s.ink(word)), [Color::Blue, Color::Red, Color::Blue]);
+    // De una que no cabe se ve el trozo por el que va.
+    let text = "palabra ".repeat(20) + "final";
+    let words = (0..21).map(|n| Word { at: 1_000 * n, end: (8 * n + 7).min(165) as u16 }).collect();
+    let lines = vec![Line { words, ..Line::new(0, &text) }, Line::new(60_000, "otra")];
+    s.write("n").sound().lyrics(Ok(Lyrics::Timed { lines, other: None, exact: true }));
+    s.wait(3).shows(&["palabra"]).hides("final");
+    s.wait(20).shows(&["final"]);
+    assert_eq!(s.ink("final"), Color::Red);
 }

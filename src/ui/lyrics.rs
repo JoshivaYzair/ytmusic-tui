@@ -1,11 +1,12 @@
 //! La letra de lo que suena: la línea por la que va, resaltada y siempre a la vista.
 
+use std::ops::Range;
 use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
-use unicode_width::UnicodeWidthStr;
+use ratatui::style::{Modifier, Style};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::content::wrap;
 use super::dialog::boxed;
@@ -15,6 +16,7 @@ use crate::app::{App, Verses, shift};
 use crate::design::map::Slot;
 use crate::design::{Align, Ink};
 use crate::keys::Action;
+use crate::layout::{Highlight, Mark};
 use crate::lyrics::{Lyrics, together};
 use crate::model::clock;
 
@@ -37,7 +39,9 @@ pub fn large(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
     // El reproductor sigue a la vista, y se puede pulsar.
     app.touch(area, Hit::Close);
     let size = (area.width.saturating_sub(2), area.height.saturating_sub(2));
-    let inner = boxed(area, buf, app, size, "Letra · LRCLIB", &hint);
+    let title =
+        if app.by_word() == Some(false) { "Letra · LRCLIB · palabras aproximadas" } else { "Letra · LRCLIB" };
+    let inner = boxed(area, buf, app, size, title, &hint);
     // Un poco de aire arriba y a los lados.
     let air = u16::from(inner.height > 8);
     let mut room =
@@ -92,7 +96,49 @@ pub fn one(app: &App, now: Instant, after: bool) -> &str {
     }
 }
 
-/// `ink` es el color de la línea que suena, si no es el del tema.
+/// Escribe en una fila la línea que suena, con su palabra resaltada en `ink` o con el color del tema. De una que no
+/// cabe, el trozo por el que va. Devuelve si lo ha hecho: si no se sigue por palabras, no.
+pub fn follow(area: Rect, buf: &mut Buffer, app: &App, now: Instant, align: Align, ink: Option<Style>) -> bool {
+    let (Verses::Here(Lyrics::Timed { lines, .. }), true) = (app.verses(), app.by_word().is_some()) else {
+        return false;
+    };
+    let Some(line) = app.verse(now).map(|at| &lines[together(lines, at).start]) else { return false };
+    if line.words.is_empty() || area.is_empty() {
+        return false;
+    }
+    app.karaoke.seen.set(true);
+    let (theme, sung) = (&app.config.theme, app.sung(line, now));
+    // En la palabra que se canta, no al principio de lo que ya se ha cantado.
+    let word = sung.end.saturating_sub(1);
+    let mut pieces = wrap(&line.text, area.width.into()).map(|piece| (start_of(piece, &line.text), piece));
+    let Some((from, piece)) = pieces.find(|(from, piece)| word < from + piece.len()) else { return false };
+    write(area, buf, piece, align, |part, byte| {
+        if sung.contains(&(from + byte)) {
+            marked(app, &sung, ink.unwrap_or(theme.lyrics(part)))
+        } else {
+            theme.lyrics_waiting()
+        }
+    });
+    true
+}
+
+/// Lo que se canta, con la marca de una palabra si no es la línea entera.
+fn marked(app: &App, sung: &Range<usize>, style: Style) -> Style {
+    let options = &app.config.lyrics;
+    let is_word = options.highlight == Highlight::Word && sung.end < usize::MAX;
+    match options.mark {
+        Mark::Underline if is_word => style.add_modifier(Modifier::UNDERLINED),
+        Mark::Block if is_word => style.add_modifier(Modifier::REVERSED),
+        _ => style,
+    }
+}
+
+/// El byte de `text` en el que empieza uno de sus trozos.
+fn start_of(piece: &str, text: &str) -> usize {
+    piece.as_ptr() as usize - text.as_ptr() as usize
+}
+
+/// `ink` es el color de lo que suena, si no es el del tema.
 fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (Align, Option<Ink>), large: bool) {
     if area.is_empty() {
         return;
@@ -104,7 +150,7 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
         let lines: Vec<&str> = all.iter().flat_map(|text| wrap(text, area.width.into())).collect();
         let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
         for (y, line) in (top..area.bottom()).zip(lines) {
-            write(Rect { y, height: 1, ..area }, buf, line, align, |_| theme.dim());
+            write(Rect { y, height: 1, ..area }, buf, line, align, |_, _| theme.dim());
         }
     };
     let key = |action| app.config.keys.label(action);
@@ -120,17 +166,17 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
         Verses::Here(Lyrics::Plain(lines)) => {
             // Que no siga a la canción no es un fallo: se dice.
             let (note, area) = split(area);
-            write(note, buf, "Sin tiempos: esta no puede seguir a la canción", align, |_| theme.notice);
+            write(note, buf, "Sin tiempos: esta no puede seguir a la canción", align, |_, _| theme.notice);
             let width = usize::from(area.width);
             let rows = lines.iter().flat_map(|line| wrap(line, width).chain(line.is_empty().then_some("")));
             let rows: Vec<&str> = rows.collect();
             let offset = &app.karaoke.offset;
             offset.set(offset.get().min(rows.len().saturating_sub(area.height.into())));
             for (y, row) in (area.y..area.bottom()).zip(&rows[offset.get()..]) {
-                write(Rect { y, height: 1, ..area }, buf, row, align, |_| theme.text());
+                write(Rect { y, height: 1, ..area }, buf, row, align, |_, _| theme.text());
             }
         }
-        Verses::Here(Lyrics::Timed { lines, other }) => {
+        Verses::Here(Lyrics::Timed { lines, other, .. }) => {
             let mut area = area;
             let moved = app.own_ahead();
             if other.is_some() || moved != 0 {
@@ -141,11 +187,11 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
                     Some(length) => format!("Tiempos de otra versión, de {}: se ajusta con {keys}", clock(*length)),
                     None => String::new(),
                 };
-                write(note, buf, &text, align, |_| theme.notice);
+                write(note, buf, &text, align, |_, _| theme.notice);
                 area = rest;
             }
             let same = |line| together(lines, line);
-            let (now, chosen) = (app.verse(now).map(same), app.chosen_verse(now).map(same));
+            let (time, now, chosen) = (now, app.verse(now).map(same), app.chosen_verse(now).map(same));
             let silence = &*app.config.lyrics.silence;
             let text = |i: usize| if lines[i].text.is_empty() { silence } else { &lines[i].text };
             let width = usize::from(area.width);
@@ -164,7 +210,7 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
             let middle = (above + here / 2).saturating_sub((height - 1) / 2);
             let first = middle.min(total.saturating_sub(height));
             let mut row = 0;
-            for i in 0..lines.len() {
+            for (i, verse) in lines.iter().enumerate() {
                 let start = row;
                 row += tall(i);
                 if row <= first {
@@ -173,15 +219,19 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
                 if start >= first + height {
                     break;
                 }
+                let is_now = now.as_ref().is_some_and(|now| now.contains(&i));
+                let sung = if is_now { app.sung(verse, time) } else { 0..0 };
                 let pieces =
                     wrap(text(i), width).enumerate().filter(|(n, _)| (first..first + height).contains(&(start + n)));
                 for (n, line) in pieces {
                     let place = Rect { y: area.y + (start + n - first) as u16, height: 1, ..area };
-                    write(place, buf, line, align, |part| match i {
+                    let from = start_of(line, text(i));
+                    write(place, buf, line, align, |part, byte| match i {
                         _ if chosen.as_ref().is_some_and(|chosen| chosen.contains(&i)) => theme.selected,
-                        _ if now.as_ref().is_some_and(|now| now.contains(&i)) => {
-                            ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme))
+                        _ if sung.contains(&(from + byte)) => {
+                            marked(app, &sung, ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme)))
                         }
+                        _ if is_now => theme.lyrics_waiting(),
                         _ if now.as_ref().is_some_and(|now| i < now.start) => theme.lyrics_past,
                         _ => theme.lyrics_next,
                     });
@@ -198,12 +248,13 @@ fn split(area: Rect) -> (Rect, Rect) {
     (note, Rect { height: area.height.saturating_sub(2).max(1), ..area })
 }
 
-/// Una fila. El estilo de cada letra depende de por qué parte del ancho va, de 0 a 1.
-fn write(area: Rect, buf: &mut Buffer, text: &str, align: Align, style: impl Fn(f32) -> Style) {
+/// Una fila. El estilo de cada letra depende de por qué parte del ancho va, de 0 a 1, y de su byte.
+fn write(area: Rect, buf: &mut Buffer, text: &str, align: Align, style: impl Fn(f32, usize) -> Style) {
     let used = (text.width() as u16).min(area.width);
     let x = area.x + align.before(area.width - used);
-    put(buf, x, area.y, used, text, style(0.0));
-    for i in 0..used {
-        buf[(x + i, area.y)].set_style(style(f32::from(i) / f32::from(used.max(2) - 1)));
+    put(buf, x, area.y, used, text, style(0.0, 0));
+    let cells = text.char_indices().flat_map(|(byte, c)| std::iter::repeat_n(byte, c.width().unwrap_or(0)));
+    for (i, byte) in (0..used).zip(cells) {
+        buf[(x + i, area.y)].set_style(style(f32::from(i) / f32::from(used.max(2) - 1), byte));
     }
 }

@@ -227,6 +227,11 @@ impl Theme {
         strong(self.lyrics.at(place))
     }
 
+    /// Lo que queda por cantar de la línea que suena.
+    pub fn lyrics_waiting(&self) -> Style {
+        strong(self.lyrics_next)
+    }
+
     /// El título de un panel; el del activo se marca más.
     pub fn title(&self, active: bool) -> Style {
         if active { strong(self.title) } else { self.title }

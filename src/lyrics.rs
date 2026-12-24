@@ -1,7 +1,8 @@
 //! La letra de lo que suena. Viene de LRCLIB (<https://lrclib.net>), un servicio abierto y gratis que no pide
 //! cuenta. La de YouTube Music es de Premium, así que no se usa.
 //!
-//! LRCLIB da las letras en formato LRC: cada línea, con el momento en el que empieza.
+//! LRCLIB da las letras en formato LRC: cada línea, con el momento en el que empieza. Muchas las tiene también en
+//! Lyricsfile (<https://github.com/tranxuanthang/lyricsfile>), con el momento de cada palabra.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use serde::Deserialize;
+use unicode_width::UnicodeWidthChar;
 use ureq::Agent;
 
 use crate::command::fold;
@@ -19,21 +21,47 @@ const SERVER: &str = "https://lrclib.net/api/";
 /// LRCLIB pide saber qué programa pregunta.
 const USER_AGENT: &str = concat!("ytmusic-tui/", env!("CARGO_PKG_VERSION"));
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// Una letra ocupa unos 5 KB, y una búsqueda trae veinte.
+/// Una letra con el tiempo de cada palabra ocupa unos 40 KB, y una búsqueda trae veinte.
 const MAX_BODY: u64 = 4 * 1024 * 1024;
 const MAX_LINES: usize = 2000;
 const MAX_LINE: usize = 300;
 /// Lo que puede variar la duración de una misma grabación, y la de otra versión cuyos tiempos se pueden ajustar.
 const SAME: Duration = Duration::from_secs(3);
 const CLOSE: Duration = Duration::from_secs(30);
+/// Para cada palabra hace falta más precisión: con más diferencia puede no ser la misma.
+const EXACT: Duration = Duration::from_secs(2);
 /// Si la primera línea tarda más en llegar, antes hay una vacía.
 const INTRO: u32 = 3000;
+
+/// Una palabra, o una sílaba: el milisegundo en el que empieza y el byte de la línea en el que acaba.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Word {
+    pub at: u32,
+    pub end: u16,
+}
 
 /// Una línea y el milisegundo en el que empieza. Vacía, no se canta.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub at: u32,
     pub text: Box<str>,
+    /// Por orden. Sin ninguna, solo se sabe cuándo empieza la línea.
+    pub words: Box<[Word]>,
+}
+
+impl Line {
+    pub fn new(at: u32, text: &str) -> Self {
+        Self { at, text: text.into(), words: Box::default() }
+    }
+
+    /// Los bytes de la palabra que se canta en un momento; ninguno, antes de la primera.
+    pub fn word_at(&self, at: i64) -> Range<usize> {
+        let sung = self.words.partition_point(|word| i64::from(word.at) <= at);
+        let Some(end) = sung.checked_sub(1).map(|last| usize::from(self.words[last].end)) else { return 0..0 };
+        let before = sung.checked_sub(2).map_or(0, |before| usize::from(self.words[before].end));
+        let space = self.text[before..end].len() - self.text[before..end].trim_start().len();
+        before + space..end
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +71,8 @@ pub enum Lyrics {
         lines: Vec<Line>,
         /// Lo que dura la versión de la que son los tiempos, si no es la que suena.
         other: Option<Duration>,
+        /// Los tiempos de las palabras son de verdad, y no calculados a partir de los de las líneas.
+        exact: bool,
     },
     /// Sin tiempos: no se sabe por dónde va.
     Plain(Vec<Box<str>>),
@@ -123,6 +153,8 @@ struct Found {
     instrumental: bool,
     plain_lyrics: Option<String>,
     synced_lyrics: Option<String>,
+    has_word_sync: bool,
+    lyricsfile: Option<String>,
 }
 
 impl Client {
@@ -131,7 +163,7 @@ impl Client {
         Self { agent: agent(server.starts_with("https:")), server: server.into() }
     }
 
-    /// Pregunta primero por la canción exacta y, si no hay letra con tiempos, por las que se llaman igual.
+    /// Pregunta primero por la canción exacta y, si no trae el tiempo de cada palabra, por las que se llaman igual.
     pub fn find(&self, wanted: &Wanted) -> Result<Lyrics, Error> {
         let song = Song::of(&wanted.track);
         let mut all: Vec<Found> = Vec::new();
@@ -139,7 +171,7 @@ impl Client {
             let length = format!("{:.0}", length.as_secs_f64());
             let query = [("track_name", &*song.title), ("artist_name", &song.artist), ("duration", &length)];
             all.extend(self.get::<Found>("get", &query)?);
-            if let Some(lyrics @ Lyrics::Timed { other: None, .. }) = choose(&all, &song, wanted.length) {
+            if let Some(lyrics @ Lyrics::Timed { exact: true, .. }) = choose(&all, &song, wanted.length) {
                 return Ok(lyrics);
             }
         }
@@ -245,24 +277,30 @@ fn choose(all: &[Found], song: &Song, length: Option<Duration>) -> Option<Lyrics
         let Some(same) = song.is(found) else { continue };
         let own = found.duration.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
         let gap = length.zip(own).map_or(Duration::ZERO, |(a, b)| a.abs_diff(b));
-        let lines = found.synced_lyrics.as_deref().map_or(Vec::new(), parse);
-        let timed = !lines.is_empty() && gap <= CLOSE;
-        let (rank, lyrics) = if timed {
-            let other = own.filter(|_| gap > SAME);
-            (if other.is_some() { 2 } else { 0 }, Lyrics::Timed { lines, other })
-        } else if found.instrumental {
-            (if gap <= SAME { 1 } else { 4 }, Lyrics::Instrumental)
+        let by_word = || found.lyricsfile.as_deref().filter(|_| found.has_word_sync && gap <= EXACT).and_then(words_of);
+        let (rank, lyrics) = if let Some(lines) = by_word() {
+            (0, Lyrics::Timed { lines, other: None, exact: true })
         } else {
-            let text = match &found.plain_lyrics {
-                Some(text) => plain(text.lines()),
-                None => plain(lines.iter().map(|line| &*line.text)),
-            };
-            if text.is_empty() {
-                continue;
+            let mut lines = found.synced_lyrics.as_deref().map_or(Vec::new(), parse);
+            if !lines.is_empty() && gap <= CLOSE {
+                guess(&mut lines);
+                let other = own.filter(|_| gap > SAME);
+                (if other.is_some() { 3 } else { 1 }, Lyrics::Timed { lines, other, exact: false })
+            } else if found.instrumental {
+                (if gap <= SAME { 2 } else { 5 }, Lyrics::Instrumental)
+            } else {
+                let text = match &found.plain_lyrics {
+                    Some(text) => plain(text.lines()),
+                    None => plain(lines.iter().map(|line| &*line.text)),
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                (4, Lyrics::Plain(text))
             }
-            (3, Lyrics::Plain(text))
         };
-        let rank = (rank, !same, gap);
+        // Una que se llama distinto puede ser otra grabación: que traiga las palabras no basta.
+        let rank = (if rank == 0 && !same { 1 } else { rank }, !same, gap);
         if best.as_ref().is_none_or(|(old, _)| rank < *old) {
             best = Some((rank, lyrics));
         }
@@ -386,7 +424,7 @@ fn parse(text: &str) -> Vec<Line> {
         // Una línea que se repite puede llevar varios tiempos.
         while let Some((tag, after)) = rest.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
             if let Some(at) = time(tag) {
-                all.push(Line { at, text: "".into() });
+                all.push(Line::new(at, ""));
             } else if all.len() > start {
                 // Detrás del tiempo es parte de la letra: «[Coro]».
                 break;
@@ -409,10 +447,149 @@ fn parse(text: &str) -> Vec<Line> {
         return Vec::new();
     }
     if all[0].at > INTRO && !all[0].text.is_empty() {
-        all.insert(0, Line { at: 0, text: "".into() });
+        all.insert(0, Line::new(0, ""));
     }
     all.shrink_to_fit();
     all
+}
+
+/// Calcula cuándo empieza cada palabra repartiendo el tiempo de su línea según las letras que tiene. Con quince
+/// canciones de las que se sabía, la mitad de las palabras quedó a menos de un cuarto de segundo de su sitio.
+fn guess(lines: &mut [Line]) {
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).count().max(1) as u64;
+    // Lo que queda hasta la línea siguiente, que no es siempre lo que se tarda en cantarla.
+    let rooms: Vec<Option<u64>> = (0..lines.len())
+        .map(|i| lines.get(together(lines, i).end).map(|next| u64::from(next.at - lines[i].at)))
+        .collect();
+    // A lo que se canta cuando se canta seguido, en microsegundos por letra.
+    let known = lines.iter().zip(&rooms).filter(|(line, _)| !line.text.is_empty());
+    let mut paces: Vec<u64> = known.filter_map(|(line, room)| Some((*room)? * 1000 / letters(&line.text))).collect();
+    paces.sort_unstable();
+    let Some(&pace) = paces.get(paces.len() / 4) else { return };
+    for (line, room) in lines.iter_mut().zip(rooms) {
+        let all = letters(&line.text);
+        let long = all * pace / 1000;
+        let long = room.map_or(long, |room| long.min(room * 85 / 100));
+        let (mut words, mut sung, mut start) = (Vec::new(), 0, 0);
+        for word in wordings(&line.text) {
+            let end = start + word.len();
+            words.push(Word { at: line.at + (long * sung / all) as u32, end: end as u16 });
+            sung += word.chars().filter(|c| c.is_alphanumeric()).count() as u64;
+            start = end;
+        }
+        line.words = words.into();
+    }
+}
+
+/// Parte una línea en palabras, cada una con el espacio que lleva delante. Donde no se separan, como en japonés,
+/// cada letra cuenta como una.
+fn wordings(line: &str) -> impl Iterator<Item = &str> {
+    let mut rest = line;
+    std::iter::from_fn(move || {
+        let start = rest.len() - rest.trim_start().len();
+        let first = rest[start..].chars().next()?;
+        let wide = |c: char| c.is_alphanumeric() && c.width() == Some(2);
+        let ends =
+            |(i, c): &(usize, char)| c.is_whitespace() || *i > 0 && (wide(*c) || wide(first) && c.is_alphanumeric());
+        let len = rest[start..].char_indices().find(ends).map_or(rest.len() - start, |(i, _)| i);
+        let (word, after) = rest.split_at(start + len);
+        rest = after;
+        Some(word)
+    })
+}
+
+/// Lee las líneas de un Lyricsfile, con sus palabras. Es YAML, pero LRCLIB lo escribe siempre de la misma forma, y no
+/// se entiende ninguna otra: el formato es un borrador que puede cambiar. `None`: se usa el LRC.
+fn words_of(file: &str) -> Option<Vec<Line>> {
+    #[derive(Default)]
+    struct Part {
+        text: String,
+        start: Option<u32>,
+        end: Option<u32>,
+    }
+    let mut rows = file.lines().map(str::trim_end).filter(|row| !row.is_empty());
+    if !matches!(rows.next()?, "version: '1.0'" | "version: \"1.0\"") {
+        return None;
+    }
+    let mut all: Vec<(Part, Vec<Part>)> = Vec::new();
+    // La columna de las claves de una línea; las de sus palabras van más adentro.
+    let mut edge = None;
+    for row in rows.skip_while(|row| *row != "lines:").skip(1) {
+        let field = row.trim_start();
+        let (is_new, field) = field.strip_prefix("- ").map_or((false, field), |field| (true, field));
+        let column = row.len() - field.len();
+        if column == 0 {
+            break;
+        }
+        let is_line = column == *edge.get_or_insert(column);
+        if is_new && is_line {
+            if all.len() == MAX_LINES {
+                break;
+            }
+            all.push(Default::default());
+        } else if is_new {
+            all.last_mut()?.1.push(Part::default());
+        }
+        let (line, words) = all.last_mut()?;
+        let part = if is_line { line } else { words.last_mut()? };
+        let (key, value) = field.split_once(':')?;
+        match key {
+            "text" => part.text = scalar(value.trim())?,
+            "start_ms" => part.start = Some(value.trim().parse().ok()?),
+            "end_ms" => part.end = value.trim().parse().ok(),
+            "words" if is_line && matches!(value.trim(), "" | "[]") => {}
+            _ => return None,
+        }
+    }
+    let mut lines = Vec::with_capacity(all.len() + 1);
+    all.sort_by_key(|(line, _)| line.start);
+    let mut ended = Some(0);
+    for (line, parts) in all {
+        let at = line.start?;
+        // Donde se deja de cantar un rato va una vacía.
+        if let Some(end) = ended.filter(|end| at.saturating_sub(*end) > INTRO) {
+            lines.push(Line::new(end, ""));
+        }
+        let (mut text, mut words, mut last) = (String::new(), Vec::new(), at);
+        for part in &parts {
+            for c in part.text.chars() {
+                if !c.is_whitespace() && !c.is_control() {
+                    text.push(c);
+                } else if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
+                }
+            }
+            last = last.max(part.start?);
+            let end = text.trim_end().len();
+            if words.last().map_or(0, |word: &Word| usize::from(word.end)) < end {
+                words.push(Word { at: last, end: u16::try_from(end).ok()? });
+            }
+        }
+        text.truncate(text.trim_end().len());
+        let whole = tidy(&line.text);
+        // Si no dicen lo mismo, manda la línea.
+        let agree = text.split_whitespace().eq(whole.split_whitespace());
+        let words = if agree { words.into() } else { Box::default() };
+        ended = line.end.map(|end| end.max(last));
+        lines.push(Line { at, text: whole, words });
+    }
+    let sings = lines.iter().any(|line| !line.words.is_empty());
+    if let Some(end) = ended.filter(|_| sings) {
+        lines.push(Line::new(end, ""));
+    }
+    lines.shrink_to_fit();
+    sings.then_some(lines)
+}
+
+/// Un texto de YAML, de los que caben en una fila.
+fn scalar(text: &str) -> Option<String> {
+    match text.chars().next() {
+        None => Some(String::new()),
+        Some('\'') => Some(text.strip_prefix('\'')?.strip_suffix('\'')?.replace("''", "'")),
+        Some('"') => serde_json::from_str(text).ok(),
+        Some('|' | '>' | '&' | '*' | '!' | '{' | '[' | '%' | '@' | '`' | '#') => None,
+        Some(_) => Some(text.into()),
+    }
 }
 
 /// `01:23.45`, en milisegundos.
@@ -468,7 +645,7 @@ mod tests {
     }
 
     fn lines(all: &[(u32, &str)]) -> Vec<Line> {
-        all.iter().map(|(at, text)| Line { at: *at, text: (*text).into() }).collect()
+        all.iter().map(|(at, text)| Line::new(*at, text)).collect()
     }
 
     #[test]
@@ -485,7 +662,7 @@ mod tests {
             (62_500, "[Coro] a < b"),
         ]);
         assert_eq!(parse(text), expected);
-        let lyrics = Lyrics::Timed { lines: expected, other: None };
+        let lyrics = Lyrics::Timed { lines: expected, other: None, exact: true };
         let at = |ms| lyrics.line_at(ms);
         assert_eq!([at(-5), at(0), at(11_999), at(12_000), at(90_000)], [None, Some(0), Some(0), Some(1), Some(6)]);
     }
@@ -564,6 +741,13 @@ mod tests {
         (client, asked)
     }
 
+    /// Lo que se espera de unas líneas sin el tiempo de cada palabra.
+    fn guessed(all: &[(u32, &str)], other: Option<Duration>) -> Lyrics {
+        let mut lines = lines(all);
+        guess(&mut lines);
+        Lyrics::Timed { lines, other, exact: false }
+    }
+
     const TIMED: &str = r#"{ "id": 7, "trackName": "Luz", "artistName": "Ana", "albumName": null, "duration": 214.0,
         "instrumental": false, "plainLyrics": "a", "syncedLyrics": "[00:01.00]a\n[00:02.00]b", "lyricsfile": "x" }"#;
 
@@ -573,12 +757,20 @@ mod tests {
             let track = Arc::new(track(title, "Ana y Luis", album));
             Wanted { track, length: Some(Duration::from_secs(214)) }
         };
-        let timed = Ok(Lyrics::Timed { lines: lines(&[(1000, "a"), (2000, "b")]), other: None });
-        // La exacta basta.
-        let (client, asked) = server(|_| (200, TIMED.into()));
-        assert_eq!(client.find(&wanted("Luz (feat. Eva)", "Un álbum")), timed);
+        let timed = Ok(guessed(&[(1000, "a"), (2000, "b")], None));
+        // Con el tiempo de cada palabra, la exacta basta.
+        let by_word = TIMED.replace("\"x\"", &format!("{}, \"hasWordSync\": true", serde_json::json!(WORDS)));
+        let (client, asked) = server(move |_| (200, by_word.clone()));
+        let found = client.find(&wanted("Luz (feat. Eva)", "Un álbum")).unwrap();
+        assert!(matches!(found, Lyrics::Timed { exact: true, other: None, .. }), "{found:?}");
         let exact = "/api/get?track_name=Luz&artist_name=Ana%20y%20Luis&duration=214";
+        let by_name = "/api/search?track_name=Luz&artist_name=Ana";
         assert_eq!(asked.try_iter().collect::<Vec<_>>(), [exact]);
+        // Sin él, se mira si otra lo trae, y si no se puede vale la que hay.
+        let (client, asked) =
+            server(|path| if path.contains("search") { (500, "".into()) } else { (200, TIMED.into()) });
+        assert_eq!(client.find(&wanted("Luz", "Un álbum")), timed);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [exact, by_name]);
         // Si no, las que se llaman igual; en un vídeo, además, en cualquier orden.
         let (client, asked) = server(|path| match path {
             path if path.contains("q=") => (200, format!("[{TIMED}]")),
@@ -586,7 +778,7 @@ mod tests {
             _ => (404, "{}".into()),
         });
         assert_eq!(client.find(&wanted("Luz", "Un álbum")), Ok(Lyrics::Missing));
-        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [exact, "/api/search?track_name=Luz&artist_name=Ana"]);
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [exact, by_name]);
         assert_eq!(client.find(&wanted("Luz (Video Oficial)", "")), timed);
         assert_eq!(asked.try_iter().last().unwrap(), "/api/search?q=Luz%20Ana");
         // Lo que falla se explica.
@@ -613,7 +805,8 @@ mod tests {
         let (news, replies) = channel();
         serve(&client, &inbox, |reply| news.send((reply.id, reply.lyrics.is_ok())).is_ok());
         assert_eq!(replies.try_iter().collect::<Vec<_>>(), [("c".into(), true)]);
-        assert_eq!(asked.try_iter().count(), 1);
+        // La exacta y, como no trae las palabras, las que se llaman igual.
+        assert_eq!(asked.try_iter().count(), 2);
     }
 
     fn found(title: &str, artist: &str, secs: f64, synced: Option<&str>, plain: Option<&str>) -> Found {
@@ -624,6 +817,8 @@ mod tests {
             instrumental: synced.is_none() && plain.is_none(),
             synced_lyrics: synced.map(Into::into),
             plain_lyrics: plain.map(Into::into),
+            has_word_sync: false,
+            lyricsfile: None,
         }
     }
 
@@ -632,7 +827,7 @@ mod tests {
         let song = Song::of(&track("Luz (En vivo)", "Ana y Luis", "Un álbum"));
         let pick = |all: &[Found]| choose(all, &song, Some(Duration::from_secs(200)));
         let timed = Some("[00:01.00]a\n[00:02.00]b");
-        let a_b = lines(&[(1000, "a"), (2000, "b")]);
+        let a_b = [(1000, "a"), (2000, "b")];
         // Ni otra canción ni otro artista.
         assert_eq!(pick(&[found("Luz de gas", "Ana", 200.0, timed, None)]), None);
         assert_eq!(pick(&[found("Luz", "Eva", 200.0, timed, None)]), None);
@@ -641,11 +836,111 @@ mod tests {
         assert_eq!(pick(&all), Some(Lyrics::Plain(vec!["a".into(), "".into(), "b".into()])));
         all.push(found("Luz", "Ana & Luis", 210.0, timed, None));
         let other = Some(Duration::from_secs(210));
-        assert_eq!(pick(&all), Some(Lyrics::Timed { lines: a_b.clone(), other }));
+        assert_eq!(pick(&all), Some(guessed(&a_b, other)));
         all.push(found("LUZ [en vivo]", "Luis, Ana", 202.0, None, None));
         assert_eq!(pick(&all), Some(Lyrics::Instrumental));
         all.push(found("Luz", "ana", 201.5, timed, None));
-        assert_eq!(pick(&all), Some(Lyrics::Timed { lines: a_b, other: None }));
+        assert_eq!(pick(&all), Some(guessed(&a_b, None)));
+        // Las palabras solo valen si es la misma grabación.
+        let by_word = |title, secs| {
+            let file = Some(WORDS.to_string());
+            Found { has_word_sync: true, lyricsfile: file, ..found(title, "Ana", secs, timed, None) }
+        };
+        all.extend([by_word("Luz (En vivo)", 203.0), by_word("Luz", 200.0)]);
+        assert!(matches!(pick(&all), Some(Lyrics::Timed { exact: false, .. })));
+        all.push(by_word("Luz (En vivo)", 201.0));
+        assert!(matches!(pick(&all), Some(Lyrics::Timed { exact: true, .. })));
+    }
+
+    const WORDS: &str = "version: '1.0'
+metadata:
+  title: Luz
+  text: no
+lines:
+- text: '¡Ay! la noche: ''negra'''
+  start_ms: 5000
+  end_ms: 7000
+  words:
+  - text: '¡Ay! '
+    start_ms: 5000
+  - text: 'la '
+    start_ms: 5400
+    end_ms: 5500
+  - text: 'no'
+    start_ms: 5600
+  - text: 'che: '
+    start_ms: 5900
+  - text: '''negra'''
+    start_ms: 6300
+- text: \"sin palabras\"
+  start_ms: 7000
+  end_ms: 8000
+- text: otra cosa
+  start_ms: 12000
+  words:
+  - text: no es lo mismo
+    start_ms: 12000
+plain: |-
+  - text: esto no
+";
+
+    #[test]
+    fn the_time_of_each_word_is_read_from_a_lyricsfile() {
+        let all = words_of(WORDS).unwrap();
+        let expected = [
+            (0, "", 0),
+            (5000, "¡Ay! la noche: 'negra'", 5),
+            (7000, "sin palabras", 0),
+            (8000, "", 0),
+            (12_000, "otra cosa", 0),
+        ];
+        assert_eq!(all.iter().map(|line| (line.at, &*line.text, line.words.len())).collect::<Vec<_>>(), expected);
+        let sung = |at| &all[1].text[all[1].word_at(at)];
+        let times = [4999, 5000, 5399, 5400, 5600, 5900, 9000];
+        assert_eq!(times.map(sung), ["", "¡Ay!", "¡Ay!", "la", "no", "che:", "'negra'"]);
+        // Los espacios de más dan igual, y también cuánto se mete hacia dentro.
+        let deeper = WORDS.replace("\n  ", "\n    ").replace("\n- ", "\n  - ").replace("'la '", "'la   '");
+        assert_eq!(words_of(&deeper).as_deref(), Some(&*all));
+        // Lo que no se conoce no se adivina: ya están los tiempos de las líneas.
+        for (from, to) in [
+            ("'1.0'", "'2.0'"),
+            ("text: otra cosa", "text: |"),
+            ("end_ms: 5500", "voces: Ana"),
+            ("start_ms: 5600", "start_ms: pronto"),
+            ("    start_ms: 5600\n", ""),
+            ("text: otra cosa", "text: otra\n    cosa"),
+            ("lines:", "líneas:"),
+        ] {
+            assert!(WORDS.contains(from));
+            assert_eq!(words_of(&WORDS.replace(from, to)), None, "{from}");
+        }
+        for text in ["", "version: '1.0'", "version: '1.0'\nlines: []\nplain: a", "version: '1.0'\nlines:\n  words:"] {
+            assert_eq!(words_of(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn the_time_of_a_word_can_be_worked_out() {
+        let mut all = lines(&[
+            (0, ""),
+            (1000, "uno dos"),
+            (1000, "one two"),
+            (2200, "¿tres?"),
+            (3000, "夜の, abc"),
+            (60_000, "a b"),
+        ]);
+        guess(&mut all);
+        let words = |line: &Line| line.words.iter().map(|word| (word.at, usize::from(word.end))).collect::<Vec<_>>();
+        // A 200 ms por letra, que es a lo que se canta: la línea de antes de un hueco no se estira.
+        assert_eq!(words(&all[1]), [(1000, 3), (1510, 7)]);
+        assert_eq!(words(&all[2]), words(&all[1]));
+        assert_eq!((words(&all[0]), words(&all[3])), (vec![], vec![(2200, 7)]));
+        assert_eq!(words(&all[4]), [(3000, 3), (3200, 7), (3400, 11)]);
+        assert_eq!(&all[4].text[all[4].word_at(3400)], "abc");
+        // Sin saber cuánto dura ninguna, nada.
+        let mut one = lines(&[(5, "a b")]);
+        guess(&mut one);
+        assert!(one[0].words.is_empty());
     }
 
     /// Contra los servicios reales, con lo que YouTube Music da: `cargo test -- --ignored --nocapture`.
@@ -677,9 +972,10 @@ mod tests {
         for track in &all {
             let lyrics = client.find(&Wanted { length: track.duration, track: track.clone() }).unwrap();
             let what = match &lyrics {
-                Lyrics::Timed { lines, other } => {
+                Lyrics::Timed { lines, other, exact } => {
                     following += 1;
-                    format!("{} líneas, la primera a los {} ms, de otra: {other:?}", lines.len(), lines[0].at)
+                    let words: usize = lines.iter().map(|line| line.words.len()).sum();
+                    format!("{} líneas, {words} palabras, de verdad: {exact}, de otra: {other:?}", lines.len())
                 }
                 Lyrics::Plain(lines) => format!("{} líneas sin tiempos", lines.len()),
                 other => format!("{other:?}"),

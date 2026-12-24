@@ -1,9 +1,11 @@
 //! La letra de lo que suena: cuándo se pide, por qué línea va y cómo se elige otra.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use super::*;
-use crate::lyrics::{Lyrics, Reply, Wanted, together};
+use crate::layout::Highlight;
+use crate::lyrics::{Line, Lyrics, Reply, Wanted, together};
 
 /// Letras que se guardan en memoria: cada una ocupa unos pocos KB.
 const MAX_KNOWN: usize = 8;
@@ -85,6 +87,22 @@ impl App {
         self.lyrics()?.line_at(self.verse_time(now))
     }
 
+    /// Si la letra de lo que suena se resalta por palabras, y si sus tiempos son de verdad.
+    pub fn by_word(&self) -> Option<bool> {
+        let options = &self.config.lyrics;
+        let Lyrics::Timed { exact, .. } = self.lyrics()? else { return None };
+        (options.highlight != Highlight::Line && (*exact || options.guess)).then_some(*exact)
+    }
+
+    /// Los bytes que hay que resaltar de una línea mientras se canta.
+    pub fn sung(&self, line: &Line, now: Instant) -> Range<usize> {
+        if self.by_word().is_none() || line.words.is_empty() {
+            return 0..usize::MAX;
+        }
+        let word = line.word_at(self.verse_time(now));
+        if self.config.lyrics.highlight == Highlight::Fill { 0..word.end } else { word }
+    }
+
     /// La que se está eligiendo.
     pub fn chosen_verse(&self, now: Instant) -> Option<usize> {
         self.karaoke.chosen.filter(|(_, until)| now < *until).map(|(at, _)| at)
@@ -129,9 +147,13 @@ impl App {
         let next = || {
             let Lyrics::Timed { lines, .. } = self.lyrics().filter(|_| self.player.is_playing())? else { return None };
             let at = self.verse_time(now);
-            let next = lines.get(self.verse(now).map_or(0, |line| line + 1))?;
+            let line = self.verse(now);
+            let next = lines.get(line.map_or(0, |line| line + 1)).map(|line| line.at);
+            let sung = line.filter(|_| self.by_word().is_some()).map_or(0..0, |line| together(lines, line));
+            let words = lines[sung].iter().flat_map(|line| &line.words).map(|word| word.at);
+            let next = words.filter(|word| i64::from(*word) > at).chain(next).min()?;
             // Un poco de más: la posición se cuenta en milisegundos enteros.
-            Some(Duration::from_millis((i64::from(next.at) - at).max(0) as u64 + 1))
+            Some(Duration::from_millis((i64::from(next) - at).max(0) as u64 + 1))
         };
         [chosen.filter(|wait| !wait.is_zero()), next()].into_iter().flatten().min()
     }

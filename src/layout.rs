@@ -496,10 +496,34 @@ pub struct Volume {
     pub popup: bool,
 }
 
+options! {
+    /// Qué se resalta de la línea que suena.
+    Highlight {
+        Word: "word", "cada palabra";
+        /// La línea se va llenando con lo que ya se ha cantado.
+        Fill: "fill", "se va llenando";
+        Line: "line", "la línea entera";
+    }
+}
+
+options! {
+    /// Cómo se marca la palabra que se canta, además de con su color.
+    Mark {
+        /// Las letras sobre su color.
+        Block: "block", "en un bloque";
+        Underline: "underline", "subrayada";
+        None: "none", "solo con su color";
+    }
+}
+
 /// La letra de la canción.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lyrics {
+    pub highlight: Highlight,
+    pub mark: Mark,
+    /// Si no se sabe cuándo empieza cada palabra, se calcula.
+    pub guess: bool,
     pub align: Align,
     /// Filas en blanco entre una línea y la siguiente.
     pub gap: u16,

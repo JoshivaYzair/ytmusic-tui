@@ -174,6 +174,12 @@ popup = true                # en grande, un momento, al cambiarlo
 [lyrics]
 # La letra de lo que suena, que va con la música: tecla k. Es de LRCLIB (lrclib.net), un servicio abierto y gratis.
 # Solo se pide mientras se está viendo, y para encontrarla se le manda el título, el artista y lo que dura.
+highlight = "word"          # lo que se resalta: "word" (cada palabra al cantarse), "fill" (la línea se va llenando) o
+                            # "line" (la línea entera)
+mark = "block"              # con "word", cómo se marca la palabra: "block" (en un bloque de su color), "underline"
+                            # (subrayada) o "none" (solo con su color)
+guess = true                # hay letras que solo traen el tiempo de cada línea: con true, el de las palabras se calcula
+                            # y es aproximado; con false, en esas se resalta la línea entera
 align = "center"            # "left", "center" o "right"
 gap = 1                     # filas en blanco entre una línea y la siguiente (0-3)
 cover = true                # en grande, con la portada al lado si cabe

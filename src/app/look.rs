@@ -45,6 +45,9 @@ pub enum Look {
     VolumePercent,
     VolumePopup,
     Lyrics,
+    LyricsHighlight,
+    LyricsMark,
+    LyricsGuess,
     LyricsAlign,
     LyricsGap,
     LyricsCover,
@@ -164,6 +167,9 @@ impl Look {
             "Karaoke",
             &[
                 (Self::Lyrics, "Ver la letra de lo que suena…"),
+                (Self::LyricsHighlight, "Resaltar"),
+                (Self::LyricsMark, "Cada palabra se marca"),
+                (Self::LyricsGuess, "Si no trae el tiempo de cada palabra"),
                 (Self::LyricsAlign, "Dónde van las líneas"),
                 (Self::LyricsGap, "Hueco entre líneas"),
                 (Self::LyricsCover, "Con la portada al lado"),
@@ -355,6 +361,9 @@ impl App {
                 _ => "",
             }
             .into(),
+            Look::LyricsHighlight => self.config.lyrics.highlight.text().into(),
+            Look::LyricsMark => self.config.lyrics.mark.text().into(),
+            Look::LyricsGuess => if self.config.lyrics.guess { "calcularlo" } else { "la línea entera" }.into(),
             Look::LyricsAlign => self.config.lyrics.align.text().into(),
             Look::LyricsGap => match self.config.lyrics.gap {
                 0 => "ninguno".into(),
@@ -677,6 +686,11 @@ impl App {
             }
             Look::VolumePercent => toggle("volume", "percent", self.config.volume.percent),
             Look::VolumePopup => toggle("volume", "popup", self.config.volume.popup),
+            Look::LyricsHighlight => {
+                set("lyrics", "highlight", next(&Pick::Known(self.config.lyrics.highlight), Vec::new(), forward))
+            }
+            Look::LyricsMark => set("lyrics", "mark", next(&Pick::Known(self.config.lyrics.mark), Vec::new(), forward)),
+            Look::LyricsGuess => toggle("lyrics", "guess", self.config.lyrics.guess),
             Look::LyricsAlign => {
                 set("lyrics", "align", next(&Pick::Known(self.config.lyrics.align), Vec::new(), forward))
             }

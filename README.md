@@ -121,7 +121,7 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/animaciones sí` | Enciende o apaga las animaciones |
 | `/taller fondos` | Mira, copia, edita y prueba pantallas, reproductores y animaciones |
 | `/crear fondo mi lluvia` | Crea una pantalla, un reproductor o una animación tuya, o una playlist |
-| `/letra` | Enseña la letra de lo que suena; `/letra +0,5` la adelanta medio segundo |
+| `/letra` | Enseña la letra de lo que suena; `/letra +0,5` la adelanta medio segundo y `/letra linea` resalta la línea entera |
 | `/fuente Consolas 14` | Cambia el tipo de letra y su tamaño, en la ventana propia |
 | `/portada` | Enseña en grande la portada de lo que suena |
 | `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
@@ -147,14 +147,17 @@ elige si se ve siempre, arriba o abajo, o solo mientras escribes.
 
 ![La letra sigue a la canción](docs/letra.gif)
 
-Con `k` se ve la letra de lo que suena, y sigue a la canción: la línea por la que va está resaltada y siempre a la
-vista. Con `↑` y `↓` se elige otra línea y con `Enter` se salta a ese punto de la canción; con el ratón basta un
-clic. Los controles de la música siguen valiendo.
+Con `k` se ve la letra de lo que suena, y sigue a la canción palabra por palabra; la línea por la que va está
+siempre a la vista. Con `↑` y `↓` se elige otra línea y con `Enter` se salta a ese punto de la canción; con el ratón
+basta un clic. Los controles de la música siguen valiendo.
 
 Viene de [LRCLIB](https://lrclib.net), un servicio abierto y gratis que mantienen sus usuarios y que no pide
 cuenta. YouTube Music [solo da las letras completas con Premium](https://9to5google.com/2026/02/07/youtube-music-lyrics-premium/),
 así que no se usan. Por eso:
 
+- Muchas canciones traen el momento de cada palabra. De las que solo traen el de cada línea se calcula, y arriba lo
+  dice: «palabras aproximadas». Con quince canciones de las que se sabían los tiempos de verdad, la mitad de las
+  palabras calculadas quedó a menos de un cuarto de segundo de su sitio, y una de cada diez, a más de uno.
 - Hay canciones sin letra, y otras que la tienen sin tiempos: se puede leer, pero no sigue a la canción. En cada
   caso lo dice.
 - Algunas traen cada línea dos veces, como el japonés y debajo cómo se lee: las dos se resaltan a la vez.
@@ -163,7 +166,9 @@ así que no se usan. Por eso:
 - Solo se pide mientras se está viendo. A LRCLIB le llega el título, el artista y lo que dura la canción, y
   nada más. No se guarda en el disco: en memoria quedan las ocho últimas.
 
-En el menú, en «Karaoke», se cambian el sitio de las líneas, el hueco entre ellas, la portada y cuánto se adelantan
+En el menú, en «Karaoke», se elige qué se resalta: cada palabra, la línea según se va llenando o la línea entera. La
+palabra puede ir en un bloque, subrayada o solo con su color, y donde los tiempos son calculados se puede volver a la
+línea entera. También se cambian el sitio de las líneas, el hueco entre ellas, la portada y cuánto se adelantan
 todas: con unos altavoces Bluetooth, que suenan un poco más tarde, viene bien atrasarlas. Los colores están con los
 demás, y el de la línea que suena puede ser un degradado. Para tenerla siempre a la vista hay una pantalla y un
 reproductor «con la letra», y en los [tuyos](#la-pantalla-y-el-reproductor) es la pieza `k` y los campos `{letra}` y
@@ -534,17 +539,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | 0.15.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 21,3 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | 25,6 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | 1,5 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | 4,1 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | 453 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | 4103 / 4011 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -628,6 +633,10 @@ Con la 0.14.0, lo que gasta tener la letra a la vista mientras suena algo:
 | En pausa, con cualquiera de ellas | 0,00 % | |
 
 Las diferencias de una décima son del propio medidor: seguir la letra no se nota.
+
+Con la 0.15.0, resaltar cada palabra gasta un 1,5 % de un núcleo en vez del 1,4 % de la línea entera, y en pausa, un
+0,00 %. Si para encontrar los tiempos de las palabras hay que mirar veinte letras, la RAM sube unos 2 MB, a 30,9 MB
+con la letra en grande y su portada.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

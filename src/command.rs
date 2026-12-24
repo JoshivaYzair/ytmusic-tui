@@ -132,7 +132,8 @@ orders! {
          vez que lo guardas se ve el cambio. Con playlist delante, o sin nada de eso, crea una playlist.";
     Kind::Lyrics, "letra" ["lyrics", "k", "karaoke"], Maybe "+0,5",
         "Enseña la letra de lo que suena, que sigue a la canción",
-        "Si no va a la par: +0,5 la adelanta medio segundo · -0,5 la atrasa · 0 la deja como vino.";
+        "Si no va a la par: +0,5 la adelanta medio segundo · -0,5 la atrasa · 0 la deja como vino. Lo que se \
+         resalta: palabra, llenando (la línea se va llenando) o linea.";
     Kind::Font, "fuente" ["font", "tipografia"], Something "Consolas 14",
         "Cambia el tipo de letra y su tamaño, en la ventana propia", "El nombre, el tamaño o los dos.";
     Kind::Do(Action::FullCover), "portada" ["cover", "f"], Nothing "",

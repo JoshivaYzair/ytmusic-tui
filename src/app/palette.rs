@@ -6,7 +6,7 @@
 use super::*;
 use crate::command::{Kind, Line, Options, Order, Takes, find, fold, likeness, starting, ways};
 use crate::config::entries;
-use crate::layout::{Bars, Listed, Symbols, file_name};
+use crate::layout::{Bars, Highlight, Listed, Symbols, file_name};
 use crate::{art, scene, window};
 
 /// Lo que se espera sin escribir antes de preguntar a YouTube Music.
@@ -495,7 +495,11 @@ impl App {
                 plain(&[("+30", "30 segundos más allá"), ("-30", "30 segundos atrás"), ("0:00", "al principio")])
             }
             Kind::Lyrics => {
-                plain(&[("+0,5", "medio segundo antes"), ("-0,5", "medio segundo después"), ("0", "como vino")])
+                let now = config.lyrics.highlight;
+                let rows = ["palabra", "llenando", "linea"].into_iter().zip(Highlight::ALL);
+                let rows = rows.map(|(name, (what, _, text))| (name.into(), format!("resaltar: {text}"), now == *what));
+                let times = [("+0,5", "medio segundo antes"), ("-0,5", "medio segundo después"), ("0", "como vino")];
+                rows.chain(plain(&times)).collect()
             }
             Kind::Repeat => {
                 use crate::player::Repeat::{All, Off, One};

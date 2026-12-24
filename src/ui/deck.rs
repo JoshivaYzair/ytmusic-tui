@@ -360,6 +360,13 @@ impl Desk<'_> {
             Field::Bars => self.bars(place, buf),
             field => {
                 let tag = self.deck.is_tag(field);
+                if field == Field::Lyric && !tag && !self.sample {
+                    let now = app.clock.get().unwrap_or_else(Instant::now);
+                    let ink = self.deck.color(field).map(|ink| ink.style(&app.config.theme));
+                    if lyrics::follow(place, buf, app, now, align, ink) {
+                        return;
+                    }
+                }
                 let text = self.text(field);
                 if text.is_empty() {
                     return;

@@ -6,7 +6,7 @@ use super::look::ELSEWHERE;
 use super::*;
 use crate::command::{self, Kind, Options, fold, likeness};
 use crate::config::{entries, quoted};
-use crate::layout::{Bars, Listed, file_name};
+use crate::layout::{Bars, Highlight, Listed, file_name};
 use crate::player::{Repeat, any};
 use crate::theme::PARTS;
 use crate::{art, scene, window};
@@ -149,6 +149,15 @@ impl App {
                 (None, name) => self.name(name, &Naming::New, None)?,
             },
             Kind::Font => self.font(rest)?,
+            Kind::Lyrics if rest.starts_with(char::is_alphabetic) => {
+                let what = fold(rest);
+                let names = ["palabra", "llenando", "linea"].into_iter().zip(Highlight::ALL);
+                let found = names.into_iter().find(|(name, (_, key, _))| name.starts_with(&what) || *key == what);
+                let (_, (_, key, text)) =
+                    found.ok_or("Escribe palabra, llenando o linea. El tipo de letra se cambia con /fuente")?;
+                self.set("lyrics", "highlight", format!("\"{key}\""));
+                self.notice = Some(format!("En la letra se resalta: {text}"));
+            }
             Kind::Lyrics => {
                 let secs = rest.replace(',', ".").parse::<f64>().ok().filter(|secs| secs.is_finite());
                 let why = "Escribe +0,5, -0,5 o 0. El tipo de letra se cambia con /fuente";
