@@ -20,6 +20,7 @@ use ytmusic_tui::image::{Picture, Tone};
 use ytmusic_tui::library::Library;
 use ytmusic_tui::model::{Collection, CollectionKind, Item, Track};
 use ytmusic_tui::pictures::{self, Film, Source, Wanted};
+use ytmusic_tui::shades::Shades;
 use ytmusic_tui::ui;
 use ytmusic_tui::window::Place;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
@@ -2024,4 +2025,48 @@ fn the_bar_goes_instead_of_jumping() {
     s.run(20);
     let time = (s.now - start).as_secs_f32();
     assert!((1.0..3.0).contains(&time) && !s.app.is_moving(), "{time}");
+}
+
+#[test]
+fn what_fades_always_arrives() {
+    // Con el fondo pintado y con el de la terminal, que puede ser una imagen.
+    for ground in ["#f0e4cc", "reset"] {
+        for fps in [30, 60, 90, 120, 144, 240] {
+            let config = |smooth: bool| {
+                format!(
+                    "[ui]\nfps = {fps}\n[theme]\nname = \"tokyo-night\"\nbackground = \"{ground}\"\ntext = \"#20303c\"\naccent = \"#183060\"\n\
+                     [animations]\nenabled = true\nsmooth = {smooth}\n[transitions]\nsection = \"none\"\ntab = \"none\"\nload = \"none\"\n"
+                )
+            };
+            let [mut soft, mut plain] = [true, false].map(|smooth| {
+                let mut s = Screen::with(110, 30, &config(smooth));
+                s.app.shades = Shades::new("\x1b]10;rgb:18/30/60\x07\x1b]11;rgb:f0/e4/cc\x07");
+                let items = (0..8).map(|n| song(&format!("Canción {n}"), 200)).collect();
+                s.reply(Ok(Page { items, more: None }));
+                s.press(KeyCode::Tab);
+                s.run(400);
+                for code in [KeyCode::Down, KeyCode::Down, KeyCode::Up, KeyCode::Up, KeyCode::Down] {
+                    s.press(code);
+                    for _ in 0..3 {
+                        // A medio camino se sigue leyendo.
+                        for cell in cells(&mut s).iter().filter(|cell| cell.symbol() == "ó") {
+                            let shades = &s.app.shades;
+                            let (mut ink, mut back) = (shades.ink(cell.fg).unwrap(), shades.ground(cell.bg).unwrap());
+                            if cell.modifier.contains(Modifier::REVERSED) {
+                                (ink, back) = (back, ink);
+                            }
+                            let away: u32 = (0..3).map(|i| u32::from(ink[i].abs_diff(back[i]))).sum();
+                            assert!(away > 120, "{ground} a {fps}: {ink:?} sobre {back:?}");
+                        }
+                        s.now += Duration::from_millis(7);
+                    }
+                }
+                s
+            });
+            let left = soft.run(400);
+            plain.run(400);
+            assert!(left < 120, "{ground} a {fps}: no acaba");
+            assert_eq!(cells(&mut soft), cells(&mut plain), "{ground} a {fps}");
+        }
+    }
 }

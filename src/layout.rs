@@ -609,6 +609,8 @@ pub struct Scene {
     pub density: u8,
     /// Vacío, los de cada uno.
     pub characters: String,
+    /// Con puntos en vez de letras los que pueden: `scene::DOTTED`.
+    pub dots: bool,
     /// También sin música.
     pub always: bool,
 }

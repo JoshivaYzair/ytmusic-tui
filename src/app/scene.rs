@@ -47,7 +47,10 @@ impl App {
         let new = match file {
             Some(file) => Art::open(Kind::Scene, &file).map(|art| Some(Moving::Own(Box::new(art)))),
             None if wanted.name.is_empty() => Ok(None),
-            None => Ok(Some(Moving::Known(Scene::new(&wanted.name, wanted.density, &wanted.characters)))),
+            None => {
+                let scene = Scene::new(&wanted.name, wanted.density, &wanted.characters, wanted.dots);
+                Ok(Some(Moving::Known(scene)))
+            }
         };
         let new = new.unwrap_or_else(|why| {
             self.notice = Some(format!("No se puede usar {}: {why}", self.config.scene.name));

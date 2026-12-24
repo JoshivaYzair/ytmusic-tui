@@ -342,7 +342,7 @@ impl Art {
         let behind = match text("behind")? {
             None => None,
             Some(name) if scene::ALL.iter().any(|(known, _)| *known == name) => {
-                Some(Box::new(Scene::new(&name, 50, "")))
+                Some(Box::new(Scene::new(&name, 50, "", true)))
             }
             Some(name) => {
                 let all = scene::ALL.map(|(name, _)| name).join(", ");
@@ -631,7 +631,7 @@ impl Live<'_> {
         };
         let light = self.run(&codes.light).unwrap_or(light).clamp(0.0, 1.0);
         let tint = self.run(&codes.color).unwrap_or(tint).clamp(0.0, 1.0);
-        (light > 0.0).then(|| Ink { symbol, light, tint, color: self.color(symbol, tint), nearest: true })
+        (light > 0.0).then(|| Ink { symbol, light, tint, color: self.color(symbol, tint) })
     }
 
     /// Las celdas que vengan son de esta barra, midan lo que midan.
@@ -921,7 +921,7 @@ mod tests {
     fn the_copies_look_like_the_included_ones() {
         for art in included(Kind::Scene) {
             let Some(like) = art.like else { continue };
-            let (copy, known) = (parse(Kind::Scene, art.text), Scene::new(like, 50, ""));
+            let (copy, known) = (parse(Kind::Scene, art.text), Scene::new(like, 50, "", false));
             let count = |time: f32| {
                 let cells = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y)));
                 let now = known.at(SIZE, time);
@@ -943,18 +943,5 @@ mod tests {
         for name in NAMES {
             assert!(words.contains(&name), "falta {name}");
         }
-    }
-
-    #[test]
-    fn the_ball_of_the_guide_slides() {
-        let guide = guide(Kind::Scene).1;
-        let (_, ball) = guide.split_once("  define = \"bola").unwrap();
-        let art = parse(Kind::Scene, &format!("define = \"bola{}", ball.split("\n\n").next().unwrap()));
-        let rows = |time| -> Vec<(usize, f32)> {
-            let seen = inks(&art, (5, 12), time);
-            (0..12).filter_map(|y| Some((y, (seen[y * 5 + 2]?.light * 10.0).round()))).collect()
-        };
-        assert!(art.flows() && inks(&art, (5, 12), 0.5).iter().flatten().count() == 1);
-        assert_eq!((rows(0.5), rows(0.55)), (vec![(3, 10.0)], vec![(3, 7.0), (4, 3.0)]));
     }
 }

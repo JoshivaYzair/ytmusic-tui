@@ -13,13 +13,13 @@ use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::App;
 use crate::image::Rgb;
-use crate::shades::{Shades, mix};
+use crate::shades::Shades;
 use crate::sixel::UNDER;
 
 /// Los segundos en los que hace dos tercios del camino. Lo que se enciende tiene que verse ya; lo que se apaga
 /// puede tardar algo más.
 const ON: f32 = 0.025;
-const OFF: f32 = 0.07;
+const OFF: f32 = 0.045;
 /// Con menos diferencia que esta no se nota el salto, y lo que ya va despacio no se retrasa.
 const SMALL: i32 = 40;
 /// Más cerca que esto, ya ha llegado.
@@ -66,6 +66,11 @@ impl Look {
         Self { ink: cell.fg, back: cell.bg, modifier: cell.modifier & (Modifier::REVERSED | Modifier::DIM) }
     }
 
+    /// Si deja ver lo que haya detrás, que en la ventana propia y en muchas terminales es una imagen.
+    fn is_clear(self) -> bool {
+        self.back == Color::Reset && !self.modifier.contains(Modifier::REVERSED)
+    }
+
     /// Los colores que se ven, si se saben.
     pub fn colors(self, shades: &Shades) -> Option<[Rgb; 2]> {
         let (mut ink, mut back) = (shades.ink(self.ink)?, shades.ground(self.back)?);
@@ -87,9 +92,14 @@ fn distance(a: Rgb, b: Rgb) -> i32 {
     (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).abs()).sum()
 }
 
+/// Un paso hacia `to`. Siempre se avanza algo: con muchos fotogramas por segundo, lo que toca cuando falta poco es
+/// menos de una unidad y, al redondear, no se llegaría nunca.
 fn toward(from: Rgb, to: Rgb, share: f32) -> Rgb {
-    let Color::Rgb(r, g, b) = mix(from, to, share) else { return to };
-    [r, g, b]
+    [0, 1, 2].map(|i| {
+        let away = f32::from(to[i]) - f32::from(from[i]);
+        let step = (away.abs() * share).round().max(1.0).min(away.abs());
+        (f32::from(from[i]) + step.copysign(away)) as u8
+    })
 }
 
 impl Glow {
@@ -125,6 +135,8 @@ impl Glow {
                     continue;
                 }
                 let was = if spot.moving { Some(spot.now) } else { spot.look.colors(&app.shades) };
+                // Entre un color y una imagen no hay nada en medio: por el camino la taparía.
+                let was = was.filter(|_| spot.look.is_clear() == look.is_clear());
                 // Tocar las celdas de una imagen nítida la borraría.
                 let busy = first || cell.symbol() == UNDER || moving.iter().any(|area| area.contains((x, y).into()));
                 let ways = was.filter(|_| !busy).zip(look.colors(&app.shades));
@@ -141,7 +153,15 @@ impl Glow {
                     continue;
                 }
                 let share = shares[usize::from(look.back == ground && look.modifier.is_empty())];
-                spot.now = [toward(was[0], to[0], share), toward(was[1], to[1], share)];
+                let back = toward(was[1], to[1], share);
+                let ink = match was[1] == to[1] {
+                    true => toward(was[0], to[0], share),
+                    // A medio camino las letras y su fondo serían casi del mismo color: cambian de golpe, cuando las
+                    // nuevas ya se leen mejor.
+                    false if distance(to[0], back) >= distance(was[0], back) => to[0],
+                    false => was[0],
+                };
+                spot.now = [ink, back];
                 spot.moving = distance(spot.now[0], to[0]).max(distance(spot.now[1], to[1])) > THERE;
                 if !spot.moving {
                     continue;

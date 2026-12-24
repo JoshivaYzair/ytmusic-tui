@@ -16,6 +16,9 @@ use crate::shades::mix;
 /// más celdas de un fotograma a otro para nada.
 const STEPS: f32 = 32.0;
 
+/// Lo que menos se ve si no se sabe qué hay detrás.
+const FAINT: f32 = 0.3;
+
 /// Un dibujo en un momento.
 pub enum View<'a> {
     Known(Moment<'a>),
@@ -75,6 +78,10 @@ pub fn paint(area: Rect, buf: &mut Buffer, app: &App, (back, ground): (Option<&P
             }
             let Some(ink) = view.ink(x - area.x, y - area.y) else { continue };
             let (style, light) = (ink.color.unwrap_or_else(|| theme.scene.at(ink.tint)), ink.light * strength);
+            // Detrás puede haber una imagen de la terminal, y ahí lo que casi no se ve es una mancha.
+            if ground == Color::Reset && ink.light < FAINT {
+                continue;
+            }
             let ground = base.zip(style.fg.and_then(|color| app.shades.ink(color)));
             let style = match ground {
                 Some((ground, color)) => {
@@ -83,7 +90,6 @@ pub fn paint(area: Rect, buf: &mut Buffer, app: &App, (back, ground): (Option<&P
                     style.fg(mix(ground, color, (light * STEPS).ceil() / STEPS))
                 }
                 // De la paleta de la terminal, que no se sabe cuáles son: solo se puede atenuar.
-                None if !ink.nearest => continue,
                 None if light < 0.5 => style.add_modifier(Modifier::DIM),
                 None => style,
             };

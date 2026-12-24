@@ -288,6 +288,8 @@ name = ""                   # vacío, ninguno
 strength = 50               # cuánto se nota (5-100)
 density = 50                # cuánto hay (1-100)
 characters = ""             # sus letras; vacío, las de cada uno
+dots = true                 # "rain", "snow", "warp", "waves", "bubbles" y "notes", con puntos (⠂⠶) en vez de letras:
+                            # se mueven más seguido, porque en una casilla caben ocho
 always = false              # con false, solo se mueve con la música y en pausa no gasta nada
 
 [window]

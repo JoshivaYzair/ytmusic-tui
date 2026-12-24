@@ -90,12 +90,6 @@ Son cuentas normales entre comillas: + - * / % (el resto) ^ (elevado a) < > <= >
 
 Los decimales van con punto: 0.5
 
-Para que algo se deslice en vez de saltar de casilla en casilla, reparte su brillo entre las dos casillas por las que
-pasa. Una bola que baja 6 filas por segundo:
-
-  define = "bola = (t * 6) % h"
-  level = "max(0, 1 - abs(y - bola)) * (x == floor(w / 2))"
-
 
 EL BORDE
 

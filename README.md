@@ -451,13 +451,14 @@ Están apagadas por defecto: se encienden en el menú o con `enabled = true` en 
 
 Detrás de todo puede moverse un dibujo hecho con letras: lluvia de código, lluvia, nieve, estrellas, un viaje
 espacial, olas, fuego, plasma, burbujas o notas. Se elige en «Dibujo que se mueve», y en `[scene]` se cambian
-cuánto se nota, cuánto hay, la velocidad y sus letras. También vale uno tuyo.
+cuánto se nota, cuánto hay y sus letras. La nieve, la lluvia, las burbujas, las notas, las olas y el viaje van con puntos
+finos (`⠂⠶`), ocho por casilla, así que se mueven más seguido que las letras; con `dots = false` van con letras. También vale uno tuyo.
 
 Todo va a los mismos fotogramas por segundo, 60 si no dices otra cosa: es `fps` en `[ui]`, de 10 a 240, o «Fotogramas
 por segundo de todo» en el menú, que dice además cuántos salen de verdad. Si tu pantalla es de 120 o de 144, ponlo
-igual; con más de los que da la pantalla no se nota nada y se gasta más. Los dibujos de detrás pasan de una letra a la
-siguiente poco a poco, y también la fila elegida, los colores, la barra de progreso al saltar a otro punto y la letra de
-la canción; esto último se apaga con `smooth = false`. Cada dibujo se manda a la terminal entero y de una vez, para que
+igual; con más de los que da la pantalla no se nota nada y se gasta más. La fila elegida, los colores, la barra de progreso al
+saltar a otro punto y la letra de la canción cambian poco a poco; se apaga con `smooth = false`. Si detrás se ve el fondo
+de la terminal, que puede ser una imagen, la fila cambia de golpe: cualquier color intermedio la taparía. Cada dibujo se manda a la terminal entero y de una vez, para que
 no se vea a medio pintar.
 
 Todo se mueve solo mientras algo suena, carga o cambia: en pausa no gasta nada. La excepción es «Se mueve
@@ -740,24 +741,24 @@ Con la 0.16.0, lo que gastan las secciones a tu manera mientras suena algo, con 
 | Seis secciones con su fondo y su borde | 1,5 % | 26,0 MB |
 | En pausa, con cualquiera de ellas | 0,00 % | |
 
-Con la 0.17.0, los fotogramas que salen de verdad mientras suena algo, contados en la terminal:
+Con la 0.17.1, los fotogramas que salen de verdad mientras suena algo, contados en la terminal:
 
 | | Fotogramas por segundo | El hueco más largo de cada 20 | CPU de un núcleo | A la terminal |
 |---|---:|---:|---:|---:|
 | Sin animaciones | 1 | | 1,6 % | 0,1 KB/s |
-| Con animaciones, sin dibujo detrás | 16 | | 2,0 % | 1,5 KB/s |
-| Nieve | 60,0 | 17,2 ms | 5,2 % | 49 KB/s |
-| Lluvia de código | 60,0 | 17,9 ms | 5,6 % | 211 KB/s |
-| Plasma, el que más calcula | 60,0 | 17,4 ms | 6,6 % | 173 KB/s |
-| Fuego, el que más escribe | 60,2 | 17,4 ms | 6,0 % | 658 KB/s |
-| Barras de sonido | 60,0 | 16,9 ms | 4,6 % | 9 KB/s |
-| Lluvia de código y barras | 60,2 | 17,0 ms | 5,6 % | 220 KB/s |
-| Lluvia de código a 144 | 144,2 | 7,1 ms | 7,0 % | 260 KB/s |
-| Lluvia de código y barras a 240 | 239,2 | 4,4 ms | 12,0 % | 309 KB/s |
+| Con animaciones, sin dibujo detrás | 16 | | 2,2 % | 1,5 KB/s |
+| Nieve | 60,0 | 16,9 ms | 4,8 % | 13 KB/s |
+| Lluvia de código | 60,0 | 16,9 ms | 5,4 % | 138 KB/s |
+| Plasma, el que más calcula | 60,0 | 17,0 ms | 6,4 % | 165 KB/s |
+| Fuego, el que más escribe | 60,0 | 17,1 ms | 6,8 % | 659 KB/s |
+| Barras de sonido | 60,0 | 16,9 ms | 5,0 % | 9 KB/s |
+| Lluvia de código y barras | 60,0 | 17,0 ms | 6,0 % | 140 KB/s |
+| Lluvia de código a 144 | 144,0 | 7,2 ms | 9,6 % | 145 KB/s |
+| Lluvia de código y barras a 240 | 239,6 | 4,4 ms | 15,6 % | 162 KB/s |
 | En pausa, con todo encendido | 0 | | 0,00 % | 0 |
 
 En la 0.16.0, la lluvia de código iba a 22 por segundo con un 2,6 % de un núcleo, y con las barras a 60 salían 105
-dibujos por segundo, a destiempo, con un 8,0 %. Bajar sin parar por una lista gasta un 2,8 % sin animaciones y un 6,2 %
+dibujos por segundo, a destiempo, con un 8,0 %. Bajar sin parar por una lista gasta un 3,4 % sin animaciones y un 7,4 %
 con los colores poco a poco. La RAM no pasa de 26,5 MB en ningún caso.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;

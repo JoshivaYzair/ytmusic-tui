@@ -25,6 +25,7 @@ pub enum Look {
     Scene,
     SceneStrength,
     SceneDensity,
+    SceneDots,
     SceneAlways,
     Cover,
     ListCovers,
@@ -135,6 +136,7 @@ impl Look {
                 (Self::Scene, "Dibujo que se mueve"),
                 (Self::SceneStrength, "Cuánto se nota el dibujo"),
                 (Self::SceneDensity, "Cuánto hay"),
+                (Self::SceneDots, "Con puntos: más fino que con letras"),
                 (Self::SceneAlways, "Se mueve también sin música"),
             ],
         ),
@@ -332,6 +334,7 @@ impl App {
             },
             Look::SceneStrength => format!("{} %", self.config.scene.strength),
             Look::SceneDensity => format!("{} %", self.config.scene.density),
+            Look::SceneDots => yes(self.config.scene.dots),
             Look::SceneAlways => yes(self.config.scene.always),
             Look::Cover => yes(self.config.ui.show_covers),
             Look::ListCovers => {
@@ -574,6 +577,7 @@ impl App {
                 | Look::Scene
                 | Look::SceneStrength
                 | Look::SceneDensity
+                | Look::SceneDots
                 | Look::SceneAlways
         );
         if look.needs_window() && !self.has_window(look) {
@@ -631,6 +635,7 @@ impl App {
             Look::SceneDensity => {
                 set("scene", "density", near(&STRENGTHS, self.config.scene.density, forward).to_string())
             }
+            Look::SceneDots => toggle("scene", "dots", self.config.scene.dots),
             Look::SceneAlways => toggle("scene", "always", self.config.scene.always),
             Look::Cover => toggle("ui", "show_covers", self.config.ui.show_covers),
             Look::ListCovers => {

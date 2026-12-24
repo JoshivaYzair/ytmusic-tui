@@ -208,7 +208,7 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
         Kind::Scene => {
             let options = &app.config.scene;
             let size = (area.width, area.height);
-            let scene = Scene::new(key, options.density, &options.characters);
+            let scene = Scene::new(key, options.density, &options.characters, options.dots);
             let view = match own {
                 Some(art) => {
                     let live = art.at(size, app.speed_of(art), app.moment(time, &bars));
