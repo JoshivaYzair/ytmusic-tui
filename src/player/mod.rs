@@ -14,7 +14,7 @@ use serde::Deserialize;
 use crate::audio::{Command, Event, Reply};
 use crate::config;
 use crate::model::Track;
-pub use queue::Queue;
+pub use queue::{Queue, any};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -120,8 +120,13 @@ impl Player {
     }
 
     pub fn play(&mut self, tracks: Vec<Arc<Track>>, start: usize) {
+        self.play_at(tracks, start, Duration::ZERO);
+    }
+
+    /// Cambia la cola y empieza la canción `start` desde el punto `at`.
+    pub fn play_at(&mut self, tracks: Vec<Arc<Track>>, start: usize, at: Duration) {
         self.queue.replace(tracks, start);
-        self.start();
+        self.begin(at);
     }
 
     pub fn jump(&mut self, at: usize) {
@@ -139,7 +144,12 @@ impl Player {
     }
 
     fn start(&mut self) {
+        self.begin(Duration::ZERO);
+    }
+
+    fn begin(&mut self, at: Duration) {
         self.reset();
+        self.base = at;
         self.loaded = !self.queue.is_empty();
         self.ask();
     }
@@ -204,15 +214,15 @@ impl Player {
     }
 
     pub fn seek(&mut self, forward: bool, now: Instant) {
-        if self.track().is_none() {
-            return;
+        let (at, step) = (self.position(now), self.seek_step);
+        self.go_to(if forward { at + step } else { at.saturating_sub(step) });
+    }
+
+    /// Va a un punto de la canción o, si no llega, a su final.
+    pub fn go_to(&mut self, at: Duration) {
+        if self.track().is_some() {
+            self.seek_to(self.length().map_or(at, |end| at.min(end)));
         }
-        let (at, end) = (self.position(now), self.length());
-        self.seek_to(if forward {
-            end.map_or(at + self.seek_step, |end| end.min(at + self.seek_step))
-        } else {
-            at.saturating_sub(self.seek_step)
-        });
     }
 
     fn seek_to(&mut self, at: Duration) {
@@ -225,8 +235,11 @@ impl Player {
     }
 
     pub fn change_volume(&mut self, up: bool) {
-        self.volume =
-            if up { (self.volume + self.volume_step).min(100) } else { self.volume.saturating_sub(self.volume_step) };
+        self.set_volume(if up { self.volume + self.volume_step } else { self.volume.saturating_sub(self.volume_step) });
+    }
+
+    pub fn set_volume(&mut self, volume: u8) {
+        self.volume = volume.min(100);
         self.outbox.push(Command::Volume(self.volume));
     }
 

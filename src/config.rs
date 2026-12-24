@@ -18,8 +18,19 @@ pub const DEFAULT: &str = include_str!("../config/default.toml");
 /// La carpeta de las imágenes de fondo, junto a la de los temas.
 pub const BACKGROUNDS: &str = "fondos";
 /// Las secciones que puede llevar un tema: todo lo que es aspecto.
-const LOOK: [&str; 10] =
-    ["theme", "layout", "symbols", "animations", "transitions", "visualizer", "volume", "background", "scene", "font"];
+const LOOK: [&str; 11] = [
+    "theme",
+    "layout",
+    "symbols",
+    "animations",
+    "transitions",
+    "visualizer",
+    "volume",
+    "background",
+    "scene",
+    "font",
+    "search",
+];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +41,7 @@ struct Raw {
     animations: Animations,
     transitions: Transitions,
     ui: Ui,
+    search: Search,
     player: Player,
     audio: Audio,
     visualizer: Visualizer,
@@ -52,9 +64,24 @@ pub struct Ui {
     pub for_you: bool,
 }
 
+/// El buscador, que se abre encima de lo demás.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Search {
+    pub width: u16,
+    pub rows: u16,
+    /// Pide sugerencias a YouTube Music mientras se escribe.
+    pub online: bool,
+    pub dim: bool,
+    /// Además, una barra fija donde diga `layout.rows`.
+    pub bar: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Player {
+    /// Una canción suelta va seguida de otras parecidas.
+    pub similar: bool,
     pub initial_volume: u8,
     pub volume_step: u8,
     pub seek_seconds: u32,
@@ -136,6 +163,7 @@ pub struct Config {
     pub animations: Animations,
     pub transitions: Transitions,
     pub ui: Ui,
+    pub search: Search,
     pub player: Player,
     pub audio: Audio,
     pub visualizer: Visualizer,
@@ -183,6 +211,7 @@ impl Config {
             animations: raw.animations,
             transitions: raw.transitions,
             ui: raw.ui,
+            search: raw.search,
             player: raw.player,
             audio: raw.audio,
             visualizer: raw.visualizer,
@@ -340,6 +369,24 @@ impl Config {
         let folder = self.path.as_ref().ok_or("No hay carpeta de configuración")?.with_file_name(BACKGROUNDS);
         fs::create_dir_all(&folder).map_err(|e| format!("No se ha podido crear la carpeta: {e}"))?;
         Ok(folder)
+    }
+
+    /// Lo que vale ahora una opción, tal como se escribiría en el buscador.
+    pub fn value(&self, option: &Entry) -> String {
+        let mut table: Table = DEFAULT.parse().unwrap_or_default();
+        let path = self.path.as_deref();
+        let _ = add_theme(&mut table, &self.theme.name, path, path, &mut Vec::new());
+        merge(&mut table, self.text.parse().unwrap_or_default());
+        fn plain(value: &Value) -> String {
+            match value {
+                Value::String(text) => text.clone(),
+                Value::Boolean(on) => if *on { "sí" } else { "no" }.into(),
+                Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
+                Value::Integer(n) => n.to_string(),
+                _ => String::new(),
+            }
+        }
+        table.get(option.section).and_then(|section| section.get(option.key)).map(plain).unwrap_or_default()
     }
 
     /// El archivo del tema elegido, si no es uno de los incluidos.
@@ -567,6 +614,8 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
         ("window.opacity", (20..=100).contains(&raw.window.opacity), "20-100"),
         ("window.padding", raw.window.padding <= 60, "0-60"),
         ("ui.list_covers", raw.ui.list_covers == 0 || (2..=6).contains(&raw.ui.list_covers), "2-6, o ser 0"),
+        ("search.width", (40..=160).contains(&raw.search.width), "40-160"),
+        ("search.rows", (3..=20).contains(&raw.search.rows), "3-20"),
         ("player.initial_volume", p.initial_volume <= 100, "0-100"),
         ("player.volume_step", (1..=100).contains(&p.volume_step), "1-100"),
         ("player.seek_seconds", (1..=600).contains(&p.seek_seconds), "1-600"),
@@ -603,6 +652,103 @@ pub struct Setting {
 impl Setting {
     pub fn new(section: &'static str, key: &'static str, value: String) -> Self {
         Self { section, key, value: Some(value) }
+    }
+}
+
+/// Una opción de la configuración, como está en `default.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Entry {
+    pub section: &'static str,
+    pub key: &'static str,
+    value: &'static str,
+    /// Dónde están sus explicaciones: al lado o, si no, encima.
+    about: &'static str,
+}
+
+/// Todas las opciones, en su orden.
+pub fn entries() -> Vec<Entry> {
+    let mut all: Vec<Entry> = Vec::new();
+    let (mut section, mut start, mut at) = ("", 0, 0);
+    for line in DEFAULT.split_inclusive('\n') {
+        let here = at;
+        at += line.len();
+        let line = line.trim_end();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.trim_end_matches(']');
+            start = at;
+            continue;
+        }
+        // Los colores que cada tema pone por su cuenta van comentados.
+        let option = line.strip_prefix("# ").filter(|_| section == "theme").unwrap_or(line);
+        let is_name = |key: &&str| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+        let key = option.split_once(" = ").filter(|(key, _)| is_name(key));
+        if let Some((key, rest)) = key {
+            let (value, about) = rest.split_once("  # ").or(rest.split_once(" # ")).unwrap_or((rest, ""));
+            let above = DEFAULT[start..here].trim();
+            let about = if about.is_empty() { above } else { about };
+            all.push(Entry { section, key, value: value.trim(), about });
+            start = at;
+        } else if line.starts_with("    ") {
+            // Sigue la explicación de al lado.
+            if let Some(last) = all.last_mut() {
+                let from = last.about.as_ptr() as usize - DEFAULT.as_ptr() as usize;
+                last.about = &DEFAULT[from..here + line.len()];
+            }
+            start = at;
+        } else if line.is_empty() {
+            start = at;
+        }
+    }
+    all
+}
+
+impl Entry {
+    pub fn name(&self) -> String {
+        format!("{}.{}", self.section, self.key)
+    }
+
+    /// Para qué sirve, en una línea.
+    pub fn about(&self) -> String {
+        if self.section == "keys" {
+            let help = Action::ALL.iter().find(|(_, name, _)| *name == self.key).map_or("", |(.., help)| help);
+            return format!("Tecla para: {help}. Una, como ctrl+f, o varias separadas por espacios");
+        }
+        let words = self.about.split_whitespace().filter(|word| *word != "#");
+        words.collect::<Vec<_>>().join(" ")
+    }
+
+    /// Los valores que salen en su explicación, o sí y no.
+    pub fn values(&self) -> Vec<&'static str> {
+        if matches!(self.value, "true" | "false") {
+            return vec!["sí", "no"];
+        }
+        if !self.value.starts_with('"') || self.section == "keys" {
+            return Vec::new();
+        }
+        let is_word = |word: &&str| {
+            !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && word.len() < 20
+        };
+        self.about.split('"').skip(1).step_by(2).filter(is_word).collect()
+    }
+
+    /// Lo que se ha escrito, como hay que ponerlo en el archivo.
+    pub fn setting(&self, text: &str) -> Result<Setting, String> {
+        let list = |parts: Vec<&str>| {
+            let all: Vec<String> = parts.into_iter().filter(|part| !part.is_empty()).map(quoted).collect();
+            format!("[{}]", all.join(", "))
+        };
+        let value = match self.value.as_bytes().first() {
+            _ if self.section == "keys" => list(text.split_whitespace().collect()),
+            _ if self.section == "theme" && self.key != "name" => colors(text),
+            Some(b'"') => quoted(text.trim_matches('"')),
+            Some(b'[') if text.starts_with('[') => text.into(),
+            Some(b'[') => list(text.split(',').map(str::trim).collect()),
+            Some(b't' | b'f') => {
+                crate::command::yes(text).ok_or(format!("{}: escribe sí o no", self.name()))?.to_string()
+            }
+            _ => text.parse::<u32>().map_err(|_| format!("{}: escribe un número", self.name()))?.to_string(),
+        };
+        Ok(Setting::new(self.section, self.key, value))
     }
 }
 
@@ -759,6 +905,44 @@ pub fn default_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_option_can_be_written_from_the_search_box() {
+        let all = entries();
+        let table: Table = DEFAULT.parse().unwrap();
+        for (section, options) in &table {
+            for key in options.as_table().unwrap().keys() {
+                assert!(all.iter().any(|e| e.section == section && e.key == key), "falta {section}.{key}");
+            }
+        }
+        let find = |name: &str| *all.iter().find(|e| e.name() == name).unwrap_or_else(|| panic!("{name}"));
+        // Los colores que en el archivo van comentados.
+        assert!(find("theme.background").about().is_empty() || find("theme.accent").about() == "el color principal");
+        assert_eq!(find("scene.always").about(), "con false, solo se mueve con la música y en pausa no gasta nada");
+        assert!(find("ui.list_covers").about().ends_with("Va donde estaría el número"));
+        assert!(find("transitions.section").about().contains("al abrir una sección"));
+        assert!(find("volume.style").values().contains(&"stairs"));
+        assert_eq!(find("search.dim").values(), ["sí", "no"]);
+        assert!(find("keys.search").about().contains("Buscar"));
+        for entry in &all {
+            let about = entry.about();
+            assert!(!about.contains(" # ") && !about.starts_with('#'), "{}: {about}", entry.name());
+        }
+        let value = |name: &str, text: &str| find(name).setting(text).map(|s| s.value.unwrap());
+        assert_eq!(value("layout.borders", "double").unwrap(), "\"double\"");
+        assert_eq!(value("layout.rows", "panels, player").unwrap(), "[\"panels\", \"player\"]");
+        assert_eq!(value("layout.rows", "[\"panels\"]").unwrap(), "[\"panels\"]");
+        assert_eq!(value("animations.enabled", "Sí").unwrap(), "true");
+        assert_eq!(value("keys.search", "ctrl+f /").unwrap(), "[\"ctrl+f\", \"/\"]");
+        assert_eq!(value("theme.volume", "#ff0000, cyan").unwrap(), "[\"#ff0000\", \"cyan\"]");
+        assert_eq!(value("visualizer.fps", "144").unwrap(), "144");
+        assert!(value("visualizer.fps", "mucho").unwrap_err().contains("visualizer.fps: escribe un número"));
+        assert!(value("search.dim", "quizá").is_err());
+        let config = Config::parse("[layout]\nborders = \"double\"").unwrap();
+        assert_eq!(config.value(&find("layout.borders")), "double");
+        assert_eq!(config.value(&find("layout.panels")), "sidebar, content");
+        assert_eq!(config.value(&find("search.dim")), "sí");
+    }
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
     use ratatui::style::Color;
 

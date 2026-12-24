@@ -32,6 +32,7 @@ pub enum Look {
     Sidebar,
     SidebarWidth,
     Search,
+    Suggestions,
     Player,
     PlayerSize,
     Volume,
@@ -126,7 +127,8 @@ impl Look {
                 (Self::Borders, "Bordes"),
                 (Self::Sidebar, "Barra lateral"),
                 (Self::SidebarWidth, "Ancho de la barra lateral"),
-                (Self::Search, "Buscador"),
+                (Self::Search, "Barra fija para buscar"),
+                (Self::Suggestions, "Sugerencias de YouTube Music"),
                 (Self::Player, "Reproductor"),
                 (Self::PlayerSize, "Tamaño del reproductor"),
             ],
@@ -226,7 +228,7 @@ const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
 const COVERS: [(u16, &str); 4] = [(0, "no"), (2, "pequeñas"), (3, "medianas"), (4, "grandes")];
 /// Lo que se puede notar la imagen de fondo.
 const STRENGTHS: [u8; 7] = [10, 20, 35, 50, 65, 80, 100];
-const ELSEWHERE: &str = "En este sistema, eso se cambia en los ajustes de la terminal";
+pub(super) const ELSEWHERE: &str = "En este sistema, eso se cambia en los ajustes de la terminal";
 /// Qué es la ventana propia y qué va a pasar al abrirla.
 const WINDOW: &str = "La letra y su tamaño los pone tu terminal: desde aquí dentro no se pueden cambiar. Si \
 aceptas, YouTube Music se abre en otra ventana de Windows Terminal que es solo para ella, y ahí sí cambian al \
@@ -273,7 +275,9 @@ impl App {
             Look::Sidebar => SIDES[self.side_place()].into(),
             Look::SidebarWidth if layout.sidebar_width == 0 => "automático".into(),
             Look::SidebarWidth => format!("{} celdas", layout.sidebar_width),
+            Look::Search if !self.config.search.bar => "no".into(),
             Look::Search => PLACES[self.place(Row::Search)].into(),
+            Look::Suggestions => yes(self.config.search.online),
             Look::Player => PLACES[self.place(Row::Player)].into(),
             Look::PlayerSize if layout.player == PlayerSize::Compact => "una línea".into(),
             Look::PlayerSize => "completo".into(),
@@ -344,7 +348,7 @@ impl App {
     }
 
     /// Si esta fila se puede cambiar donde está la aplicación. En la consola clásica, solo la letra.
-    fn has_window(&self, look: Look) -> bool {
+    pub(super) fn has_window(&self, look: Look) -> bool {
         match self.place {
             Place::Own => true,
             Place::Classic => matches!(look, Look::Font | Look::FontSize),
@@ -353,7 +357,7 @@ impl App {
     }
 
     /// Explica qué es la ventana propia y pregunta si se abre.
-    fn ask_window(&mut self) {
+    pub(super) fn ask_window(&mut self) {
         self.dialog = Some(Dialog::Confirm {
             title: "Ventana propia",
             question: WINDOW.into(),
@@ -536,7 +540,17 @@ impl App {
                 };
                 set("layout", "sidebar_width", if WIDTHS.contains(&width) { width } else { 0 }.to_string())
             }
-            Look::Search => set("layout", "rows", self.moved(Row::Search, turn(self.place(Row::Search), 3))),
+            Look::Search => {
+                let at = if self.config.search.bar { self.place(Row::Search) } else { 2 };
+                let to = turn(at, 3);
+                let mut all = set("search", "bar", (to != 2).to_string());
+                // Apagada, se queda con su sitio.
+                if to != 2 {
+                    all.extend(set("layout", "rows", self.moved(Row::Search, to)));
+                }
+                all
+            }
+            Look::Suggestions => toggle("search", "online", self.config.search.online),
             Look::Player => set("layout", "rows", self.moved(Row::Player, turn(self.place(Row::Player), 3))),
             Look::PlayerSize => {
                 let size = if layout.player == PlayerSize::Full { "compact" } else { "full" };

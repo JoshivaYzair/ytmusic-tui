@@ -35,7 +35,8 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | ↑ ↓, RePág AvPág, Inicio Fin | Moverse por la lista |
 | Tab | Cambiar de panel; en una búsqueda, de categoría |
 | Enter / Esc | Abrir o reproducir / volver |
-| / | Buscar |
+| / | Buscar o escribir una orden |
+| : | Escribir una orden: ver [Buscar y dar órdenes](#buscar-y-dar-órdenes) |
 | Espacio, n, p | Pausa, siguiente, anterior |
 | ← → | Retroceder, avanzar |
 | + - | Volumen |
@@ -50,12 +51,84 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | o | Personalizar: colores, fondo, disposición, volumen, animaciones y ventana |
 | ? / q | Ayuda / salir |
 
-Mientras se escribe en la búsqueda, las letras son texto: Esc sale de ella y los atajos vuelven a
-funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
+Mientras el buscador está abierto, las letras son texto: Esc lo cierra y los atajos vuelven a funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
 abierta también se pueden usar.
 
 `l` y `g` se refieren a la canción seleccionada en el panel central o, desde la barra lateral, a la
 que suena.
+
+### Buscar y dar órdenes
+
+![Buscar, poner una playlist desde la segunda canción y en bucle, bajar el volumen y cambiar de tema](docs/ordenes.gif)
+
+Con `/` se abre el buscador en el centro. Enseña lo que tienes (secciones, playlists, «me gusta», lo que has
+escuchado) y, cuando dejas de escribir un momento, lo que sugiere YouTube Music: la canción que elijas suena, y
+un artista, un álbum o una playlist se abren. La primera fila siempre es buscar lo que has escrito.
+
+Si empieza por `/` es una orden, y la tecla `:` abre el buscador con esa barra ya puesta. Debajo salen las
+órdenes que hay, y al escribir una, sus opciones. `Tab` completa la fila elegida, y con la caja vacía
+salen lo último que has escrito y lo último que has escuchado.
+
+Detrás del nombre, `/play` admite estas opciones, en cualquier orden:
+
+| Opción | Lo que hace |
+|---|---|
+| `r` | En bucle; `r1` repite una sola canción y `r0` quita el bucle |
+| `2` | Empieza por la segunda canción |
+| `s` | Aleatorio |
+| `1:30` | Empieza en ese minuto |
+| `v40` | Pone el volumen al 40 % |
+| `q` | Al final de la cola, sin cortar lo que suena |
+
+Busca primero entre lo tuyo y después en YouTube Music. `album`, `artista`, `playlist` o `cancion` delante del
+nombre buscan solo eso, y un nombre entre comillas no se confunde con las opciones:
+
+    /play rock r 2                        tu playlist «rock», en bucle y desde la segunda
+    /play album un verano sin ti s        el álbum, en aleatorio
+    /play artista rosalía v40             sus canciones más oídas, con el volumen al 40 %
+    /play "blink 182" r                   el nombre lleva un número
+
+Detrás de una canción suelta siguen otras parecidas; con `similar = false` en `[player]`, no.
+
+| Orden | Lo que hace |
+|---|---|
+| `/play nombre r 2` | Pon una playlist, álbum, artista o canción |
+| `/pausa` | Para la música, o la sigue |
+| `/siguiente 2` | Pasa a la canción siguiente |
+| `/anterior` | Vuelve a la canción anterior |
+| `/saltar 1:30` | Va a un punto de la canción |
+| `/volumen 50` | Cambia el volumen |
+| `/repetir todo` | En bucle: la lista, una canción o nada |
+| `/aleatorio sí` | Mezcla las canciones de la cola |
+| `/cola 5` | Abre la cola |
+| `/agregar nombre` | Pon algo al final de la cola |
+| `/megusta` | Marca con ♥ la canción elegida, o la que suena |
+| `/guardar playlist` | Guarda la canción en una playlist tuya |
+| `/nueva nombre` | Crea una playlist en este PC |
+| `/buscar texto` | Busca en YouTube Music |
+| `/ir sección` | Abre una sección, una playlist o lo que tengas guardado |
+| `/tema nord` | Cambia de tema |
+| `/fondo gato.gif` | Cambia la imagen de fondo |
+| `/dibujo matrix` | Cambia el dibujo que se mueve detrás |
+| `/visualizador espejo` | Enseña u oculta las barras de sonido |
+| `/animaciones sí` | Enciende o apaga las animaciones |
+| `/letra Consolas 14` | Cambia la letra y su tamaño, en la ventana propia |
+| `/portada` | Enseña en grande la portada de lo que suena |
+| `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
+| `/poner layout.borders double` | Cambia cualquier opción de la configuración |
+| `/quitar` | Quita lo que está elegido en la lista |
+| `/renombrar` | Cambia el nombre de tu playlist |
+| `/cuenta` | Conecta tu cuenta de YouTube, o abre lo que tiene |
+| `/ayuda` | Enseña los atajos de teclado |
+| `/salir` | Cierra YouTube Music |
+
+Todas tienen también su nombre en inglés y casi todas uno corto: `/p`, `/vol`, `/t`… `/poner` cambia cualquier
+opción de `config.toml`, y las va enseñando con lo que admite cada una.
+
+En `[search]` se cambian el tamaño del cuadro y si se apaga lo de detrás. Con `online = false` lo que escribes
+no sale del PC hasta que pulsas `Enter`: las sugerencias de YouTube Music también son de su API interna, y para
+darlas recibe el texto cada vez que paras. La barra fija de antes vuelve con «Barra fija para buscar», en el
+menú de personalizar.
 
 ### Lo que recomienda
 
@@ -307,6 +380,8 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   que cambian, y `ground.rs` hace lo mismo con el fondo cuando la pantalla se queda quieta.
 - `ui/stage.rs`: los pasos de una cosa a otra. Compara cada dibujo con el anterior y los mezcla celda a celda.
   `ui/loader.rs`: lo que se ve al cargar. `scene.rs`: los dibujos que se mueven detrás.
+- `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
+  `app/orders.rs` hace lo que dice cada orden.
 - `window.rs`: la ventana propia, en Windows. `window/settings.rs` añade y quita su perfil en los ajustes de
   Windows Terminal sin tocar nada más, y `picker.rs` abre el selector de archivos.
 - `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
@@ -317,19 +392,19 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 ## Medidas
 
-Linux x86-64, terminal de 120×34, 23-12-2026, con `scripts/medir.py`:
+Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -365,6 +440,9 @@ Con la 0.10.0, con portadas nítidas en la lista:
 Las portadas tienen ahora el doble de colores: por eso bajar sin parar cuesta algo más que antes. Eso es lo
 que gasta la aplicación; dibujar imágenes, un GIF o muchas portadas también le da trabajo a la terminal. Leer
 JPG, PNG y GIF añade unos 600 KB al ejecutable.
+
+Con la 0.11.0, el buscador abierto y quieto gasta un 0,00 % y no despierta a la aplicación; escribir ocho letras
+por segundo, con sugerencias, un 0,5 % de un núcleo. La RAM pasa de 18,8 a 21,1 MB la primera vez que se abre.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

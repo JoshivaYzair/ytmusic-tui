@@ -45,6 +45,9 @@ pub enum Request {
         seeds: Arc<[Arc<Track>]>,
         at: usize,
     },
+    /// Lo que se podría estar buscando con lo que se lleva escrito: primero frases, como títulos, y
+    /// después canciones, artistas y álbumes.
+    Suggest(Box<str>),
     /// Las filas que siguen; `token` lo da la página anterior.
     More {
         search: bool,
@@ -163,8 +166,15 @@ pub fn serve(client: &Client, jobs: &Receiver<Job>, cache_size: usize, reply: im
         pending.push(job);
         pending.extend(jobs.try_iter());
         let Some(Job { id, request }) = pending.pop() else { continue };
+        let writing = |request: &Request| matches!(request, Request::Suggest(_));
+        if writing(&request) {
+            // Ya se ha escrito algo más: las sugerencias de antes no le sirven a nadie.
+            pending.retain(|job| !writing(&job.request));
+        }
         let result = match cache.get(&request) {
             Some(page) => Ok(page),
+            // Las sugerencias echarían a las páginas que se han visto.
+            None if writing(&request) => client.fetch(&request),
             None => client.fetch(&request).inspect(|page| cache.put(request, page)),
         };
         if !reply(Reply { id, result }) {
@@ -196,7 +206,55 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// Un servidor que no contesta nunca a las sugerencias y a lo demás responde al momento.
+    #[test]
+    fn suggestions_that_do_not_arrive_let_the_search_go_on() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::at(&format!("http://{}/", listener.local_addr().unwrap()));
+        thread::spawn(move || {
+            let mut open = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0);
+                lines.read_line(&mut first).unwrap();
+                loop {
+                    let mut header = String::new();
+                    lines.read_line(&mut header).unwrap();
+                    if let Some(n) = header.to_lowercase().strip_prefix("content-length: ") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                }
+                lines.read_exact(&mut vec![0; len]).unwrap();
+                if !first.contains("get_search_suggestions") {
+                    stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").unwrap();
+                }
+                open.push(stream);
+            }
+        });
+        let (jobs, inbox) = mpsc::channel();
+        let (out, replies) = mpsc::channel();
+        thread::spawn(move || serve(&client, &inbox, 2, |reply| out.send(reply).is_ok()));
+        let start = Instant::now();
+        jobs.send(Job { id: 1, request: Request::Suggest("ro".into()) }).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        jobs.send(Job { id: 2, request: Request::Browse("x".into()) }).unwrap();
+        let next = || replies.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(next(), Reply { id: 1, result: Err(Error::Timeout) }));
+        assert!(matches!(next(), Reply { id: 2, result: Err(Error::NotFound) }));
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn the_cache_forgets_the_least_used_page() {

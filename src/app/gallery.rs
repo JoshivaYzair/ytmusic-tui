@@ -78,7 +78,7 @@ impl App {
         self.dialog.is_none()
     }
 
-    fn use_image(&mut self, image: &str) {
+    pub(super) fn use_image(&mut self, image: &str) {
         self.notice = None;
         self.decorate(&[Setting::new("background", "image", quoted(image))]);
         let theme = &self.config.theme.name;

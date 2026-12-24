@@ -151,6 +151,12 @@ pub struct Symbols {
     pub stopped: String,
     pub loading: String,
     pub failed: String,
+    /// Los del buscador, según lo que sea cada fila.
+    pub search: String,
+    pub song: String,
+    pub list: String,
+    pub section: String,
+    pub order: String,
     pub progress: String,
     pub progress_rest: String,
     /// El punto por el que va la canción; vacío, ninguno.
@@ -167,6 +173,11 @@ impl Symbols {
             ("stopped", &self.stopped),
             ("loading", &self.loading),
             ("failed", &self.failed),
+            ("search", &self.search),
+            ("song", &self.song),
+            ("list", &self.list),
+            ("section", &self.section),
+            ("order", &self.order),
         ];
         if let Some((name, _)) = any.into_iter().find(|(_, s)| s.width() > 2 || s.contains(char::is_control)) {
             return Err(format!("symbols.{name}: puede ocupar dos celdas como mucho"));

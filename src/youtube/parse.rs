@@ -19,6 +19,10 @@ pub fn page(v: &Value) -> Result<Page, Error> {
     if let Some(rows) = queue(contents) {
         return Ok(Page { items: rows.iter().filter_map(queued).collect(), more: None });
     }
+    if let Some(groups) = contents.as_array() {
+        let rows = groups.iter().filter_map(|g| g["searchSuggestionsSectionRenderer"]["contents"].as_array());
+        return Ok(Page { items: rows.flatten().filter_map(suggested).collect(), more: None });
+    }
     let tab = |name: &str| &contents[name]["tabs"][0]["tabRenderer"]["content"];
     let two = &contents["twoColumnBrowseResultsRenderer"];
     let sections =
@@ -73,6 +77,27 @@ pub fn page(v: &Value) -> Result<Page, Error> {
         page.items.remove(0);
     }
     Ok(page)
+}
+
+/// Una sugerencia: una frase o algo que se puede abrir.
+fn suggested(row: &Value) -> Option<Item> {
+    let phrase = text(&row["searchSuggestionRenderer"]["suggestion"]);
+    if !phrase.is_empty() {
+        return Some(Item::Heading(phrase.into()));
+    }
+    let list = &row["musicResponsiveListItemRenderer"];
+    let mut item = list_item(list, "", "")?;
+    if let Item::Track(track) = &mut item
+        && let Some(track) = Arc::get_mut(track)
+    {
+        // Aquí lo primero que se dice es qué es: «Canción • Queen • 2754 M reproducciones».
+        let by = &list["flexColumns"][1]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+        let by: String = runs(by).map(run_text).collect();
+        track.artist = clean(by.split(SEPARATOR).nth(1).unwrap_or_default()).into();
+        let album = &list["flexColumns"][2]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+        track.album = text(album).into();
+    }
+    Some(item)
 }
 
 /// Lo que sigue a una canción.
@@ -296,6 +321,23 @@ mod tests {
             lines(&sample("search_playlists"))[0],
             "Playlist Daft Punk Essentials | Ilan Maury • 9,4 K visualizaciones"
         );
+    }
+
+    #[test]
+    fn suggestions_are_phrases_and_things_to_open() {
+        assert_eq!(
+            lines(&sample("suggest")),
+            [
+                "# bohemian rhapsody",
+                "# bohemian rhapsody queen",
+                "# bohemio de aficion",
+                "Bohemian Rhapsody | Queen | A Night At The Opera | None",
+                "Bohemio de Afición | Vicente Fernández | Entre El Amor Y Yo | None",
+                "Artist BOHEMIA | 57,2 M usuarios mensuales",
+            ]
+        );
+        // Sin ninguna, no es un error.
+        assert_eq!(page(&json!({ "contents": [] })), Ok(Page::default()));
     }
 
     #[test]

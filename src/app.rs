@@ -3,6 +3,8 @@
 mod account;
 mod gallery;
 mod look;
+mod orders;
+mod palette;
 mod pictures;
 mod scene;
 
@@ -32,6 +34,8 @@ use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request, is_group};
 pub use account::{Choice, Connect, Step};
 pub use gallery::Choose;
 pub use look::{Look, Moment};
+use orders::Asked;
+pub use palette::{Icon, Offer, Palette, Target};
 pub use pictures::Pictures;
 use scene::Backdrop;
 
@@ -214,8 +218,6 @@ impl View {
 pub enum Focus {
     Sidebar,
     Content,
-    /// Escribiendo una búsqueda.
-    Input,
 }
 
 /// Un cuadro encima de todo lo demás: mientras está abierto, las teclas son suyas.
@@ -223,6 +225,8 @@ pub enum Focus {
 pub enum Dialog {
     /// Con la primera línea visible.
     Help(Cell<usize>),
+    /// Buscar o dar una orden.
+    Palette(Box<Palette>),
     /// Pide el nombre de una playlist. Una nueva puede empezar con una canción.
     Name { input: Input, what: Naming, track: Option<Arc<Track>> },
     /// En qué playlist guardar una canción: las filas son las de `App::choices`.
@@ -341,7 +345,10 @@ pub struct App {
     pub side_offset: Cell<usize>,
     /// Lo mismo para el cuadro de las playlists.
     pub lists_offset: Cell<usize>,
-    pub input: Input,
+    /// Lo último que se ha escrito en el buscador, lo más nuevo primero.
+    typed: Vec<String>,
+    /// Lo que se ha pedido con una orden y va a sonar cuando llegue.
+    asked: Vec<Asked>,
     /// Nunca está vacía: la primera es la sección abierta.
     views: Vec<View>,
     pub library: Library,
@@ -421,7 +428,8 @@ impl App {
             side: 0,
             side_offset: Cell::new(0),
             lists_offset: Cell::new(0),
-            input: Input::default(),
+            typed: Vec::new(),
+            asked: Vec::new(),
             views: Vec::new(),
             library,
             dialog: None,
@@ -445,7 +453,7 @@ impl App {
             last_id: 0,
         };
         app.set_scene(false);
-        app.open_section(Section::Home);
+        app.open_section(Section::Home, Instant::now());
         app
     }
 
@@ -471,30 +479,17 @@ impl App {
         let action = self.config.keys.get(ev);
         let changed = if let Some(dialog) = self.dialog.take() {
             self.dialog_key(dialog, ev, action, now)
-        } else if self.focus == Focus::Input {
-            self.input_key(ev, action)
         } else {
             action.is_some_and(|a| self.act(a, now))
         };
         changed || had_notice
     }
 
-    /// Al escribir, las letras son texto; solo mandan las teclas que no escriben nada.
-    fn input_key(&mut self, ev: &KeyEvent, action: Option<Action>) -> bool {
-        match (ev.code, action) {
-            (KeyCode::Esc | KeyCode::Tab | KeyCode::Down, _) => self.focus = Focus::Content,
-            (KeyCode::Enter, _) => self.search(),
-            (_, Some(Action::Quit)) if typed(ev).is_none() => self.quit = true,
-            _ => return self.input.key(ev, MAX_TEXT),
-        }
-        true
-    }
-
     /// Atiende una tecla con un cuadro abierto, que llega cerrado: aquí se decide si sigue.
     fn dialog_key(&mut self, mut dialog: Dialog, ev: &KeyEvent, action: Option<Action>, now: Instant) -> bool {
         // Si las letras son texto, solo mandan las teclas que no escriben nada.
         let writing = match &dialog {
-            Dialog::Name { .. } => true,
+            Dialog::Name { .. } | Dialog::Palette(_) => true,
             Dialog::Connect(connect) => connect.step == Step::File,
             _ => false,
         };
@@ -620,6 +615,11 @@ impl App {
                 }
                 _ => {}
             },
+            Dialog::Palette(_) => {
+                let Dialog::Palette(palette) = dialog else { return true };
+                self.palette_key(palette, ev, now);
+                return true;
+            }
             Dialog::Connect(_) => {
                 let Dialog::Connect(connect) = dialog else { return true };
                 self.connect_key(connect, ev);
@@ -638,10 +638,11 @@ impl App {
             Action::PageDown => return self.step(|at, page, _| at + page),
             Action::First => return self.step(|_, _, _| 0),
             Action::Last => return self.step(|_, _, len| len),
-            Action::Select => self.select(),
+            Action::Select => self.select(now),
             Action::Back => self.back(),
             Action::SwitchPanel => self.switch_panel(),
-            Action::Search => self.open_section(Section::Search),
+            Action::Search => self.open_palette("", now),
+            Action::Command => self.open_palette("/", now),
             // Sin esto, el atajo parecería no funcionar.
             Action::PlayPause | Action::Next | Action::Previous if self.player.queue.is_empty() => self.nothing_plays(),
             Action::SeekBack | Action::SeekForward | Action::FullCover if self.player.track().is_none() => {
@@ -654,11 +655,7 @@ impl App {
             Action::SeekForward => self.player.seek(true, now),
             Action::VolumeUp | Action::VolumeDown => {
                 self.player.change_volume(action == Action::VolumeUp);
-                if self.config.volume.popup {
-                    self.volume_until = Some(now + VOLUME_SHOWN);
-                } else {
-                    self.notice = Some(format!("Volumen: {}%", self.player.volume));
-                }
+                self.show_volume(now);
             }
             Action::Shuffle => {
                 let on = !self.player.queue.is_shuffled();
@@ -684,6 +681,14 @@ impl App {
         }
         self.remember();
         true
+    }
+
+    fn show_volume(&mut self, now: Instant) {
+        if self.config.volume.popup {
+            self.volume_until = Some(now + VOLUME_SHOWN);
+        } else {
+            self.notice = Some(format!("Volumen: {}%", self.player.volume));
+        }
     }
 
     fn nothing_plays(&mut self) {
@@ -715,6 +720,7 @@ impl App {
             self.next_background(now),
             self.next_scene(now),
             self.next_transition(now),
+            self.next_question(now),
             volume,
         ];
         all.into_iter().flatten().min()
@@ -782,6 +788,7 @@ impl App {
             let period = Duration::from_secs(1) / self.config.visualizer.fps;
             spectrum.update(self.room.get(), period, now, listen);
         }
+        self.ask_words(now);
         // Todos, aunque ya se sepa que hay que dibujar.
         self.tick(now) | self.move_background(now) | self.move_scene(now) | due
     }
@@ -813,7 +820,13 @@ impl App {
     /// Pide lo que falta por cargar de la lista que se está viendo.
     fn load(&mut self) {
         let view = self.views.last_mut().expect("siempre hay una vista");
-        let Some(job) = view.list_mut().and_then(|l| l.next(&mut self.last_id)) else { return };
+        if let Some(job) = view.list_mut().and_then(|l| l.next(&mut self.last_id)) {
+            self.send(job);
+        }
+    }
+
+    /// Manda una petición a quien la atiende.
+    fn send(&mut self, job: Job) {
         if matches!(job.request, Request::Mine { .. }) {
             self.accounts.push(AccountJob::Page(job));
         } else {
@@ -833,7 +846,15 @@ impl App {
 
     /// Entrega una respuesta a la lista que la pidió, si sigue abierta. Devuelve si se ve.
     pub fn receive(&mut self, mut reply: Reply) -> bool {
+        if self.answered(&mut reply) {
+            return true;
+        }
         let wanted = |l: &&mut List| matches!(l.load, Load::Loading(id) if id == reply.id);
+        if let Some(at) = self.asked.iter_mut().position(|asked| wanted(&&mut asked.list)) {
+            let asked = self.asked.remove(at);
+            self.arrived(asked, reply.result);
+            return true;
+        }
         if let Some(list) = self.mine.as_mut().filter(wanted) {
             list.receive(reply.result);
             if let Load::Failed(e) = &list.load {
@@ -869,14 +890,14 @@ impl App {
         false
     }
 
-    fn select(&mut self) {
+    fn select(&mut self, now: Instant) {
         if self.focus == Focus::Sidebar {
             match self.side_playlist() {
                 Some(id) => {
                     self.views.clear();
                     self.open_own(id);
                 }
-                None => self.open_section(Section::ALL[self.side].0),
+                None => self.open_section(Section::ALL[self.side].0, now),
             }
             return;
         }
@@ -940,7 +961,7 @@ impl App {
         self.focus = Focus::Content;
     }
 
-    fn open_section(&mut self, section: Section) {
+    fn open_section(&mut self, section: Section, now: Instant) {
         let content = match section {
             Section::Home => Content::List(List::new(self.home())),
             Section::Explore => Content::List(List::new(Request::explore())),
@@ -955,12 +976,12 @@ impl App {
             Section::Search => {
                 // La búsqueda anterior sigue ahí al volver a ella.
                 if !matches!(self.views.first(), Some(View { content: Content::Search { .. }, .. })) {
-                    self.show_search("");
+                    self.show_search("", 0);
                 }
                 self.views.truncate(1);
                 self.side = 1;
-                self.focus = Focus::Input;
-                self.input.cursor = self.input.text.chars().count();
+                self.focus = Focus::Content;
+                self.open_palette("", now);
                 return;
             }
         };
@@ -989,15 +1010,7 @@ impl App {
     fn library_rows(&self, section: Section) -> Vec<Item> {
         let saved = |kind| self.library.saved_of(kind).into_iter().map(Item::Collection);
         let playlists = || {
-            let own = self.library.playlists().iter().map(|p| {
-                let (id, title) = (p.id.to_string().into(), p.name.clone());
-                Item::Collection(Arc::new(Collection {
-                    kind: CollectionKind::Own,
-                    id,
-                    title,
-                    detail: "En este PC".into(),
-                }))
-            });
+            let own = self.own_playlists().into_iter().map(Item::Collection);
             std::iter::once(Item::Menu(Menu::NewPlaylist)).chain(own).chain(saved(CollectionKind::Playlist))
         };
         let group = |title: &str, rows: Vec<Item>| {
@@ -1014,6 +1027,14 @@ impl App {
                 .chain(group("Artistas", saved(CollectionKind::Artist).collect()))
                 .collect(),
         }
+    }
+
+    fn own_playlists(&self) -> Vec<Arc<Collection>> {
+        let own = self.library.playlists().iter().map(|p| {
+            let (id, title) = (p.id.to_string().into(), p.name.clone());
+            Arc::new(Collection { kind: CollectionKind::Own, id, title, detail: "En este PC".into() })
+        });
+        own.collect()
     }
 
     /// Pone al día las vistas abiertas de la biblioteca cuando cambia lo que muestran.
@@ -1039,7 +1060,7 @@ impl App {
         self.views = views;
         self.side = self.side.min(Section::ALL.len() + self.library.playlists().len() - 1);
         if self.views.is_empty() {
-            self.open_section(Section::Playlists);
+            self.open_section(Section::Playlists, Instant::now());
         }
     }
 
@@ -1063,18 +1084,15 @@ impl App {
         self.push(View::new(&title, Content::Own(id, items)));
     }
 
-    fn show_search(&mut self, query: &str) {
+    fn show_search(&mut self, query: &str, tab: usize) {
         let lists = Filter::ALL.map(|filter| List::new(Request::Search { query: query.into(), filter }));
         self.views.clear();
-        self.views.push(View::new("Search", Content::Search { query: query.into(), tab: 0, lists: Box::new(lists) }));
+        self.views.push(View::new("Search", Content::Search { query: query.into(), tab, lists: Box::new(lists) }));
     }
 
-    fn search(&mut self) {
-        let query = self.input.text.trim().to_owned();
-        if query.is_empty() {
-            return;
-        }
-        self.show_search(&query);
+    fn search(&mut self, query: &str, tab: usize) {
+        self.show_search(query, tab);
+        self.side = 1;
         self.focus = Focus::Content;
         // Cada categoría es una petición: las demás se piden al abrir su pestaña.
         self.load();

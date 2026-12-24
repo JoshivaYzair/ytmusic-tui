@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{cover_at, field, fill, framed, put, row_style, scroll};
+use super::{cover_at, field, fill, framed, palette, put, row_style, scroll};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::keys::Action;
 use crate::model::Menu;
@@ -23,6 +23,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
     let key = |action| app.config.keys.label(action);
     match dialog {
         Dialog::Help(offset) => help(area, buf, app, offset),
+        Dialog::Palette(open) => return Some(palette::draw(area, buf, app, open)),
         Dialog::Name { input, what, .. } => {
             let title = match what {
                 Naming::New => "Nueva playlist",

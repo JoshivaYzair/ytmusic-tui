@@ -13,6 +13,8 @@ pub struct Queue {
     order: Vec<u32>,
     pos: usize,
     shuffled: bool,
+    /// Cambia con cada lista nueva: lo que se pidió para la anterior ya no vale.
+    pub stamp: u32,
 }
 
 impl Queue {
@@ -24,6 +26,7 @@ impl Queue {
     pub fn replace(&mut self, tracks: Vec<Arc<Track>>, start: usize) {
         self.order = (0..tracks.len() as u32).collect();
         self.tracks = tracks;
+        self.stamp = self.stamp.wrapping_add(1);
         self.pos = start.min(self.tracks.len().saturating_sub(1));
         if self.shuffled {
             self.shuffle();
@@ -33,6 +36,15 @@ impl Queue {
     pub fn push(&mut self, track: Arc<Track>) {
         self.order.push(self.tracks.len() as u32);
         self.tracks.push(track);
+    }
+
+    /// Añade más canciones de la misma lista. En modo aleatorio se mezclan con las que faltan por sonar.
+    pub fn extend(&mut self, tracks: impl IntoIterator<Item = Arc<Track>>) {
+        let before = self.len();
+        tracks.into_iter().for_each(|track| self.push(track));
+        if self.shuffled && self.len() > before {
+            self.mix(self.pos + 1);
+        }
     }
 
     /// Quita la canción en la posición `at` del orden de reproducción. Si era la actual,
@@ -126,15 +138,30 @@ impl Queue {
         }
         self.order.swap(0, self.pos);
         self.pos = 0;
-        let mut seed = SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        for i in (2..self.order.len()).rev() {
+        self.mix(1);
+    }
+
+    /// Mezcla desde la posición `first` hasta el final.
+    fn mix(&mut self, first: usize) {
+        let mut seed = seed();
+        for i in (first + 1..self.order.len()).rev() {
             // xorshift64: de sobra para barajar canciones, y evita la dependencia `rand`.
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
-            self.order.swap(i, 1 + (seed % i as u64) as usize);
+            self.order.swap(i, first + (seed % (i - first + 1) as u64) as usize);
         }
     }
+}
+
+fn seed() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1
+}
+
+/// Una posición cualquiera de una lista con `len` canciones.
+pub fn any(len: usize) -> usize {
+    // Los últimos dígitos del reloj pueden ser siempre cero.
+    (seed().wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 33) as usize % len.max(1)
 }
 
 #[cfg(test)]

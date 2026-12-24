@@ -8,6 +8,7 @@ mod cover;
 mod dialog;
 mod loader;
 pub mod margin;
+mod palette;
 mod player;
 mod scene;
 mod sidebar;
@@ -26,7 +27,7 @@ use ratatui::symbols::border;
 use ratatui::widgets::{Block, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Dialog, Focus, Input};
+use crate::app::{App, Content, Dialog, Focus, Input};
 use crate::image::Picture;
 use crate::keys::Action;
 use crate::layout::{Panel, PlayerSize, Row};
@@ -71,10 +72,9 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     // mitad del tiempo de cada dibujo.
     let has = |row| layout.rows.contains(&row);
     let player_height = if layout.player == PlayerSize::Full { 5 } else { 1 };
-    // Sin su sitio, el buscador aparece arriba mientras se escribe en él.
-    let floating = app.focus == Focus::Input && !has(Row::Search);
+    let bar = app.config.search.bar && has(Row::Search);
     let mut free = area.height;
-    for (there, height) in [(has(Row::Search) || floating, SEARCH_HEIGHT), (has(Row::Player), player_height)] {
+    for (there, height) in [(bar, SEARCH_HEIGHT), (has(Row::Player), player_height)] {
         free -= if there { height } else { 0 };
     }
     let mut bars = 0;
@@ -88,7 +88,6 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         }
     }
     let buf = frame.buffer_mut();
-    let mut cursor = None;
     let mut middle = area;
     let mut rest = area;
     let mut take = |height| {
@@ -96,12 +95,10 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         rest = below;
         row
     };
-    if floating {
-        cursor = search_box(take(SEARCH_HEIGHT), buf, app);
-    }
     for row in &layout.rows {
         match row {
-            Row::Search => cursor = search_box(take(SEARCH_HEIGHT), buf, app),
+            Row::Search if !bar => {}
+            Row::Search => search_box(take(SEARCH_HEIGHT), buf, app),
             Row::Panels => {
                 middle = take(free - bars);
                 let content = panels(middle, buf, app);
@@ -131,7 +128,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
             None
         }
         Some(dialog) => dialog::draw(area, buf, app, dialog),
-        None => cursor,
+        None => None,
     };
     stage.apply(Part::Dialog, app.dialog_area.get(), buf, app, now);
     // Los colores de la terminal pueden no leerse encima de una imagen: se cambian por otros.
@@ -199,34 +196,33 @@ fn split_y(area: Rect, height: u16) -> (Rect, Rect) {
     (Rect { height, ..area }, Rect { y: area.y + height, height: area.height - height, ..area })
 }
 
-/// Devuelve dónde va el cursor mientras se escribe.
-fn search_box(area: Rect, buf: &mut Buffer, app: &App) -> Option<Position> {
+/// La barra fija: lo último que se ha buscado, o cómo se busca. Se escribe en el cuadro del centro.
+fn search_box(area: Rect, buf: &mut Buffer, app: &App) {
     let theme = &app.config.theme;
     let hint = format!("Ayuda: {}", app.config.keys.label(Action::Help));
     let help_width = (hint.width() as u16 + 4).min(area.width / 3);
     let (left, right) = split_x(area, area.width - help_width);
-
-    let typing = app.focus == Focus::Input;
-    let inner = panel(left, buf, app, "Search", typing);
-    if typing {
-        // Aquí las letras escriben: los atajos vuelven al salir.
-        let hint = " Enter: buscar · Esc: salir y usar los atajos ";
-        put(buf, left.x + 2, left.bottom() - 1, left.width - 4, hint, theme.notice);
-    }
-    let inner = Rect { x: inner.x + 1, width: inner.width - 2, ..inner };
-    let mut cursor = None;
-    if typing {
-        cursor = Some(field(inner, buf, theme, &app.input));
-    } else if app.input.text.is_empty() {
-        let text = format!("Pulsa {} para buscar", app.config.keys.label(Action::Search));
-        put(buf, inner.x, inner.y, inner.width, &text, theme.dim());
-    } else {
-        put(buf, inner.x, inner.y, inner.width, &app.input.text, theme.text());
-    }
-
+    let inner = panel(left, buf, app, "Search", false);
+    let (text, style) = match &app.view().content {
+        Content::Search { query, .. } if !query.is_empty() => (query.to_string(), theme.text()),
+        _ => (format!("Pulsa {} para buscar", app.config.keys.label(Action::Search)), theme.dim()),
+    };
+    put(buf, inner.x + 1, inner.y, inner.width - 2, &text, style);
     let inner = panel(right, buf, app, "", false);
     put(buf, inner.x + 1, inner.y, inner.width.saturating_sub(1), &hint, theme.dim());
-    cursor
+}
+
+/// Las teclas para empezar, en el borde de la lista, si no lo dice la barra fija.
+fn keys(area: Rect, buf: &mut Buffer, app: &App, title: u16) {
+    let key = |action| app.config.keys.label(action);
+    let all = [(Action::Search, "buscar"), (Action::Command, "órdenes"), (Action::Help, "ayuda")];
+    let known = all.iter().filter(|(action, _)| !key(*action).is_empty());
+    let text: Vec<String> = known.map(|(action, text)| format!("{} {text}", key(*action))).collect();
+    let text = format!(" {} ", text.join(" · "));
+    let width = text.width() as u16;
+    if area.width > title + width + 6 {
+        put(buf, area.right() - width - 2, area.y, width, &text, app.config.theme.dim());
+    }
 }
 
 /// Escribe el texto de un cuadro y devuelve dónde va el cursor. Si no cabe, se ve la parte que

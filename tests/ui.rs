@@ -343,7 +343,7 @@ fn the_visualizer_only_works_while_there_is_sound() {
     s.shows(&["En pausa", "▁▁ ▁▁"]).hides("██ ██");
     s.write("v").shows(&["Visualizador: no"]).hides("▁▁ ▁▁");
     // Donde no cabe, lo dice y tampoco despierta.
-    let mut s = Screen::with(100, 17, "[visualizer]\nenabled = true");
+    let mut s = Screen::with(100, 14, "[visualizer]\nenabled = true");
     s.reply(Ok(songs()));
     s.press(KeyCode::Tab).press(KeyCode::Enter).sound().hides("▁▁ ▁▁");
     assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
@@ -431,13 +431,10 @@ fn every_shortcut_says_what_it_did() {
 fn shortcuts_work_from_the_help_and_after_leaving_the_search() {
     let mut s = Screen::with_songs(120, 34);
     s.write("?").shows(&["Canción siguiente"]).write("r").hides("Canción siguiente").shows(&["Repeat: todo"]);
-    for leave in [KeyCode::Esc, KeyCode::Tab, KeyCode::Down] {
-        s.write("/r").shows(&["Esc: salir y usar los atajos"]);
-        let repeat = s.app.player.repeat;
-        s.press(leave).hides("usar los atajos").write("r");
-        assert_ne!(s.app.player.repeat, repeat);
-    }
-    assert_eq!(s.app.input.text, "rrr");
+    s.write("/r").shows(&["Esc: cerrar"]);
+    let repeat = s.app.player.repeat;
+    s.press(KeyCode::Esc).hides("Esc: cerrar").write("r");
+    assert_ne!(s.app.player.repeat, repeat);
 }
 
 #[test]
@@ -960,7 +957,7 @@ fn something_can_move_behind() {
 #[test]
 fn the_screen_can_be_arranged() {
     let layout = |text: &str| {
-        let mut s = Screen::with(120, 34, &format!("[layout]\n{text}"));
+        let mut s = Screen::with(120, 34, &format!("[search]\nbar = true\n[layout]\n{text}"));
         s.reply(Ok(songs()));
         s
     };
@@ -971,7 +968,8 @@ fn the_screen_can_be_arranged() {
         [Some(0), Some(5), Some(31)]
     );
     s.shows(&["╮╭ Library"]);
-    // Sin barra lateral se llega a ella con Tab; sin buscador, aparece mientras se escribe.
+    s.shows(&["Pulsa / para buscar", "Ayuda: ?"]).write("/faro").press(KeyCode::Enter).hides("Pulsa / para buscar");
+    // Sin barra lateral se llega a ella con Tab.
     let mut s = layout("rows = [\"panels\"]\npanels = [\"content\"]\ncolumns = [\"artist\", \"title\"]");
     s.hides("Luz").shows(&["Library"]).press(KeyCode::Tab).shows(&["Luz"]).hides("Library").hides("3:34");
     let text = s.text();
@@ -979,7 +977,7 @@ fn the_screen_can_be_arranged() {
     assert!(head.find("Artista") < head.find("Título"), "{text}");
     // Sin reproductor, un error se lee en el borde.
     s.press(KeyCode::Enter).sound().tell(Event::Failed("motivo".into())).shows(&["motivo"]);
-    s.hides("Pulsa").write("/fa").shows(&["Enter: buscar", "fa"]).press(KeyCode::Esc).hides("Enter: buscar");
+    s.hides("Pulsa");
     // En una línea.
     let mut s = layout("player = \"compact\"\nborders = \"none\"");
     s.press(KeyCode::Tab).press(KeyCode::Enter).sound().wait(5).hides("│");
@@ -991,7 +989,8 @@ fn the_screen_can_be_arranged() {
 #[test]
 fn any_arrangement_draws_at_any_size() {
     let configs = [
-        "[layout]\nrows = [\"player\", \"visualizer\", \"panels\", \"search\"]\npanels = [\"content\", \"sidebar\"]\n\
+        "[search]\nbar = true\nwidth = 160\nrows = 20\n\
+         [layout]\nrows = [\"player\", \"visualizer\", \"panels\", \"search\"]\npanels = [\"content\", \"sidebar\"]\n\
          sidebar_width = 80\n[visualizer]\nenabled = true\nstyle = \"mirror\"\nheight = 3\nbar_width = 8\nbar_gap = 0",
         "[layout]\nrows = [\"panels\", \"visualizer\"]\npanels = [\"content\"]\ncolumns = [\"title\"]\n\
          [visualizer]\nenabled = true\nstyle = \"line\"\n[animations]\nenabled = true\n\
@@ -1009,6 +1008,8 @@ fn any_arrangement_draws_at_any_size() {
                 s.app.animate(s.now, noise);
                 s.run(8);
                 s.write("/faro").text();
+                s.press(KeyCode::Esc).write(":").text();
+                s.write("play faro 2 ").press(KeyCode::Down).text();
                 s.press(KeyCode::Esc).write("o").text();
                 s.press(KeyCode::Down).press(KeyCode::Enter).text();
                 s.press(KeyCode::Enter).text();
@@ -1146,11 +1147,11 @@ fn the_cover_of_the_song_is_in_the_sidebar() {
 
 #[test]
 fn every_song_of_a_list_has_its_cover_beside() {
-    let mut s = Screen::with(120, 34, "[ui]\nshow_covers = false");
+    let mut s = Screen::with(120, 31, "[ui]\nshow_covers = false");
     s.reply(Ok(Page { items: (0..20).map(|i| song(&format!("Canción {i}."), 60)).collect(), more: None }));
     s.press(KeyCode::Tab);
     let row = |s: &mut Screen, text: &str| s.text().lines().position(|l| l.contains(text));
-    assert_eq!([row(&mut s, "Canción 0."), row(&mut s, "Canción 1.")], [Some(6), Some(9)]);
+    assert_eq!([row(&mut s, "Canción 0."), row(&mut s, "Canción 1.")], [Some(3), Some(6)]);
     // Solo se piden las que se ven, y una vez.
     let [wanted] = &*s.app.ask_pictures() else { panic!() };
     let Source::List(ids) = &wanted.source else { panic!("{wanted:?}") };
@@ -1170,7 +1171,7 @@ fn every_song_of_a_list_has_its_cover_beside() {
         let text = s.text();
         text.lines().enumerate().filter(|(_, l)| l.contains("▌▌▌▌")).map(|(y, _)| y).collect::<Vec<_>>()
     };
-    assert_eq!(covers(&mut s), [5, 6, 7, 11, 12, 13]);
+    assert_eq!(covers(&mut s), [2, 3, 4, 8, 9, 10]);
     // La que suena se marca junto al título, porque no hay números.
     s.press(KeyCode::Enter).sound().shows(&["▌ ▶ Canción 0."]);
     // Al bajar se piden las nuevas, y la última fila se ve entera.
@@ -1194,7 +1195,7 @@ fn every_song_of_a_list_has_its_cover_beside() {
     s.text();
     assert_eq!(s.app.ask_pictures().remove(0).cell, Some((10, 20)));
     s.app.config.ui.sharp_images = false;
-    assert_eq!(covers(&mut s), [5, 6]);
+    assert_eq!(covers(&mut s), [2, 3]);
     // Sin sitio, sin canciones o sin quererlas, la lista es la de siempre.
     let plain = |width, config, page| {
         let mut s = Screen::with(width, 34, config);
@@ -1339,14 +1340,367 @@ fn the_cover_can_be_seen_large() {
         let covers = all.into_iter().filter(|wanted| matches!(wanted.source, Source::Cover(_)));
         covers.map(|wanted| (wanted.width, wanted.height)).collect::<Vec<_>>()
     };
-    assert_eq!(covers(&mut s), [(48, 24)]);
+    assert_eq!(covers(&mut s), [(54, 27)]);
     // Sigue abierta mientras se maneja la música, y cambia con ella.
     s.write("n").sound().shows(&["Suena ahora"]);
-    assert_eq!(covers(&mut s), [(48, 24)]);
+    assert_eq!(covers(&mut s), [(54, 27)]);
     s.write("+ s").shows(&["Suena ahora", "En pausa", " 75%", "Aleatorio: sí"]);
     // Al volver, la de siempre; y lo que abre otra cosa la quita.
     s.write("f").hides("Suena ahora");
     let small = covers(&mut s);
     assert!(small.len() == 1 && small[0].1 < 24, "{small:?}");
     s.write("f").write("?").hides("Suena ahora").shows(&["Ayuda", "Ver la portada en grande"]);
+}
+
+/// Escribe una orden entera y la da.
+impl Screen {
+    fn order(&mut self, line: &str) -> &mut Self {
+        self.app.dialog = None;
+        self.write("/").write(line).press(KeyCode::Enter)
+    }
+
+    fn queue(&self) -> Vec<&str> {
+        let queue = &self.app.player.queue;
+        (0..queue.len()).map(|i| &*queue.get(i).unwrap().title).collect()
+    }
+
+    /// La canción por la que va.
+    fn plays(&self) -> &str {
+        self.app.player.track().map_or("", |track| &track.title)
+    }
+
+    /// Con las canciones de `songs` en Home y en una playlist propia que se llama así.
+    fn with_playlist(name: &str) -> Self {
+        let mut s = Self::with_songs(120, 34);
+        for i in 0..4 {
+            s.press(KeyCode::Home);
+            (0..i).for_each(|_| {
+                s.press(KeyCode::Down);
+            });
+            s.order(&format!("/guardar {name}"));
+        }
+        s
+    }
+}
+
+#[test]
+fn the_search_box_opens_in_the_middle_and_says_what_enter_does() {
+    let mut s = Screen::with_playlist("Rock en español");
+    s.press(KeyCode::Home).press(KeyCode::Down).write("l").press(KeyCode::Esc).write("/");
+    s.shows(&["Busca música, o escribe / para dar una orden", "/guardar Rock en español", "Dar una orden"]);
+    // En el centro, y al escribir no se mueve de sitio.
+    let place = |s: &mut Screen| {
+        let text = s.text();
+        let (y, line) = text.lines().enumerate().find(|(_, l)| l.contains('⌕')).unwrap();
+        (y, line.chars().position(|c| c == '⌕'))
+    };
+    let at = place(&mut s);
+    assert!((9..14).contains(&at.0) && at.1.is_some_and(|x| (18..30).contains(&x)), "{at:?}");
+    s.write("fáro");
+    assert_eq!(place(&mut s), at);
+    // Primero, buscarlo; después, lo de este PC, que se encuentra también sin acentos.
+    s.shows(&["Buscar →", "Faro — Marea Alta", "canción", "Esc: cerrar"]);
+    s.press(KeyCode::Down).shows(&["Poner →"]).press(KeyCode::Enter).hides("Esc: cerrar");
+    assert_eq!(s.plays(), "Faro");
+    s.write("/ROCK").shows(&["Rock en español — En este PC", "playlist"]).press(KeyCode::Down).shows(&["Abrir →"]);
+    s.press(KeyCode::Enter).shows(&["Tu playlist: Rock en español"]);
+    // Las secciones, también en español, y las órdenes sin su barra.
+    s.write("/historial").press(KeyCode::Esc).write("/recientes").press(KeyCode::Down).press(KeyCode::Enter);
+    s.shows(&["Recently Played ─"]);
+    s.write("/volumen 30").press(KeyCode::Down).press(KeyCode::Enter).shows(&["›  /volumen 30"]).press(KeyCode::Enter);
+    assert_eq!(s.app.player.volume, 30);
+    // Lo último que se ha escrito vuelve a estar a mano.
+    s.write("/").shows(&["/volumen 30", "lo último", "recientes"]);
+}
+
+#[test]
+fn what_is_behind_the_search_box_fades() {
+    let mut s = Screen::with(120, 34, "[theme]\nname = \"nord\"");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab);
+    let colors = |s: &mut Screen| {
+        s.text();
+        let cells = &s.terminal.backend().buffer().content;
+        let of = |symbol: &str| cells.iter().find(|c| c.symbol() == symbol).map(|c| (c.fg, c.bg)).unwrap();
+        // El título de una canción, la fila elegida de la barra lateral y el volumen.
+        [of("C"), of("▸"), of("█")]
+    };
+    let before = colors(&mut s);
+    s.write("/ñññ");
+    let behind = colors(&mut s);
+    let dim = s.app.config.theme.dim().fg.unwrap();
+    assert!(behind.iter().all(|(fg, bg)| (*fg, *bg) == (dim, s.app.config.theme.background)), "{behind:?}");
+    // El cuadro no se apaga, y al cerrarlo todo vuelve a estar como estaba.
+    let cells = &s.terminal.backend().buffer().content;
+    assert_eq!(cells.iter().find(|c| c.symbol() == "ñ").unwrap().fg, s.app.config.theme.text);
+    s.press(KeyCode::Esc);
+    assert_eq!(colors(&mut s), before);
+    let mut s = Screen::with(120, 34, "[theme]\nname = \"nord\"\n[search]\ndim = false");
+    s.reply(Ok(songs()));
+    s.press(KeyCode::Tab).write("/ñññ");
+    assert_eq!(colors(&mut s), before);
+}
+
+fn suggestions() -> Page {
+    let items = vec![
+        Item::Heading("marea".into()),
+        Item::Heading("marea baja".into()),
+        song("Marea viva", 0),
+        collection(CollectionKind::Album, "Pleamar"),
+        collection(CollectionKind::Artist, "La Marea"),
+    ];
+    Page { items, more: None }
+}
+
+#[test]
+fn youtube_music_suggests_when_the_typing_stops() {
+    let mut s = Screen::with_songs(120, 34);
+    let quiet = |s: &Screen| s.app.next_update(s.now).is_none();
+    s.write("/m");
+    assert!(quiet(&s), "con una letra no se pregunta nada");
+    s.write("a");
+    s.now += Duration::from_millis(200);
+    s.app.animate(s.now, |_| 0);
+    s.write("rea");
+    s.now += Duration::from_millis(200);
+    s.app.animate(s.now, |_| 0);
+    assert!(s.app.outbox.is_empty(), "se sigue escribiendo");
+    assert_eq!(s.run(5), 1, "un solo aviso, y a dormir");
+    assert_eq!(s.reply(Ok(suggestions())), Request::Suggest("marea".into()));
+    assert!(quiet(&s));
+    // La primera frase es lo que ya se ha escrito.
+    s.shows(&["Buscar →", "marea baja", "Marea viva — Marea Alta", "Pleamar", "álbum", "La Marea", "artista"]);
+    assert_eq!(s.text().matches("⌕").count(), 3);
+    s.press(KeyCode::Down).press(KeyCode::Enter);
+    assert!(matches!(s.reply(Ok(songs())), Request::Search { query, .. } if &*query == "marea baja"));
+    s.shows(&["Resultados de \"marea baja\""]);
+    // Con Tab se sigue escribiendo desde ahí. Lo que llega tarde ya no le sirve a nadie.
+    s.write("/marea").run(5);
+    let late = s.app.outbox.pop().unwrap();
+    s.write("s");
+    assert!(!s.app.receive(Reply { id: late.id, result: Ok(suggestions()) }));
+    s.hides("Pleamar").run(5);
+    // Sin red no pasa nada: se puede buscar igual.
+    s.reply(Err(Error::Timeout));
+    s.shows(&["mareas", "Buscar →"]).hides("tarda demasiado").press(KeyCode::Esc);
+    assert!(quiet(&s));
+    // Una canción suena, con otras parecidas detrás.
+    s.write("/marea").run(5);
+    s.reply(Ok(suggestions()));
+    s.write("").press(KeyCode::Down).press(KeyCode::Down).press(KeyCode::Enter);
+    assert_eq!((s.plays(), s.queue().len()), ("Marea viva", 1));
+    let similar = Page {
+        items: vec![Item::Heading("Porque".into()), song("Marea viva", 9), song("Ola", 9)],
+        more: Some("1".into()),
+    };
+    assert!(matches!(s.reply(Ok(similar)), Request::ForYou { at: 0, .. }));
+    assert_eq!(s.queue(), ["Marea viva", "Ola"]);
+    assert!(s.app.outbox.is_empty());
+    // Y se puede apagar.
+    let mut s = Screen::with(120, 34, "[search]\nonline = false\n[player]\nsimilar = false");
+    s.reply(Ok(songs()));
+    s.write("/marea");
+    assert!(quiet(&s));
+}
+
+#[test]
+fn play_reads_the_name_and_its_options() {
+    use ytmusic_tui::player::Repeat;
+    let mut s = Screen::with_playlist("Rock en español");
+    s.write(":").write("Play rock r 2").shows(&["Rock en español", "Poner desde la 2 · en bucle →", "r en bucle"]);
+    s.press(KeyCode::Enter).shows(&["Suena Rock en español (4 canciones) · desde la 2 · en bucle", "Repeat: todo"]);
+    assert_eq!((s.plays(), s.app.player.queue.len(), s.app.player.repeat), ("Faro", 4, Repeat::All));
+    // Un punto de la canción y el volumen.
+    s.order("/play ROCK 3 1:30 v20 r1").sound().shows(&["1:30", "Repeat: una"]);
+    assert_eq!((s.plays(), s.app.player.volume), ("夜の電車", 20));
+    // Mezclada, suena entera una vez.
+    s.order("/play rock s r0").shows(&["aleatorio", "Shuffle: sí"]);
+    let mut all = s.queue();
+    all.sort_unstable();
+    assert_eq!(all, ["Corriente", "Faro", "Luz", "夜の電車"]);
+    s.write("s");
+    // A la cola, sin tocar lo que suena.
+    let playing = s.plays().to_owned();
+    s.order("/play rock 4 q").shows(&["Añadida a la cola: Rock en español"]);
+    assert_eq!((s.plays(), s.app.player.queue.len()), (&*playing, 5));
+    s.order("/agregar rock").shows(&["(4 canciones)"]);
+    assert_eq!(s.app.player.queue.len(), 9);
+    // Un número que no está, y lo que no hay: el cuadro sigue abierto y lo dice.
+    s.order("/play rock 7").shows(&["«Rock en español» tiene 4 canciones: no hay una 7", "/play rock 7"]);
+    s.order("/play cola 9").shows(&["Suena La cola (9 canciones)"]);
+    assert_eq!(s.plays(), "Corriente");
+    // Sin nombre, lo que se está viendo; y las listas de siempre.
+    s.go(0).order("/play 2");
+    s.reply(Ok(songs()));
+    s.order("/play 2");
+    assert_eq!(s.plays(), "Faro");
+    s.write("l").order("/play me gusta");
+    assert_eq!(s.queue(), ["Luz"]);
+    s.order("/play recientes 2");
+    assert!(s.app.player.queue.len() > 1);
+}
+
+#[test]
+fn a_playlist_can_be_named_like_an_option() {
+    let mut s = Screen::with_playlist("Mix 2");
+    s.order("/play mix 2 r").shows(&["Suena Mix 2 (4 canciones) · en bucle"]);
+    assert_eq!(s.plays(), "Luz");
+    s.order("/play mix 2 3").shows(&["Suena Mix 2 (4 canciones) · desde la 3"]);
+    // Al completarlo, va entre comillas.
+    s.write(":").write("play mix").press(KeyCode::Tab).shows(&["/play \"Mix 2\""]).write("4").press(KeyCode::Enter);
+    assert_eq!(s.plays(), "Corriente");
+    // Un grupo con un número en el nombre.
+    s.write(":").write("play maroon 5").shows(&["maroon — Buscar la canción", "maroon 5 — Buscar la canción"]);
+    s.press(KeyCode::Esc).write(":").write("play blink 182").shows(&["blink 182 — Buscar", "Poner →"]);
+}
+
+#[test]
+fn play_finds_albums_and_long_playlists_in_youtube_music() {
+    let mut s = Screen::with_songs(120, 34);
+    let many = |from: usize, more: Option<&str>| Page {
+        items: (from..from + 30).map(|i| song(&format!("Canción {i}"), 60)).collect(),
+        more: more.map(Into::into),
+    };
+    s.order("/play album pleamar 35 r").shows(&["Buscando «pleamar»…"]);
+    let found = Page { items: vec![collection(CollectionKind::Album, "Pleamar")], more: None };
+    assert_eq!(s.reply(Ok(found)), Request::Search { query: "pleamar".into(), filter: Filter::Albums });
+    // Si la canción está más abajo, se sigue leyendo hasta ella; lo que falta llega con ella ya sonando.
+    assert_eq!(s.reply(Ok(many(1, Some("a")))), Request::Browse("Pleamar".into()));
+    assert_eq!(s.plays(), "");
+    assert_eq!(s.reply(Ok(many(31, Some("b")))), Request::More { search: false, token: "a".into() });
+    s.shows(&["Suena Pleamar (60 canciones) · desde la 35 · en bucle", "Home"]);
+    assert_eq!((s.plays(), s.app.player.queue.len()), ("Canción 35", 60));
+    s.reply(Ok(many(61, None)));
+    assert_eq!((s.plays(), s.app.player.queue.len()), ("Canción 35", 90));
+    assert!(s.app.outbox.is_empty());
+    // Si mientras tanto se pone otra cosa, lo que falta de la anterior no se mezcla.
+    s.order("/play playlist larga");
+    s.reply(Ok(Page { items: vec![collection(CollectionKind::Playlist, "Larga")], more: None }));
+    s.reply(Ok(many(1, Some("a"))));
+    s.order("/play 1");
+    s.reply(Ok(many(31, None)));
+    assert_eq!(s.queue(), ["Luz", "Faro", "夜の電車", "Corriente"]);
+    // Una canción: el número es el puesto en los resultados. En bucle, solo ella.
+    s.order("/play faro 2 r");
+    assert_eq!(s.reply(Ok(songs())), Request::Search { query: "faro".into(), filter: Filter::Songs });
+    assert_eq!(s.queue(), ["Faro"]);
+    assert!(s.app.outbox.is_empty());
+    s.order("/play nada");
+    s.reply(Ok(Page::default()));
+    s.shows(&["No se ha encontrado nada con «nada»"]);
+    s.order("/play nada");
+    s.reply(Err(Error::Timeout));
+    s.shows(&["tarda demasiado"]);
+    assert_eq!(s.queue(), ["Faro"], "lo que sonaba sigue");
+}
+
+#[test]
+fn every_order_does_what_its_key_does() {
+    let mut s = Screen::on_disk(120, 34, "");
+    s.press(KeyCode::Tab).order("/play").sound().shows(&["Suena Home (4 canciones)"]);
+    s.order("/pausa").shows(&["En pausa"]).order("/PLAY").sound().shows(&["Reproduciendo"]);
+    s.order("/siguiente");
+    assert_eq!(s.plays(), "Faro");
+    s.order("/siguiente 2");
+    assert_eq!(s.plays(), "Corriente");
+    s.order("/siguiente 3").shows(&["En la cola quedan 0 canciones"]).order("/anterior");
+    assert_eq!(s.plays(), "夜の電車");
+    s.order("/cola 2").sound();
+    assert_eq!(s.plays(), "Faro");
+    s.order("/cola 20").shows(&["La cola tiene 4 canciones"]).order("/cola").shows(&["Cola (4)"]).press(KeyCode::Esc);
+    let at = |s: &Screen| s.app.player.position(s.now).as_secs();
+    s.order("/saltar 1:30");
+    assert_eq!(at(&s), 90);
+    s.sound().order("/saltar +20");
+    assert_eq!(at(&s), 110);
+    s.sound().order("/saltar -0:30");
+    assert_eq!(at(&s), 80);
+    s.sound().order("/saltar 99:00");
+    assert_eq!(at(&s), 187, "no pasa del final");
+    s.order("/saltar ya").shows(&["Escribe un punto, como 1:30"]);
+    let volume = |s: &mut Screen, line: &str| {
+        s.order(line);
+        s.app.player.volume
+    };
+    assert_eq!(volume(&mut s, "/volumen 35"), 35);
+    assert_eq!(volume(&mut s, "/vol +10"), 45);
+    assert_eq!(volume(&mut s, "/v -100"), 0);
+    assert_eq!(volume(&mut s, "/volumen 80 %"), 80);
+    s.order("/volumen mucho").shows(&["Escribe un número de 0 a 100"]);
+    s.order("/repetir una").shows(&["Repeat: una"]).order("/repetir no").shows(&["Repeat: no"]);
+    s.order("/r").shows(&["Repeat: todo"]).order("/aleatorio si").shows(&["Shuffle: sí"]);
+    s.order("/aleatorio no").shows(&["Shuffle: no"]).order("/megusta").shows(&["♥ Luz"]);
+    s.order("/nueva Viaje").shows(&["Playlist creada: Viaje"]).order("/guardar viaje").shows(&["Añadida a Viaje"]);
+    s.order("/ir viaje").shows(&["Tu playlist: Viaje"]).order("/ir me gusta").shows(&["Liked Songs ─", "♥ Luz"]);
+    s.order("/tema nord").shows(&["Tema: nord"]).order("/tema").shows(&["Tema: dracula"]);
+    assert!(s.read("config.toml").contains("name = \"dracula\""));
+    s.order("/tema nada").shows(&["Aquí no hay nada que se llame «nada»"]);
+    s.order("/animaciones si").shows(&["Animaciones: sí"]).order("/animaciones no");
+    s.order("/visualizador espejo").order("/ayuda").shows(&["Canción siguiente"]);
+    let config = s.read("config.toml");
+    assert!(config.contains("style = \"mirror\"") && config.contains("enabled = true"), "{config}");
+    s.order("/dibujo estrellas").shows(&["Dibujo que se mueve: stars"]).order("/dibujo no").shows(&["ninguno"]);
+    s.file("fondos/gato.txt", "hola").order("/dibujo gato").shows(&["fondos/gato.txt"]).order("/dibujo no");
+    s.order("/fondo nada.png").shows(&["No está en tu carpeta fondos"]).order("/fondo").shows(&["Imagen del tema"]);
+    s.order("/personalizar volumen").shows(&["Dibujo del volumen"]).order("/portada").hides("Dibujo del volumen");
+    s.order("/buscar album luz");
+    assert_eq!(s.app.outbox.pop().unwrap().request, Request::Search { query: "luz".into(), filter: Filter::Albums });
+    s.order("/cuenta").shows(&["Conectar tu cuenta"]).order("/letra Consolas 14").order("/salir");
+    assert!(s.app.quit);
+}
+
+#[test]
+fn any_option_can_be_set_by_its_name() {
+    let mut s = Screen::on_disk(120, 34, "");
+    s.write(":").write("poner bord").shows(&["layout.borders", "animations.border", "opción"]);
+    s.press(KeyCode::Esc).write(":").write("poner layout.borders ").shows(&["rounded", "double", "tus ocho"]);
+    s.write("double").press(KeyCode::Enter).shows(&["╔", "layout.borders: double"]);
+    s.order("/poner search.width 50").order("/poner keys.search ctrl+f /").order("/poner layout.columns title, artist");
+    s.hides("Duración").shows(&["Ctrl+f  / buscar"]);
+    let config = s.read("config.toml");
+    for text in
+        ["borders = \"double\"", "width = 50", "search = [\"ctrl+f\", \"/\"]", "columns = [\"title\", \"artist\"]"]
+    {
+        assert!(config.contains(text), "falta {text} en:\n{config}");
+    }
+    // Lo que no vale no se guarda, y se dice por qué.
+    s.order("/poner search.width 9").shows(&["search.width: debe estar entre", "40-160"]);
+    s.order("/poner search.width ancho")
+        .shows(&["escribe un número"])
+        .order("/poner nada 3")
+        .shows(&["No hay ninguna opción"]);
+    assert!(s.read("config.toml").contains("width = 50"));
+    // Los colores van al tema, que se crea si hace falta; el fondo, también.
+    s.order("/poner theme.accent #ff8800").shows(&["Se ha creado tu tema «mi-tema»"]);
+    s.order("/poner scene.name stars");
+    let theme = s.read("themes/mi-tema.toml");
+    assert!(theme.contains("accent = \"#ff8800\"") && theme.contains("name = \"stars\""), "{theme}");
+}
+
+#[test]
+fn orders_explain_themselves_and_are_completed() {
+    use ytmusic_tui::command::ORDERS;
+    let mut s = Screen::with_songs(120, 34);
+    s.write(":").shows(&["/play nombre r 2", "/pausa", "/volumen 50"]).write("vol").shows(&["/volumen", "Seguir →"]);
+    s.press(KeyCode::Tab)
+        .shows(&["⌕  /volumen", "a la mitad", "+10 lo sube"])
+        .press(KeyCode::Down)
+        .press(KeyCode::Down);
+    s.press(KeyCode::Down).press(KeyCode::Enter);
+    assert_eq!(s.app.player.volume, 50);
+    s.write(":").write("xyz").shows(&["No hay ninguna orden que empiece por «xyz»"]).press(KeyCode::Enter);
+    s.shows(&["xyz"]).write(" 3").shows(&["No hay ninguna orden que se llame «xyz»"]);
+    // Ninguna se queda sin filas ni rompe nada, se escriba lo que se escriba y quepa lo que quepa.
+    for (width, height) in [(120, 34), (40, 14)] {
+        for order in ORDERS {
+            for rest in ["", " ", &format!(" {}", order.usage), " ¿qué?", " 0", " \"", " 99999999999999999999"] {
+                let mut s = Screen::with_songs(width, height);
+                s.write(":").write(order.name).write(rest).text();
+                for key in [KeyCode::Down, KeyCode::PageDown, KeyCode::Up, KeyCode::Tab, KeyCode::Enter, KeyCode::Enter]
+                {
+                    s.press(key).text();
+                }
+            }
+        }
+    }
 }

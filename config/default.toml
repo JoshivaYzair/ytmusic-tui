@@ -31,8 +31,8 @@ scene = "accent"            # el dibujo que se mueve detrás; admite un degradad
 notice = "accent"           # avisos y pistas sobre los bordes
 
 [layout]
-# De arriba abajo. Quita lo que no quieras ver; "panels" tiene que estar. Sin "search", el buscador
-# aparece solo mientras escribes.
+# De arriba abajo. Quita lo que no quieras ver; "panels" tiene que estar. "search" y "visualizer" son sus
+# sitios: se ven si están encendidos en [search] y [visualizer].
 rows = ["search", "panels", "visualizer", "player"]
 # De izquierda a derecha. Sin "sidebar", la barra lateral se abre con Tab.
 panels = ["sidebar", "content"]
@@ -52,6 +52,11 @@ paused = "‖"
 stopped = "■"
 loading = "…"
 failed = "✖"
+search = "⌕"                # estos cinco, en el buscador: buscar, una canción, una lista, una sección y
+song = "♪"                  # una orden
+list = "≡"
+section = "▸"
+order = "›"
 progress = "━"
 progress_rest = "─"
 progress_head = ""          # el punto por el que va la canción, por ejemplo "●"
@@ -92,7 +97,17 @@ sharp_images = true         # las portadas y la imagen de fondo, con todos sus p
                             # se hacen con caracteres
 for_you = true              # el inicio empieza con canciones parecidas a las que escuchas en este PC
 
+[search]
+# El buscador se abre en el centro con la tecla de buscar. Si lo que escribes empieza por "/" es una orden, como
+# "/play rock r 2"; con "/" salen todas.
+width = 76                  # celdas del cuadro (40-160)
+rows = 10                   # sugerencias que se ven a la vez (3-20)
+online = true               # también las de YouTube Music, cada vez que dejas de escribir un momento
+dim = true                  # apaga lo que queda detrás mientras está abierto
+bar = false                 # además, una barra fija en la pantalla, donde diga "search" en layout.rows
+
 [player]
+similar = true              # detrás de una canción suelta puesta desde el buscador, otras parecidas
 initial_volume = 70         # 0-100
 volume_step = 5
 seek_seconds = 10
@@ -173,6 +188,7 @@ select = "enter"
 back = "esc"
 switch_panel = "tab"
 search = "/"
+command = ":"               # lo mismo, con la "/" de las órdenes ya escrita
 play_pause = "space"
 next = "n"
 previous = "p"

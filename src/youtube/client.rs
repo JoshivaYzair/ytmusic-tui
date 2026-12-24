@@ -16,6 +16,8 @@ const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
 /// Donde están las miniaturas de los vídeos.
 const COVERS: &str = "https://i.ytimg.com/vi/";
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Las sugerencias que tardan más ya no sirven, y harían esperar a la página que se pida después.
+const HURRY: Duration = Duration::from_millis(1500);
 /// Lo que puede tardar el servidor de audio en empezar a responder.
 const ANSWER: Duration = Duration::from_secs(5);
 /// Una página normal ocupa unos 500 KB sin comprimir.
@@ -69,7 +71,8 @@ impl Client {
     /// Una petición a la API; con `like`, las canciones parecidas a esa.
     fn ask(&self, request: &Request, like: Option<&str>) -> Result<Page, Error> {
         let (endpoint, body) = body(request, like, &version(SystemTime::now()));
-        let value = self.post(endpoint, &body, &[("Origin", "https://music.youtube.com")])?;
+        let limit = if matches!(request, Request::Suggest(_)) { HURRY } else { TIMEOUT };
+        let value = self.post(endpoint, &body, &[("Origin", "https://music.youtube.com")], limit)?;
         if let Some(visitor) = value["responseContext"]["visitorData"].as_str() {
             let _ = self.visitor.set(visitor.into());
         }
@@ -86,14 +89,17 @@ impl Client {
             ("X-Goog-Visitor-Id", visitor),
         ];
         let asked = Instant::now();
-        let value = self.post("player", &stream::body(video, visitor), &headers)?;
+        let value = self.post("player", &stream::body(video, visitor), &headers, TIMEOUT)?;
         stream::parse(&value, asked)
     }
 
-    fn post(&self, endpoint: &str, body: &Value, headers: &[(&str, &str)]) -> Result<Value, Error> {
+    fn post(&self, endpoint: &str, body: &Value, headers: &[(&str, &str)], limit: Duration) -> Result<Value, Error> {
         let mut request = self
             .agent
             .post(format!("{}{endpoint}?prettyPrint=false&alt=json", self.api))
+            .config()
+            .timeout_global(Some(limit))
+            .build()
             .header("Content-Type", "application/json");
         for (name, value) in headers.iter().filter(|(_, value)| !value.is_empty()) {
             request = request.header(*name, *value);
@@ -212,6 +218,7 @@ fn body(request: &Request, like: Option<&str>, version: &str) -> (&'static str, 
         }
         Request::Search { query, filter } => ("search", json!({ "query": query, "params": params(*filter) })),
         Request::Browse(id) => ("browse", json!({ "browseId": id })),
+        Request::Suggest(text) => ("music/get_search_suggestions", json!({ "input": text })),
         Request::More { search, token } => {
             (if *search { "search" } else { "browse" }, json!({ "continuation": token }))
         }
@@ -304,6 +311,7 @@ mod tests {
             assert_eq!(first.kind, kind);
             get(Request::Browse(first.id.clone()));
         }
+        get(Request::Suggest("rosal".into()));
         get(Request::home());
         get(Request::explore());
         assert_eq!(client.fetch(&Request::Browse("MPREb_noexiste".into())), Err(Error::NotFound));

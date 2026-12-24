@@ -3,7 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{animated, cover_at, fill, loader, loading, panel, put, row_style, scroll_by};
+use super::{animated, cover_at, fill, keys, loader, loading, panel, put, row_style, scroll_by};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::layout::Column;
@@ -72,6 +72,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         _ => view.title.to_string(),
     };
     let mut inner = panel(area, buf, app, &title, active);
+    if !app.config.search.bar {
+        keys(area, buf, app, title.width() as u16);
+    }
     if let Content::Search { query, tab, lists } = &view.content
         && !query.is_empty()
     {
@@ -266,7 +269,9 @@ fn empty_text(app: &App) -> String {
     let keys = &app.config.keys;
     match &app.view().content {
         Content::Queue => format!("La cola está vacía. Añade canciones con {}.", keys.label(Action::QueueAdd)),
-        Content::Search { query, .. } if query.is_empty() => "Escribe lo que buscas y pulsa Enter.".into(),
+        Content::Search { query, .. } if query.is_empty() => {
+            format!("Pulsa {} y escribe lo que buscas.", keys.label(Action::Search))
+        }
         Content::Search { .. } => "Sin resultados en esta categoría.".into(),
         Content::Own(..) => {
             format!("Esta playlist está vacía. Elige una canción y guárdala aquí con {}.", keys.label(Action::Save))
