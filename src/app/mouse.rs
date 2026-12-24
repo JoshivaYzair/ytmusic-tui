@@ -24,6 +24,9 @@ pub enum Hit {
     Tab(usize),
     /// Una canción de la cola, por su puesto.
     Queue(usize),
+    /// Una línea de la letra, y el resto de su sitio.
+    Verse(usize),
+    Lyrics,
     /// Una fila del cuadro abierto, y uno de sus grupos.
     Item(usize),
     Group(usize),
@@ -110,6 +113,9 @@ impl App {
                 self.remember();
                 true
             }
+            Hit::Verse(line) => self.sing_from(line),
+            // Por si no se pudo pedir.
+            Hit::Lyrics => self.choose_verse(now),
             Hit::Item(row) => self.choose_item(row, now),
             Hit::Group(group) => {
                 let (at, len) = match &self.dialog {
@@ -193,6 +199,9 @@ impl App {
         };
         if matches!(hit, Some(Hit::Progress)) {
             return self.player.track().is_some() && self.act(action, now);
+        }
+        if matches!(hit, Some(Hit::Verse(_) | Hit::Lyrics)) {
+            return self.move_verse(if down { WHEEL as isize } else { -(WHEEL as isize) }, now);
         }
         if self.dialog.is_none() {
             // Se mueve lo que hay debajo, sea o no el panel activo.

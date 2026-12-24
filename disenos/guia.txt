@@ -37,6 +37,7 @@ Las piezas:
     n   el nombre y el artista de lo que suena
     i   la imagen de la portada
     c   la cola: lo que suena y lo que viene después
+    k   karaoke: la letra de lo que suena, que va con la música
     v   las barras de sonido. Si están apagadas (tecla v), no ocupan nada
     b   la barra para buscar
     a   la ayuda: las teclas más usadas
@@ -56,9 +57,9 @@ De cada pieza se puede decir, escribiendo su letra arriba:
     borders     su marco: "rounded", "plain", "thick", "double", "ascii", "none" u ocho caracteres
     title       lo que pone en el marco; "" para que no ponga nada
     background  el color de detrás
-    color       el de las letras, en x, y, z, n y a
+    color       el de las letras, en x, y, z, n y a; en k, el de la línea que suena
     text        lo que dice, en x, y, z. Con \n empieza otra línea
-    align       "left", "center" o "right", en x, y, z, n y a
+    align       "left", "center" o "right", en x, y, z, n, a y k
 
 Y para toda la pantalla:
 
@@ -88,7 +89,11 @@ Lo que se puede leer:
     {volumen}          su dibujo. Con un clic se cambia         {porcentaje}  el número
     {barras}           unas barras pequeñas que siguen a la música
     {puesto}           qué canción de la cola es: 3/25          {despues}  la que viene después
+    {letra}            la línea de la letra que suena           {letra-despues}  la siguiente
     {modo-aleatorio}  {modo-repetir}
+
+La letra se busca en LRCLIB cada vez que cambia la canción, mientras esté en la pantalla: si no la quieres
+siempre, déjala fuera y ábrela con la tecla k.
 
 Los botones, que se pulsan con el ratón (las teclas siguen valiendo):
 
@@ -120,7 +125,7 @@ Las opciones de arriba:
     tags = ["estado"]       estos, dentro de una etiqueta de color
 
 Un color puede ser "#rrggbb", un nombre en inglés ("cyan") o uno del tema, que cambia con él: "accent", "text",
-"dim", "background", "border", "title", "progress"…
+"dim", "background", "border", "title", "progress", "lyrics"…
 
 Los símbolos de los botones se cambian en config.toml, en [symbols]: play, pause, previous, next…
 

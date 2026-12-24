@@ -54,6 +54,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Value(Look::Playing | Look::Loading) => "Cada cuadro, separado por un espacio: ♪ ♫",
                 Naming::Value(Look::Border) => "Una fórmula: p es la vuelta al panel; t, los segundos",
                 Naming::Value(Look::Titles) => "Un número entre 1 y 40",
+                Naming::Value(Look::LyricsOffset) => "Milisegundos por delante; -200, por detrás",
                 Naming::Value(Look::Opacity) => "Un número entre 20 y 100",
                 Naming::Value(Look::Padding) => "Un número entre 0 y 60",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
@@ -82,7 +83,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             let hint = format!("←→: cambiar · {}: elegir · {next}: siguiente grupo", key(Action::Select));
             // Todos miden lo mismo: al pasar de uno a otro no cambia de tamaño.
             let most = Look::GROUPS.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0) as u16;
-            let inner = popup(area, buf, app, (62, most + 2), "Personalizar", &hint);
+            let inner = popup(area, buf, app, (71, most + 2), "Personalizar", &hint);
             tabs(inner, buf, app, group, Look::GROUPS.iter().map(|(name, _)| *name));
             let under = 2.min(inner.height);
             let inner = Rect { y: inner.y + under, height: inner.height - under, ..inner };
@@ -93,8 +94,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
         }
         Dialog::Studio(open) => studio::draw(area, buf, app, open),
         Dialog::Gallery { selected, offset } => gallery(area, buf, app, *selected, offset),
-        // Va en otro sitio de la pantalla.
-        Dialog::Cover => {}
+        // Van en otro sitio de la pantalla.
+        Dialog::Cover | Dialog::Lyrics => {}
         Dialog::Colors { selected, offset } => {
             let rows = PARTS.len();
             let hint = format!("←→: otro · {}: escribirlo · Supr: quitarlo", key(Action::Select));

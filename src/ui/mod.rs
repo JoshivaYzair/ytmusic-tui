@@ -8,6 +8,7 @@ mod cover;
 mod deck;
 mod dialog;
 pub mod loader;
+mod lyrics;
 pub mod margin;
 mod palette;
 mod pieces;
@@ -214,6 +215,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     app.clock.set(Some(now));
     app.room.set(0);
     app.lively.set(false);
+    app.karaoke.seen.set(false);
     app.pictures.cover_sizes.borrow_mut().clear();
     app.pictures.sample_room.set((0, 0));
     app.dialog_area.set(Rect::ZERO);
@@ -285,6 +287,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
             }
             (What::Queue, Some(slot)) => pieces::queue(area, buf, app, slot),
             (What::Cover, Some(slot)) => pieces::cover(area, buf, app, slot),
+            (What::Lyrics, Some(slot)) => lyrics::piece(area, buf, app, now, slot),
             (What::Now, Some(slot)) => pieces::now(area, buf, app, slot),
             (What::Keys, Some(slot)) => pieces::keys(area, buf, app, slot),
             (What::Words, Some(slot)) => pieces::words(area, buf, app, slot),
@@ -312,6 +315,10 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         // Deja a la vista el reproductor.
         (Some(Dialog::Cover), _) => {
             cover::draw(plan.middle, buf, app);
+            None
+        }
+        (Some(Dialog::Lyrics), _) => {
+            lyrics::large(plan.middle, buf, app, now);
             None
         }
         (Some(dialog), _) => dialog::draw(area, buf, app, dialog),

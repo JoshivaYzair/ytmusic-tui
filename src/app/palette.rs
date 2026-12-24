@@ -494,6 +494,9 @@ impl App {
             Kind::Seek => {
                 plain(&[("+30", "30 segundos más allá"), ("-30", "30 segundos atrás"), ("0:00", "al principio")])
             }
+            Kind::Lyrics => {
+                plain(&[("+0,5", "medio segundo antes"), ("-0,5", "medio segundo después"), ("0", "como vino")])
+            }
             Kind::Repeat => {
                 use crate::player::Repeat::{All, Off, One};
                 let all = [

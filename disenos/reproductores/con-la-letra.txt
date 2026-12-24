@@ -1,0 +1,7 @@
+# La línea que suena y la que viene después, siempre a la vista. Va bien con cualquier pantalla.
+buttons = "plain"
+title = " {titulo} · {artista} "
+===
+{>}{letra}{>}
+{>}{letra-despues}{>}
+ {anterior} {play} {siguiente}   {tiempo} {progreso} {total}   {volumen} 

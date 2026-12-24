@@ -16,6 +16,7 @@ use ytmusic_tui::audio::{self, Engine};
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::ground::Ground;
 use ytmusic_tui::library::Library;
+use ytmusic_tui::lyrics;
 use ytmusic_tui::picker;
 use ytmusic_tui::pictures;
 use ytmusic_tui::sixel;
@@ -167,6 +168,7 @@ enum Message {
     Audio(audio::Reply),
     Account(account::Reply),
     Picture(pictures::Reply),
+    Lyrics(lyrics::Reply),
     /// La imagen que se ha elegido en el equipo, si se ha elegido alguna.
     Browsed(io::Result<Option<PathBuf>>),
 }
@@ -190,6 +192,8 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     let mut service: Option<Service> = None;
     // El de las imágenes, también.
     let mut pictures = None;
+    // Y el de las letras.
+    let mut singer = None;
     let images = client.clone();
     let news = tx.clone();
     app.account = account::is_connected(&Google::default());
@@ -295,6 +299,21 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
             };
             jobs.send(wanted).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
+        if let Some(wanted) = app.ask_lyrics() {
+            let jobs = match &mut singer {
+                Some(jobs) => jobs,
+                none => {
+                    let (jobs, inbox) = mpsc::channel();
+                    let news = news.clone();
+                    let work = move || {
+                        lyrics::serve(&lyrics::Client::default(), &inbox, |r| news.send(Message::Lyrics(r)).is_ok());
+                    };
+                    thread::Builder::new().name("letras".into()).stack_size(512 * 1024).spawn(work)?;
+                    none.insert(jobs)
+                }
+            };
+            jobs.send(wanted).map_err(|_| io::ErrorKind::BrokenPipe)?;
+        }
         for job in app.outbox.drain(..) {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
@@ -319,6 +338,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
                 Message::Audio(reply) => app.hear(reply, Instant::now()),
                 Message::Account(reply) => app.hear_account(reply),
                 Message::Picture(reply) => app.picture(reply),
+                Message::Lyrics(reply) => app.sing(reply),
                 Message::Browsed(image) => {
                     match image {
                         Ok(Some(image)) => app.browsed(&image),

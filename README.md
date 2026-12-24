@@ -46,6 +46,8 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | d | Quitar lo seleccionado de la cola, de tu playlist o de la biblioteca; borrar una playlist |
 | e | Cambiar el nombre de una playlist |
 | f | Ver la portada de lo que suena en grande |
+| k | Ver la [letra](#la-letra), que sigue a la canción |
+| , . | Atrasar y adelantar la letra, si no va a la par |
 | v | Mostrar u ocultar el visualizador |
 | t | Cambiar de tema |
 | o | Personalizar: colores, fondo, pantalla, reproductor, volumen, animaciones y ventana |
@@ -119,7 +121,8 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/animaciones sí` | Enciende o apaga las animaciones |
 | `/taller fondos` | Mira, copia, edita y prueba pantallas, reproductores y animaciones |
 | `/crear fondo mi lluvia` | Crea una pantalla, un reproductor o una animación tuya, o una playlist |
-| `/letra Consolas 14` | Cambia la letra y su tamaño, en la ventana propia |
+| `/letra` | Enseña la letra de lo que suena; `/letra +0,5` la adelanta medio segundo |
+| `/fuente Consolas 14` | Cambia el tipo de letra y su tamaño, en la ventana propia |
 | `/portada` | Enseña en grande la portada de lo que suena |
 | `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
 | `/poner layout.borders double` | Cambia cualquier opción de la configuración |
@@ -139,6 +142,31 @@ darlas recibe el texto cada vez que paras.
 Si prefieres la barra de antes, apaga «Buscador en el centro» en el menú: `/` y `:` escriben entonces en la
 barra, sin nada en medio y sin sugerencias, y las órdenes se despliegan pegadas a ella. «Barra fija para buscar»
 elige si se ve siempre, arriba o abajo, o solo mientras escribes.
+
+### La letra
+
+![La letra sigue a la canción](docs/letra.gif)
+
+Con `k` se ve la letra de lo que suena, y sigue a la canción: la línea por la que va está resaltada y siempre a la
+vista. Con `↑` y `↓` se elige otra línea y con `Enter` se salta a ese punto de la canción; con el ratón basta un
+clic. Los controles de la música siguen valiendo.
+
+Viene de [LRCLIB](https://lrclib.net), un servicio abierto y gratis que mantienen sus usuarios y que no pide
+cuenta. YouTube Music [solo da las letras completas con Premium](https://9to5google.com/2026/02/07/youtube-music-lyrics-premium/),
+así que no se usan. Por eso:
+
+- Hay canciones sin letra, y otras que la tienen sin tiempos: se puede leer, pero no sigue a la canción. En cada
+  caso lo dice.
+- Si los tiempos son de otra versión, avisa. Con `.` y `,` la letra se adelanta o se atrasa un cuarto de segundo;
+  vale para esa canción, hasta cerrar la aplicación.
+- Solo se pide mientras se está viendo. A LRCLIB le llega el título, el artista y lo que dura la canción, y
+  nada más. No se guarda en el disco: en memoria quedan las ocho últimas.
+
+En el menú, en «Karaoke», se cambian el sitio de las líneas, el hueco entre ellas, la portada y cuánto se adelantan
+todas: con unos altavoces Bluetooth, que suenan un poco más tarde, viene bien atrasarlas. Los colores están con los
+demás, y el de la línea que suena puede ser un degradado. Para tenerla siempre a la vista hay una pantalla y un
+reproductor «con la letra», y en los [tuyos](#la-pantalla-y-el-reproductor) es la pieza `k` y los campos `{letra}` y
+`{letra-despues}`.
 
 ### Lo que recomienda
 
@@ -256,11 +284,11 @@ fondo, el margen se queda con ella: elige el color de fondo de la terminal en el
 ![Elegir un reproductor y una pantalla, usar los botones y dibujar un reproductor propio](docs/disenos.gif)
 
 En el menú, en «Pantalla», se eligen por separado y se ven al momento. Además de los de siempre, vienen incluidos
-estos reproductores: tarjeta, con botones, centrado, casete y fino.
+estos reproductores: tarjeta, con botones, centrado, casete, fino y con la letra.
 
 ![Los reproductores que vienen incluidos](docs/reproductores.png)
 
-Y estas pantallas: dos columnas, tres columnas, portada grande y mínima. Cada una propone un reproductor, que
+Y estas pantallas: dos columnas, tres columnas, portada grande, mínima y con la letra. Cada una propone un reproductor, que
 luego se puede cambiar por otro.
 
 ![Las pantallas que vienen incluidas](docs/pantallas.png)
@@ -279,7 +307,7 @@ iilllcc
 rrrrrrr
 ```
 
-`l` es la lista, `s` las secciones, `p` tus playlists, `i` la portada, `c` la cola y `r` el reproductor; hay
+`l` es la lista, `s` las secciones, `p` tus playlists, `i` la portada, `c` la cola, `k` la letra y `r` el reproductor; hay
 también barras de sonido, barra para buscar, ayuda, el nombre de lo que suena y textos tuyos. Las letras de cada
 pieza forman un rectángulo, y cada una admite su tamaño, su marco, su título y su color de fondo.
 
@@ -490,6 +518,9 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `app/mouse.rs`: el ratón. Cada dibujo apunta qué se puede pulsar y dónde; un clic hace lo mismo que la tecla.
 - `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
   `app/orders.rs` hace lo que dice cada orden.
+- `lyrics.rs`: las letras. Pregunta a LRCLIB en un hilo que solo existe si se ve alguna, elige la que es de esa
+  grabación y lee sus tiempos. `app/lyrics.rs` sabe por qué línea va, y solo despierta cuando cambia;
+  `ui/lyrics.rs` la dibuja.
 - `window.rs`: la ventana propia, en Windows. `window/settings.rs` añade y quita su perfil en los ajustes de
   Windows Terminal sin tocar nada más, y `picker.rs` abre el selector de archivos.
 - `config.rs`: mezcla los valores por defecto, los del tema y los de la persona, y guarda cada cambio
@@ -502,17 +533,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -581,7 +612,21 @@ Con la 0.13.0, lo que gasta cada diseño mientras suena algo, con portadas níti
 | Portada grande y tarjeta | 1,8 % | 29,1 MB |
 | En pausa, con cualquiera de ellos | 0,00 % | |
 
-La RAM en reposo depende de lo que YouTube ponga en Home: el mismo día, la 0.12.0 ocupaba 22,2 MB.
+La RAM en reposo depende de lo que YouTube ponga en Home: el mismo día, la 0.12.0 ocupaba 22,2 MB, y la 0.14.0, entre
+15,7 y 21,3 MB.
+
+Con la 0.14.0, lo que gasta tener la letra a la vista mientras suena algo:
+
+| | CPU de un núcleo | RAM |
+|---|---:|---:|
+| Sin letra | 1,4 % | 25,7 MB |
+| La letra en grande, con la portada | 1,3 % | 29,1 MB |
+| La pantalla «con la letra» | 1,4 % | 25,5 MB |
+| El reproductor «con la letra» | 1,3 % | 26,0 MB |
+| La letra en grande y las barras a 30 | 2,6 % | 29,4 MB |
+| En pausa, con cualquiera de ellas | 0,00 % | |
+
+Las diferencias de una décima son del propio medidor: seguir la letra no se nota.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

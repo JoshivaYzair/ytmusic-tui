@@ -1,7 +1,7 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::skin::Skin;
 use super::{Hit, animated, cover_at, fill, keys, loader, loading, put, row_style, scroll_by};
@@ -215,15 +215,21 @@ fn status(app: &App, list: &List) -> Option<String> {
     }
 }
 
-/// Parte un texto por espacios en líneas de `width` caracteres.
+/// Parte un texto por espacios en líneas de `width` celdas.
 pub fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest.char_indices().nth(width).map_or(rest.len(), |(i, _)| i);
-        let cut = if end == rest.len() { end } else { rest[..end].rfind(' ').unwrap_or(end).max(1) };
+        // Al menos una letra, aunque no quepa: si no, no acabaría nunca.
+        let least = rest.chars().next()?.len_utf8();
+        let mut used = 0;
+        let mut too_much = |c: char| {
+            used += c.width().unwrap_or(0);
+            used > width
+        };
+        let end = rest.char_indices().find(|(_, c)| too_much(*c)).map_or(rest.len(), |(i, _)| i.max(least));
+        let next_is_space = rest[end..].starts_with(' ');
+        let cut =
+            if end == rest.len() || next_is_space { end } else { rest[..end].rfind(' ').unwrap_or(end).max(least) };
         let line = &rest[..cut];
         rest = rest[cut..].trim_start();
         Some(line)

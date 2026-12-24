@@ -8,7 +8,7 @@ use toml::{Table, Value};
 
 /// Lo que se puede colorear: su nombre en `[theme]`, su nombre en el menú y si admite un degradado.
 /// Las cuatro primeras son colores; las demás pueden usarlas por su nombre.
-pub const PARTS: [(&str, &str, bool); 16] = [
+pub const PARTS: [(&str, &str, bool); 19] = [
     ("background", "Fondo", false),
     ("text", "Texto", false),
     ("dim", "Texto secundario", false),
@@ -23,6 +23,9 @@ pub const PARTS: [(&str, &str, bool); 16] = [
     ("progress_rest", "Resto de la barra", false),
     ("visualizer", "Visualizador", true),
     ("volume", "Volumen", true),
+    ("lyrics", "Letra: la línea que suena", true),
+    ("lyrics_next", "Letra: lo que falta", false),
+    ("lyrics_past", "Letra: lo que ya ha sonado", false),
     ("scene", "Dibujo que se mueve detrás", true),
     ("notice", "Avisos", false),
 ];
@@ -109,6 +112,9 @@ pub struct Theme {
     pub progress_rest: Style,
     pub visualizer: Gradient,
     pub volume: Gradient,
+    lyrics: Gradient,
+    pub lyrics_next: Style,
+    pub lyrics_past: Style,
     pub scene: Gradient,
     /// Avisos y pistas, encima de los bordes.
     pub notice: Style,
@@ -182,6 +188,9 @@ impl Theme {
             progress_rest: one("progress_rest")?,
             visualizer: many("visualizer")?,
             volume: many("volume")?,
+            lyrics: many("lyrics")?,
+            lyrics_next: one("lyrics_next")?,
+            lyrics_past: one("lyrics_past")?,
             scene: many("scene")?,
             notice: one("notice")?,
             samples: parts(|i| many(PARTS[i].0))?,
@@ -211,6 +220,11 @@ impl Theme {
     /// El color principal, para lo que está elegido en un panel que no es el activo.
     pub fn strong(&self) -> Style {
         strong(self.accent)
+    }
+
+    /// La línea de la letra que suena, en un punto de su ancho.
+    pub fn lyrics(&self, place: f32) -> Style {
+        strong(self.lyrics.at(place))
     }
 
     /// El título de un panel; el del activo se marca más.

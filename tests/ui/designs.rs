@@ -9,12 +9,12 @@ use super::*;
 
 impl Screen {
     /// Un gesto del ratón en una celda.
-    fn at(&mut self, kind: MouseEventKind, (column, row): (u16, u16)) -> bool {
+    pub fn at(&mut self, kind: MouseEventKind, (column, row): (u16, u16)) -> bool {
         self.text();
         self.app.mouse(&MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }, self.now)
     }
 
-    fn click(&mut self, at: (u16, u16)) -> &mut Self {
+    pub fn click(&mut self, at: (u16, u16)) -> &mut Self {
         self.at(MouseEventKind::Down(MouseButton::Left), at);
         self.at(MouseEventKind::Up(MouseButton::Left), at);
         self
@@ -22,13 +22,13 @@ impl Screen {
 
     /// Pulsa donde empieza ese texto; el último que haya.
     #[track_caller]
-    fn click_on(&mut self, text: &str) -> &mut Self {
+    pub fn click_on(&mut self, text: &str) -> &mut Self {
         let at = self.find(text);
         self.click(at)
     }
 
     #[track_caller]
-    fn find(&mut self, text: &str) -> (u16, u16) {
+    pub fn find(&mut self, text: &str) -> (u16, u16) {
         let screen = self.text();
         // Cada línea va entre comillas.
         let mut lines = screen.lines().enumerate().collect::<Vec<_>>().into_iter().rev();
@@ -38,7 +38,7 @@ impl Screen {
     }
 
     /// Escribe una orden y la da.
-    fn say(&mut self, order: &str) -> &mut Self {
+    pub fn say(&mut self, order: &str) -> &mut Self {
         self.app.dialog = None;
         self.write(":").write(&order[1..]).press(KeyCode::Enter)
     }
@@ -344,7 +344,7 @@ fn a_screen_is_drawn_by_the_person() {
     assert_eq!(s.terminal.backend().buffer()[(x, y)].bg, Color::Rgb(0x10, 0x20, 0x30));
     // Uno que no está no se pone, y lo que ya no manda lo dice.
     s.row(Look::Screen).press(KeyCode::Left).press(KeyCode::Right).shows(&["mi casa"]);
-    assert_eq!(s.app.config.layout.player.key(), "compact");
+    assert_eq!(s.app.config.layout.player.key(), "slim");
     assert_eq!(s.app.look(Look::Sidebar), "lo dice el diseño");
     s.row(Look::Sidebar).press(KeyCode::Right).shows(&["su sitio lo dice el propio diseño"]);
     s.press(KeyCode::Esc);

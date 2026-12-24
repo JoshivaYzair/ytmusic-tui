@@ -7,6 +7,7 @@ use super::*;
 use crate::art::Kind;
 use crate::config::{colors, quoted};
 use crate::layout::{Borders, Decks, Listed, Loader, Panel, Pick, Row, Screens, Transition, Transitions, file_name};
+use crate::lyrics::Lyrics as Found;
 use crate::scene;
 use crate::theme::{BASIC, PARTS};
 use crate::window::{self, Place};
@@ -43,6 +44,11 @@ pub enum Look {
     VolumeWidth,
     VolumePercent,
     VolumePopup,
+    Lyrics,
+    LyricsAlign,
+    LyricsGap,
+    LyricsCover,
+    LyricsOffset,
     Visualizer,
     Bars,
     BarsHeight,
@@ -104,7 +110,7 @@ impl Moment {
 type Group = (&'static str, &'static [(Look, &'static str)]);
 
 impl Look {
-    pub const GROUPS: [Group; 7] = [
+    pub const GROUPS: [Group; 8] = [
         (
             "Tema",
             &[
@@ -152,6 +158,16 @@ impl Look {
                 (Self::VolumeWidth, "Ancho"),
                 (Self::VolumePercent, "Con número"),
                 (Self::VolumePopup, "En grande al cambiarlo"),
+            ],
+        ),
+        (
+            "Karaoke",
+            &[
+                (Self::Lyrics, "Ver la letra de lo que suena…"),
+                (Self::LyricsAlign, "Dónde van las líneas"),
+                (Self::LyricsGap, "Hueco entre líneas"),
+                (Self::LyricsCover, "Con la portada al lado"),
+                (Self::LyricsOffset, "Todas las letras van"),
             ],
         ),
         (
@@ -247,6 +263,8 @@ const BORDERS: [(&str, &str); 4] = [
     ("p + bass / 2", "con los graves"),
     ("noise(p * 6, t)", "a su aire"),
 ];
+/// Lo que se adelantan o se atrasan todas las letras cada vez, en milisegundos.
+const AHEAD: i32 = 50;
 const OPACITIES: [u8; 7] = [40, 50, 60, 70, 80, 90, 100];
 const PADDINGS: [u16; 6] = [0, 4, 8, 16, 24, 40];
 
@@ -329,6 +347,22 @@ impl App {
             Look::VolumeWidth => format!("{} celdas", self.config.volume.width),
             Look::VolumePercent => yes(self.config.volume.percent),
             Look::VolumePopup => yes(self.config.volume.popup),
+            Look::Lyrics => match self.verses() {
+                Verses::Silence => "no suena nada",
+                Verses::Here(Found::Missing) => "no la hay",
+                Verses::Here(Found::Instrumental) => "es instrumental",
+                Verses::Here(Found::Plain(_)) => "sin tiempos",
+                _ => "",
+            }
+            .into(),
+            Look::LyricsAlign => self.config.lyrics.align.text().into(),
+            Look::LyricsGap => match self.config.lyrics.gap {
+                0 => "ninguno".into(),
+                1 => "1 fila".into(),
+                gap => format!("{gap} filas"),
+            },
+            Look::LyricsCover => yes(self.config.lyrics.cover),
+            Look::LyricsOffset => shift(self.config.lyrics.offset),
             Look::Window => yes(self.config.window.own),
             // Fuera de la ventana propia manda la terminal, diga lo que diga la configuración.
             Look::Font | Look::FontSize if self.place == Place::Terminal => "de la terminal".into(),
@@ -441,6 +475,8 @@ impl App {
                     }
                 }
                 Look::Background => self.open_gallery(),
+                Look::Lyrics if self.player.track().is_none() => self.nothing_plays(),
+                Look::Lyrics => self.open_lyrics(),
                 Look::Studio => self.open_studio(Kind::Transition, None, None),
                 Look::Passing(moment) => self.open_studio(Kind::Transition, Some(moment), None),
                 Look::Scene => self.open_studio(Kind::Scene, None, None),
@@ -462,6 +498,7 @@ impl App {
                 | Look::Loading
                 | Look::Border
                 | Look::Titles
+                | Look::LyricsOffset
                 | Look::Opacity
                 | Look::Padding => self.ask_name(Naming::Value(look), None),
                 _ => self.change(look, true),
@@ -526,7 +563,7 @@ impl App {
                 return;
             }
             Look::Theme => return self.change_theme(forward),
-            Look::Colors | Look::NewTheme | Look::File | Look::Studio => return,
+            Look::Colors | Look::NewTheme | Look::File | Look::Studio | Look::Lyrics => return,
             Look::Ground => {
                 let terminal = self.config.theme.background == Color::Reset;
                 if terminal && !self.config.overrides(GROUND[0]) {
@@ -640,6 +677,15 @@ impl App {
             }
             Look::VolumePercent => toggle("volume", "percent", self.config.volume.percent),
             Look::VolumePopup => toggle("volume", "popup", self.config.volume.popup),
+            Look::LyricsAlign => {
+                set("lyrics", "align", next(&Pick::Known(self.config.lyrics.align), Vec::new(), forward))
+            }
+            Look::LyricsGap => set("lyrics", "gap", near(&[0, 1, 2, 3], self.config.lyrics.gap, forward).to_string()),
+            Look::LyricsCover => toggle("lyrics", "cover", self.config.lyrics.cover),
+            Look::LyricsOffset => {
+                let offset = self.config.lyrics.offset + if forward { AHEAD } else { -AHEAD };
+                set("lyrics", "offset", offset.clamp(-10_000, 10_000).to_string())
+            }
             Look::Animations => toggle("animations", "enabled", self.config.animations.enabled),
             Look::Loader => {
                 let own = self.config.arts(Kind::Loader);
@@ -785,6 +831,7 @@ impl App {
             Look::Loading => self.config.animations.loading.join(" "),
             Look::Border => self.config.animations.border_color.clone(),
             Look::Titles => self.config.animations.titles_speed.to_string(),
+            Look::LyricsOffset => self.config.lyrics.offset.to_string(),
             Look::Opacity => self.config.window.opacity.to_string(),
             Look::Padding => self.config.window.padding.to_string(),
             _ => self.config.font.name.clone(),
@@ -822,6 +869,10 @@ impl App {
             Look::SceneFrames => Setting::new("scene", "fps", number()?),
             Look::VolumeWidth => Setting::new("volume", "width", number()?),
             Look::Duration => Setting::new("transitions", "duration", number()?),
+            Look::LyricsOffset => {
+                let ms = text.parse::<i32>().map_err(|_| "Escribe un número, como -200")?;
+                Setting::new("lyrics", "offset", ms.to_string())
+            }
             Look::Opacity => Setting::new("window", "opacity", number()?),
             Look::Padding => Setting::new("window", "padding", number()?),
             _ => Setting::new("font", "name", quoted(text)),

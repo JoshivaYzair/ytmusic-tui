@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{Hit, cover_in, fill, framed, player, put, scene, volume};
+use super::{Hit, cover_in, fill, framed, lyrics, player, put, scene, volume};
 use crate::app::App;
 use crate::design::deck::{Field, Own, Piece, Shape, share};
 use crate::design::{Align, Deck};
@@ -202,9 +202,13 @@ impl Desk<'_> {
             Field::Progress => Own::Rest,
             Field::Volume => Own::Cells(volume::width(self.app)),
             Field::Bars => Own::Cells(BARS),
-            Field::Title | Field::Artist | Field::Album | Field::About | Field::After => {
-                Own::Soft(self.text(field).width() as u16 + extra)
-            }
+            Field::Title
+            | Field::Artist
+            | Field::Album
+            | Field::About
+            | Field::After
+            | Field::Lyric
+            | Field::NextLyric => Own::Soft(self.text(field).width() as u16 + extra),
             field if field.action().is_some() => Own::Cells(self.width(field)),
             field => Own::Cells(self.text(field).width() as u16 + extra),
         }
@@ -277,7 +281,8 @@ impl Desk<'_> {
             Some(ink) => ink.style(theme),
             None => match field {
                 Field::Title => theme.title(true),
-                Field::Total | Field::Left | Field::Place | Field::After => theme.dim(),
+                Field::Total | Field::Left | Field::Place | Field::After | Field::NextLyric => theme.dim(),
+                Field::Lyric => theme.lyrics(0.0),
                 Field::Icon | Field::Bars => theme.accent(),
                 field if field.action().is_some() => {
                     if self.is_on(field) {
@@ -319,6 +324,12 @@ impl Desk<'_> {
             Field::After => {
                 let next = player.queue.get(player.queue.position() + 1);
                 next.map_or("".into(), |track| format!("{} · {}", track.title, track.artist).into())
+            }
+            Field::Lyric if self.sample => "La línea de la letra que suena".into(),
+            Field::NextLyric if self.sample => "y la que viene después".into(),
+            Field::Lyric | Field::NextLyric => {
+                let now = self.app.clock.get().unwrap_or_else(Instant::now);
+                lyrics::one(self.app, now, field == Field::NextLyric).into()
             }
             Field::ShuffleMode => if player.queue.is_shuffled() { "sí" } else { "no" }.into(),
             Field::RepeatMode => player.repeat.label().into(),

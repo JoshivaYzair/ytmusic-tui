@@ -1,0 +1,202 @@
+//! La letra de lo que suena: la línea por la que va, resaltada y siempre a la vista.
+
+use std::time::Instant;
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use unicode_width::UnicodeWidthStr;
+
+use super::content::wrap;
+use super::dialog::boxed;
+use super::skin::Skin;
+use super::{Hit, cover_in, loading, put};
+use crate::app::{App, Verses, shift};
+use crate::design::map::Slot;
+use crate::design::{Align, Ink};
+use crate::keys::Action;
+use crate::lyrics::Lyrics;
+use crate::model::clock;
+
+/// Lo que se reserva para la portada, en partes del ancho, y desde qué ancho cabe.
+const COVER: u16 = 3;
+const WITH_COVER: u16 = 72;
+/// Con menos líneas a la vista, no se dejan huecos entre ellas.
+const FEW: u16 = 5;
+
+/// En grande, con la portada al lado si cabe.
+pub fn large(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
+    let theme = &app.config.theme;
+    let key = |action| app.config.keys.label(action);
+    let what = match app.verses() {
+        Verses::Here(Lyrics::Timed { .. }) => format!("↑↓ y {}: ir a una línea · ", key(Action::Select)),
+        Verses::Here(Lyrics::Plain(_)) => "↑↓: moverla · ".into(),
+        _ => String::new(),
+    };
+    let hint = format!("{what}{}: cerrar", key(Action::Lyrics));
+    // El reproductor sigue a la vista, y se puede pulsar.
+    app.touch(area, Hit::Close);
+    let size = (area.width.saturating_sub(2), area.height.saturating_sub(2));
+    let inner = boxed(area, buf, app, size, "Letra · LRCLIB", &hint);
+    // Un poco de aire arriba y a los lados.
+    let air = u16::from(inner.height > 8);
+    let mut room =
+        Rect { x: inner.x + 1, y: inner.y + air, width: inner.width.saturating_sub(2), height: inner.height - air };
+    let track = app.player.track().filter(|_| app.config.lyrics.cover && inner.width >= WITH_COVER);
+    if let Some(track) = track {
+        // Debajo de la portada, el título y el artista.
+        let left = Rect { width: inner.width / COVER, height: inner.height.saturating_sub(4), ..room };
+        let (width, height) = app.cover_size(track, (left.width, left.height));
+        let y = inner.y + (inner.height - height).saturating_sub(4) / 2;
+        let place = cover_in(Rect { y, width: left.width, height, ..left }, buf, app);
+        let mut y = place.bottom() + 1;
+        for (text, most, style) in [(&track.title, 2, theme.title(true)), (&track.artist, 1, theme.dim())] {
+            for line in wrap(text, left.width.into()).take(most).filter(|_| width > 0) {
+                if y < inner.bottom() {
+                    let before = Align::Center.before(left.width.saturating_sub(line.width() as u16));
+                    put(buf, left.x + before, y, left.width - before, line, style);
+                    y += 1;
+                }
+            }
+        }
+        room.x += left.width + 2;
+        room.width -= left.width + 2;
+    }
+    verses(room, buf, app, now, (app.config.lyrics.align, None), true);
+}
+
+/// Como una pieza más de la pantalla.
+pub fn piece(area: Rect, buf: &mut Buffer, app: &App, now: Instant, slot: &Slot) {
+    let inner = Skin::of(Some(slot)).panel(area, buf, app, "Letra", false);
+    let room = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
+    verses(room, buf, app, now, (slot.align.unwrap_or(app.config.lyrics.align), slot.color), false);
+}
+
+/// La línea que suena, o por qué no hay ninguna, para el reproductor. `after`, la que viene detrás.
+pub fn one(app: &App, now: Instant, after: bool) -> &str {
+    app.karaoke.seen.set(true);
+    let silence = &*app.config.lyrics.silence;
+    match app.verses() {
+        Verses::Here(Lyrics::Timed { lines, .. }) => {
+            let at = app.verse(now).map(|at| at + usize::from(after)).or(after.then_some(0));
+            at.and_then(|at| lines.get(at)).map_or("", |line| if line.text.is_empty() { silence } else { &line.text })
+        }
+        _ if after => "",
+        Verses::Silence => "",
+        Verses::Searching => loading(app),
+        Verses::Failed(_) => "No se ha podido pedir la letra",
+        Verses::Here(Lyrics::Instrumental) => "Instrumental",
+        Verses::Here(Lyrics::Missing) => "Sin letra",
+        Verses::Here(Lyrics::Plain(_)) => "Letra sin tiempos",
+    }
+}
+
+/// `ink` es el color de la línea que suena, si no es el del tema.
+fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (Align, Option<Ink>), large: bool) {
+    if area.is_empty() {
+        return;
+    }
+    app.karaoke.seen.set(true);
+    let theme = &app.config.theme;
+    app.touch(area, Hit::Lyrics);
+    let say = |buf: &mut Buffer, all: &[String]| {
+        let lines: Vec<&str> = all.iter().flat_map(|text| wrap(text, area.width.into())).collect();
+        let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
+        for (y, line) in (top..area.bottom()).zip(lines) {
+            write(Rect { y, height: 1, ..area }, buf, line, align, |_| theme.dim());
+        }
+    };
+    let key = |action| app.config.keys.label(action);
+    match app.verses() {
+        Verses::Silence => say(buf, &["Nada en reproducción".into()]),
+        Verses::Searching => say(buf, &[format!("{} Buscando la letra…", loading(app))]),
+        Verses::Failed(why) => {
+            let again = if large { key(Action::Select) } else { "Con un clic".into() };
+            say(buf, &[format!("No se ha podido pedir: {why}."), format!("{again}: volver a probar")]);
+        }
+        Verses::Here(Lyrics::Instrumental) => say(buf, &["Es instrumental".into()]),
+        Verses::Here(Lyrics::Missing) => say(buf, &["LRCLIB no tiene la letra de esta canción".into()]),
+        Verses::Here(Lyrics::Plain(lines)) => {
+            // Que no siga a la canción no es un fallo: se dice.
+            let (note, area) = split(area);
+            write(note, buf, "Sin tiempos: esta no puede seguir a la canción", align, |_| theme.notice);
+            let width = usize::from(area.width);
+            let rows = lines.iter().flat_map(|line| wrap(line, width).chain(line.is_empty().then_some("")));
+            let rows: Vec<&str> = rows.collect();
+            let offset = &app.karaoke.offset;
+            offset.set(offset.get().min(rows.len().saturating_sub(area.height.into())));
+            for (y, row) in (area.y..area.bottom()).zip(&rows[offset.get()..]) {
+                write(Rect { y, height: 1, ..area }, buf, row, align, |_| theme.text());
+            }
+        }
+        Verses::Here(Lyrics::Timed { lines, other }) => {
+            let mut area = area;
+            let moved = app.own_ahead();
+            if other.is_some() || moved != 0 {
+                let (note, rest) = split(area);
+                let keys = format!("«{}» y «{}»", key(Action::LyricsLater), key(Action::LyricsSooner));
+                let text = match other {
+                    _ if moved != 0 => format!("La letra va {} ({keys})", shift(moved)),
+                    Some(length) => format!("Tiempos de otra versión, de {}: se ajusta con {keys}", clock(*length)),
+                    None => String::new(),
+                };
+                write(note, buf, &text, align, |_| theme.notice);
+                area = rest;
+            }
+            let (now, chosen) = (app.verse(now), app.chosen_verse(now));
+            let silence = &*app.config.lyrics.silence;
+            let text = |i: usize| if lines[i].text.is_empty() { silence } else { &lines[i].text };
+            let width = usize::from(area.width);
+            let gap = app.config.lyrics.gap;
+            let gap = if area.height < FEW * (gap + 1) { 0 } else { usize::from(gap) };
+            // Casi todas ocupan una fila, y se sabe sin partirlas.
+            let tall = |i: usize| if text(i).len() <= width { 1 } else { wrap(text(i), width).count() } + gap;
+            // La que suena, o la que se está eligiendo, en medio; al principio y al final no sobra sitio.
+            let at = chosen.or(now).unwrap_or(0);
+            let above: usize = (0..at).map(tall).sum();
+            let total = above + (at..lines.len()).map(tall).sum::<usize>() - gap;
+            let height = usize::from(area.height);
+            let middle = (above + (tall(at) - gap) / 2).saturating_sub((height - 1) / 2);
+            let first = middle.min(total.saturating_sub(height));
+            let mut row = 0;
+            for i in 0..lines.len() {
+                let start = row;
+                row += tall(i);
+                if row <= first {
+                    continue;
+                }
+                if start >= first + height {
+                    break;
+                }
+                let pieces =
+                    wrap(text(i), width).enumerate().filter(|(n, _)| (first..first + height).contains(&(start + n)));
+                for (n, line) in pieces {
+                    let place = Rect { y: area.y + (start + n - first) as u16, height: 1, ..area };
+                    write(place, buf, line, align, |part| match i {
+                        _ if chosen == Some(i) => theme.selected,
+                        _ if now == Some(i) => ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme)),
+                        _ if now.is_some_and(|now| i < now) => theme.lyrics_past,
+                        _ => theme.lyrics_next,
+                    });
+                    app.touch(place, Hit::Verse(i));
+                }
+            }
+        }
+    }
+}
+
+/// La última fila, para una nota, y lo que queda encima. Entre las dos, un hueco.
+fn split(area: Rect) -> (Rect, Rect) {
+    let note = Rect { y: area.bottom() - 1, height: 1, ..area };
+    (note, Rect { height: area.height.saturating_sub(2).max(1), ..area })
+}
+
+/// Una fila. El estilo de cada letra depende de por qué parte del ancho va, de 0 a 1.
+fn write(area: Rect, buf: &mut Buffer, text: &str, align: Align, style: impl Fn(f32) -> Style) {
+    let used = (text.width() as u16).min(area.width);
+    let x = area.x + align.before(area.width - used);
+    put(buf, x, area.y, used, text, style(0.0));
+    for i in 0..used {
+        buf[(x + i, area.y)].set_style(style(f32::from(i) / f32::from(used.max(2) - 1)));
+    }
+}

@@ -56,6 +56,7 @@ impl App {
             Kind::Theme if rest.is_empty() => return action(self, Action::Theme),
             Kind::Visualizer if rest.is_empty() => return action(self, Action::Visualizer),
             Kind::Customize if rest.is_empty() => return action(self, Action::Customize),
+            Kind::Lyrics if rest.is_empty() => return action(self, Action::Lyrics),
             Kind::Next => {
                 let queue = &self.player.queue;
                 let left = queue.len().saturating_sub(queue.position() + 1);
@@ -148,6 +149,14 @@ impl App {
                 (None, name) => self.name(name, &Naming::New, None)?,
             },
             Kind::Font => self.font(rest)?,
+            Kind::Lyrics => {
+                let secs = rest.replace(',', ".").parse::<f64>().ok().filter(|secs| secs.is_finite());
+                let why = "Escribe +0,5, -0,5 o 0. El tipo de letra se cambia con /fuente";
+                let ms = secs.ok_or(why)? * 1000.0;
+                // Con signo, a partir de donde esté.
+                let from = if rest.starts_with(['+', '-']) { self.own_ahead() } else { 0 };
+                self.set_ahead(from.saturating_add(ms.round() as i32));
+            }
             Kind::Customize => {
                 let group = Look::GROUPS.iter().find(|(name, _)| likeness(&fold(name), &fold(rest)).is_some());
                 let (_, rows) = group.ok_or("No hay ningún grupo que se llame así")?;
@@ -222,13 +231,13 @@ impl App {
         let (name, last) = rest.rsplit_once(' ').unwrap_or(("", rest));
         let (name, size) = if last.parse::<u16>().is_ok() { (name.trim(), Some(last)) } else { (rest, None) };
         if !name.is_empty() {
-            let name = closest(window::installed(), name).ok_or("Esa letra no está instalada en este PC")?;
+            let name = closest(window::installed(), name).ok_or("Ese tipo de letra no está instalado en este PC")?;
             self.write(Look::Font, &name)?;
         }
         if let Some(size) = size {
             self.write(Look::FontSize, size)?;
         }
-        self.notice = Some(format!("Letra: {}, {}", self.look(Look::Font), self.look(Look::FontSize)));
+        self.notice = Some(format!("Tipo de letra: {}, {}", self.look(Look::Font), self.look(Look::FontSize)));
         Ok(())
     }
 

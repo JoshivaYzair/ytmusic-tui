@@ -25,6 +25,8 @@ use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
 #[path = "ui/designs.rs"]
 mod designs;
+#[path = "ui/lyrics.rs"]
+mod lyrics;
 
 fn song(title: &str, secs: u64) -> Item {
     Item::Track(Arc::new(Track {
@@ -681,7 +683,7 @@ fn colors_changed_in_the_menu_make_a_theme_of_your_own() {
     assert!(s.read("themes/mi-tema.toml").contains("\n# accent = \"#ff8800\""));
     // Las flechas recorren los colores, también los degradados.
     s.press(KeyCode::End);
-    (0..3).for_each(|_| {
+    (0..6).for_each(|_| {
         s.press(KeyCode::Up);
     });
     s.press(KeyCode::Left).press(KeyCode::Left).press(KeyCode::Left).shows(&["#1db954, #fabd2f, #ff5a50"]);
@@ -698,8 +700,8 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
     // Como en la ventana propia: así se puede cambiar todo.
     s.app.place = Place::Own;
     for (look, name) in Look::GROUPS.into_iter().flat_map(|(_, rows)| rows).copied() {
-        // Los colores, el tema nuevo y el archivo no tienen valores que recorrer; la ventana se prueba aparte.
-        if matches!(look, Look::Colors | Look::NewTheme | Look::File | Look::Window) {
+        // Las que abren otra cosa no tienen valores que recorrer; la ventana se prueba aparte.
+        if matches!(look, Look::Colors | Look::NewTheme | Look::File | Look::Lyrics | Look::Window) {
             continue;
         }
         s.row(look);
@@ -714,8 +716,8 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
             let few = seen.len() < 20 || look == Look::Font;
             assert!(!seen.contains(&value) && few, "{name}: {seen:?} y {value}");
             seen.push(value);
-            // La altura no da la vuelta.
-            if look == Look::BarsHeight {
+            // Estas no dan la vuelta.
+            if matches!(look, Look::BarsHeight | Look::LyricsOffset) {
                 s.press(KeyCode::Left);
                 break;
             }

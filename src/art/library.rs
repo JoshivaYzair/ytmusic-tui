@@ -42,6 +42,7 @@ files! {
         "tres-columnas" = "wide",
         "portada-grande" = "cover",
         "minima" = "minimal",
+        "con-la-letra" = "lyrics",
     }
     Player "disenos" "reproductores" {
         "completo" = "full",
@@ -51,6 +52,7 @@ files! {
         "centrado" = "center",
         "fino" = "slim",
         "casete" = "cassette",
+        "con-la-letra" = "lyrics",
     }
     Transition "animaciones" "transiciones" {
         "barrido" = "wipe",

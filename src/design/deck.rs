@@ -40,6 +40,8 @@ fields! {
     Bars "barras" "bars" "unas barras pequeñas que siguen a la música";
     Place "puesto" "place" "qué canción de la cola es: 3/25";
     After "despues" "after" "la canción que viene después";
+    Lyric "letra" "lyric" "la línea de la letra que suena";
+    NextLyric "letra-despues" "next-lyric" "la línea que viene después";
     ShuffleMode "modo-aleatorio" "shuffle-mode" "sí o no";
     RepeatMode "modo-repetir" "repeat-mode" "no, todo o una";
     Previous "anterior" "previous" "botón: la canción anterior";

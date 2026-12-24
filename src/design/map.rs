@@ -9,7 +9,7 @@ use toml::{Table, Value};
 use unicode_width::UnicodeWidthStr;
 
 use super::{Align, Ink, Size, ink, known, parts, text};
-use crate::layout::Borders;
+use crate::layout::{Borders, Listed};
 
 /// Una pieza de la pantalla.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum What {
     Cover,
     /// El título y el artista de lo que suena.
     Now,
+    /// Su letra, que la sigue.
+    Lyrics,
     /// Las teclas más usadas.
     Keys,
     /// Un texto de la persona.
@@ -35,7 +37,7 @@ pub enum What {
 
 impl What {
     /// La letra de cada pieza, y lo que es.
-    pub const ALL: [(char, Self, &str); 14] = [
+    pub const ALL: [(char, Self, &str); 15] = [
         ('l', Self::List, "lista de canciones"),
         ('m', Self::Sidebar, "menú lateral"),
         ('s', Self::Sections, "secciones"),
@@ -46,6 +48,7 @@ impl What {
         ('c', Self::Queue, "cola"),
         ('i', Self::Cover, "imagen de la portada"),
         ('n', Self::Now, "nombre de lo que suena"),
+        ('k', Self::Lyrics, "karaoke: la letra de lo que suena"),
         ('a', Self::Keys, "ayuda: las teclas"),
         ('x', Self::Words, "un texto tuyo"),
         ('y', Self::Words, "otro texto"),
@@ -63,6 +66,7 @@ impl What {
             Self::Sidebar | Self::Sections | Self::Playlists => (12, 3),
             Self::Player => (24, 1),
             Self::Queue | Self::Search | Self::Cover => (8, 3),
+            Self::Lyrics => (16, 3),
             Self::Visualizer | Self::Now | Self::Keys | Self::Words => (1, 1),
         }
     }
@@ -82,7 +86,8 @@ pub struct Slot {
     pub text: Vec<String>,
     pub color: Option<Ink>,
     pub background: Option<Ink>,
-    pub align: Align,
+    /// Sin decir nada, donde vaya cada una.
+    pub align: Option<Align>,
 }
 
 #[derive(Debug, Clone)]
@@ -204,14 +209,12 @@ impl Map {
                     text: text(own, "text")?.map_or(Vec::new(), |text| text.lines().map(String::from).collect()),
                     color: ink(own, "color")?,
                     background: ink(own, "background")?,
-                    align: match text(own, "align")? {
-                        None if what == What::Words => Align::Left,
-                        None => Align::Center,
-                        Some("left") => Align::Left,
-                        Some("center") => Align::Center,
-                        Some("right") => Align::Right,
-                        Some(_) => return Err("align: puede ser left, center o right".into()),
-                    },
+                    align: text(own, "align")?
+                        .map(|name| {
+                            let known = Align::ALL.iter().find(|(_, key, _)| *key == name);
+                            known.map(|(align, ..)| *align).ok_or("align: puede ser left, center o right")
+                        })
+                        .transpose()?,
                 })
             };
             read().map_err(|e| format!("{letter}: {e}"))
@@ -407,7 +410,7 @@ mod tests {
     fn mistakes_are_explained() {
         for (text, expected) in [
             ("===\nssss", "falta la lista"),
-            ("===\nllkk", "ninguna pieza con la letra «k». Hay: l lista de canciones, m menú"),
+            ("===\nllww", "ninguna pieza con la letra «w». Hay: l lista de canciones, m menú"),
             ("===\nllss\nslls", "las letras «l» tienen que formar un solo rectángulo"),
             ("===\nllmmss", "m ya tiene las secciones"),
             ("s = 3\n===\nl", "s: se esperaba { width"),
@@ -415,7 +418,7 @@ mod tests {
             ("s = { width = \"mucho\" }\n===\nls", "s: width: se esperaba un número de celdas"),
             ("l = { borders = \"raro\" }\n===\nl", "l: borde desconocido"),
             ("l = { align = \"arriba\" }\n===\nl", "l: align: puede ser"),
-            ("k = { width = 3 }\n===\nl", "k: no existe. Hay: borders, player"),
+            ("w = { width = 3 }\n===\nl", "w: no existe. Hay: borders, player"),
         ] {
             let error = Map::parse(text).unwrap_err();
             assert!(error.contains(expected), "{text:?} -> {error}");

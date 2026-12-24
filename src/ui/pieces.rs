@@ -8,11 +8,12 @@ use unicode_width::UnicodeWidthStr;
 use super::skin::Skin;
 use super::{Hit, cover_in, player, put};
 use crate::app::App;
+use crate::design::Align;
 use crate::design::map::Slot;
 use crate::keys::Action;
 
 /// Las teclas que se recuerdan, por orden de importancia: donde no caben todas, sobran las últimas.
-const KEYS: [(Action, &str); 10] = [
+const KEYS: [(Action, &str); 11] = [
     (Action::PlayPause, "pausa"),
     (Action::Search, "buscar"),
     (Action::Next, "siguiente"),
@@ -21,6 +22,7 @@ const KEYS: [(Action, &str); 10] = [
     (Action::Help, "ayuda"),
     (Action::Customize, "personalizar"),
     (Action::QueueShow, "cola"),
+    (Action::Lyrics, "letra"),
     (Action::Like, "me gusta"),
     (Action::Quit, "salir"),
 ];
@@ -81,7 +83,7 @@ pub fn now(area: Rect, buf: &mut Buffer, app: &App, slot: &Slot) {
     for (y, (text, style)) in (top..inner.bottom()).zip(&lines) {
         let text = player::sliding(app, text, width);
         let used = (text.width() as u16).min(width);
-        put(buf, inner.x + 1 + slot.align.before(width - used), y, used, &text, *style);
+        put(buf, inner.x + 1 + slot.align.unwrap_or(Align::Center).before(width - used), y, used, &text, *style);
     }
 }
 
@@ -108,7 +110,7 @@ pub fn keys(area: Rect, buf: &mut Buffer, app: &App, slot: &Slot) {
             used += (one.1.width() + 1 + one.2.width()) as u16 + if used > 0 { GAP } else { 0 };
             row.push(one);
         }
-        let mut x = inner.x + 1 + slot.align.before(room - used);
+        let mut x = inner.x + 1 + slot.align.unwrap_or(Align::Center).before(room - used);
         for (action, label, text) in row {
             let (wide, word) = (label.width() as u16, text.width() as u16);
             put(buf, x, y, wide, &label, key);
@@ -126,7 +128,7 @@ pub fn words(area: Rect, buf: &mut Buffer, app: &App, slot: &Slot) {
     let style = slot.color.map_or(theme.text(), |ink| ink.style(theme));
     let width = inner.width.saturating_sub(2);
     // Todas las líneas empiezan en la misma columna: puede ser un dibujo.
-    let left = inner.x + 1 + slot.align.before(width.saturating_sub(slot.widest()));
+    let left = inner.x + 1 + slot.align.unwrap_or_default().before(width.saturating_sub(slot.widest()));
     let top = inner.y + inner.height.saturating_sub(slot.text.len() as u16) / 2;
     for (y, text) in (top..inner.bottom()).zip(&slot.text) {
         put(buf, left, y, width, text, style);

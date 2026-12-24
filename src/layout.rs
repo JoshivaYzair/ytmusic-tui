@@ -6,6 +6,7 @@ use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::art::{self, Border};
+use crate::design::Align;
 use crate::scene;
 
 /// Las piezas de la pantalla, de arriba abajo.
@@ -359,6 +360,8 @@ options! {
         Wide: "wide", "tres columnas";
         Cover: "cover", "portada grande";
         Minimal: "minimal", "mínima";
+        /// La lista y, a la derecha, la letra de lo que suena.
+        Lyrics: "lyrics", "con la letra";
     }
 }
 
@@ -374,6 +377,8 @@ options! {
         Center: "center", "centrado";
         Slim: "slim", "fino";
         Cassette: "cassette", "casete";
+        /// La línea que suena y la que viene después.
+        Lyrics: "lyrics", "con la letra";
     }
 }
 
@@ -489,6 +494,21 @@ pub struct Volume {
     pub filled: String,
     pub empty: String,
     pub popup: bool,
+}
+
+/// La letra de la canción.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lyrics {
+    pub align: Align,
+    /// Filas en blanco entre una línea y la siguiente.
+    pub gap: u16,
+    /// En grande, con la portada al lado.
+    pub cover: bool,
+    /// Los milisegundos que va por delante de la música; negativo, por detrás.
+    pub offset: i32,
+    /// Lo que se ve donde no se canta.
+    pub silence: String,
 }
 
 /// Un dibujo hecho con letras que se mueve detrás de todo.

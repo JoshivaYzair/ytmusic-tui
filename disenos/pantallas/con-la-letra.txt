@@ -1,0 +1,16 @@
+# La lista a la izquierda y, a la derecha, la letra de lo que suena, que va con la música. Sin marcos.
+borders = "none"
+player = "slim"
+
+x = { text = "♪ YouTube Music", color = "accent" }
+l = { width = "45%" }
+n = { height = 3 }
+k = { title = "" }
+===
+xxxxxxxxxx
+llll.nnnnn
+llll.kkkkk
+llll.kkkkk
+llll.kkkkk
+rrrrrrrrrr
+aaaaaaaaaa

@@ -8,6 +8,7 @@
 #   r  el reproductor           n  el nombre de lo que suena
 #   i  la imagen de la portada  c  la cola              v  las barras de sonido
 #   b  el buscador              a  la ayuda: las teclas
+#   k  karaoke: la letra de lo que suena
 #   x, y, z  textos tuyos       .  un hueco
 
 player = "card"           # el reproductor que se pone al elegirla

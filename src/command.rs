@@ -32,6 +32,8 @@ pub enum Kind {
     /// Una animación o una playlist.
     Create,
     Font,
+    /// La letra de la canción.
+    Lyrics,
     Customize,
     Set,
     Account,
@@ -128,8 +130,11 @@ orders! {
         "Crea un diseño o una animación, o una playlist",
         "Primero qué: pantalla, reproductor, transicion, fondo, carga o barras. Después, su nombre. Se abre un archivo que ya hace algo, y cada \
          vez que lo guardas se ve el cambio. Con playlist delante, o sin nada de eso, crea una playlist.";
-    Kind::Font, "letra" ["font", "fuente"], Something "Consolas 14",
-        "Cambia la letra y su tamaño, en la ventana propia", "El nombre, el tamaño o los dos.";
+    Kind::Lyrics, "letra" ["lyrics", "k", "karaoke"], Maybe "+0,5",
+        "Enseña la letra de lo que suena, que sigue a la canción",
+        "Si no va a la par: +0,5 la adelanta medio segundo · -0,5 la atrasa · 0 la deja como vino.";
+    Kind::Font, "fuente" ["font", "tipografia"], Something "Consolas 14",
+        "Cambia el tipo de letra y su tamaño, en la ventana propia", "El nombre, el tamaño o los dos.";
     Kind::Do(Action::FullCover), "portada" ["cover", "f"], Nothing "",
         "Enseña en grande la portada de lo que suena", "";
     Kind::Customize, "personalizar" ["customize", "o", "menu"], Maybe "volumen",

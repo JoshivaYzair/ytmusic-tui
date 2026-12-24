@@ -16,6 +16,7 @@ pub mod image;
 pub mod keys;
 pub mod layout;
 pub mod library;
+pub mod lyrics;
 pub mod model;
 pub mod picker;
 pub mod pictures;

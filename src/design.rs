@@ -10,8 +10,10 @@ use std::fs;
 use std::path::Path;
 
 use ratatui::style::{Color, Style};
+use serde::Deserialize;
 use toml::{Table, Value};
 
+use crate::layout::Listed;
 use crate::theme::{PARTS, Theme};
 pub use deck::Deck;
 pub use map::Map;
@@ -50,12 +52,21 @@ impl Ink {
 }
 
 /// Hacia dónde va lo que no llena su sitio.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Align {
     #[default]
     Left,
     Center,
     Right,
+}
+
+impl Listed for Align {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Self::Left, "left", "a la izquierda"),
+        (Self::Center, "center", "en el centro"),
+        (Self::Right, "right", "a la derecha"),
+    ];
 }
 
 impl Align {

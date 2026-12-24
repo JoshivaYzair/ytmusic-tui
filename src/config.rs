@@ -6,10 +6,11 @@ use std::{env, fs, io};
 
 use serde::Deserialize;
 use toml::{Table, Value};
+use unicode_width::UnicodeWidthStr;
 
 use crate::art::{self, Kind};
 use crate::keys::{Action, Key, KeyMap};
-use crate::layout::{Animations, Bars, Layout, Pick, Scene, Symbols, Transitions, Volume, check_characters};
+use crate::layout::{Animations, Bars, Layout, Lyrics, Pick, Scene, Symbols, Transitions, Volume, check_characters};
 use crate::player::Repeat;
 use crate::scene;
 use crate::theme::{self, BUILT_IN, Theme};
@@ -19,7 +20,7 @@ pub const DEFAULT: &str = include_str!("../config/default.toml");
 /// La carpeta de las imágenes de fondo, junto a la de los temas.
 pub const BACKGROUNDS: &str = "fondos";
 /// Las secciones que puede llevar un tema: todo lo que es aspecto.
-const LOOK: [&str; 11] = [
+const LOOK: [&str; 12] = [
     "theme",
     "layout",
     "symbols",
@@ -27,6 +28,7 @@ const LOOK: [&str; 11] = [
     "transitions",
     "visualizer",
     "volume",
+    "lyrics",
     "background",
     "scene",
     "font",
@@ -47,6 +49,7 @@ struct Raw {
     audio: Audio,
     visualizer: Visualizer,
     volume: Volume,
+    lyrics: Lyrics,
     background: Background,
     scene: Scene,
     window: Window,
@@ -173,6 +176,7 @@ pub struct Config {
     pub audio: Audio,
     pub visualizer: Visualizer,
     pub volume: Volume,
+    pub lyrics: Lyrics,
     pub background: Background,
     pub scene: Scene,
     pub window: Window,
@@ -221,6 +225,7 @@ impl Config {
             audio: raw.audio,
             visualizer: raw.visualizer,
             volume: raw.volume,
+            lyrics: raw.lyrics,
             background: raw.background,
             scene: raw.scene,
             window: raw.window,
@@ -657,6 +662,8 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
         ("scene.strength", (5..=100).contains(&raw.scene.strength), "5-100"),
         ("scene.density", (1..=100).contains(&raw.scene.density), "1-100"),
         ("volume.width", (4..=40).contains(&raw.volume.width), "4-40"),
+        ("lyrics.gap", raw.lyrics.gap <= 3, "0-3"),
+        ("lyrics.offset", (-10_000..=10_000).contains(&raw.lyrics.offset), "-10000 y 10000"),
         ("window.opacity", (20..=100).contains(&raw.window.opacity), "20-100"),
         ("window.padding", raw.window.padding <= 60, "0-60"),
         ("ui.list_covers", raw.ui.list_covers == 0 || (2..=6).contains(&raw.ui.list_covers), "2-6, o ser 0"),
@@ -678,6 +685,9 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
         if !ok {
             return Err(format!("{name}: debe estar entre {range}"));
         }
+    }
+    if raw.lyrics.silence.width() > 10 || raw.lyrics.silence.contains(char::is_control) {
+        return Err("lyrics.silence: puede ocupar diez celdas como mucho".into());
     }
     // Windows no admite nombres más largos.
     if raw.font.name.encode_utf16().count() > 31 || raw.font.name.contains(char::is_control) {

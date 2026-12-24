@@ -4,6 +4,7 @@ mod account;
 mod arts;
 mod gallery;
 mod look;
+mod lyrics;
 mod mouse;
 mod orders;
 mod palette;
@@ -40,6 +41,7 @@ use arts::Arts;
 pub use arts::HEARD;
 pub use gallery::Choose;
 pub use look::{Look, Moment};
+pub use lyrics::{Karaoke, Verses, shift};
 pub use mouse::Hit;
 use orders::Asked;
 pub use palette::{Icon, Offer, Palette, Target};
@@ -52,6 +54,8 @@ const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
 const MAX_TEXT: usize = 100;
 const MAX_PATH: usize = 260;
+/// Líneas de la letra que se pasan de una vez.
+const VERSES: isize = 8;
 /// Lo que se ve el volumen en grande después de cambiarlo.
 const VOLUME_SHOWN: Duration = Duration::from_millis(1200);
 
@@ -252,6 +256,8 @@ pub enum Dialog {
     Studio(Box<Studio>),
     /// La portada de lo que suena, en grande.
     Cover,
+    /// La letra de lo que suena, en grande.
+    Lyrics,
     /// Los colores del tema.
     Colors { selected: usize, offset: Cell<usize> },
     /// Algo que no cabe en un aviso.
@@ -408,6 +414,7 @@ pub struct App {
     /// El visualizador. Apagado no existe: ni memoria ni cálculos.
     pub spectrum: Option<Spectrum>,
     pub pictures: Pictures,
+    pub karaoke: Karaoke,
     /// Barras del visualizador que caben en pantalla; las fija el dibujo.
     pub room: Cell<usize>,
     /// Si en la pantalla se mueve algo; lo dice el dibujo.
@@ -468,6 +475,7 @@ impl App {
             quit: false,
             edit: None,
             pictures: Pictures::default(),
+            karaoke: Karaoke::default(),
             room: Cell::new(0),
             lively: Cell::new(false),
             frame: 0,
@@ -617,23 +625,28 @@ impl App {
                 Some(Action::Up | Action::Down | Action::PageUp | Action::PageDown) => {}
                 Some(Action::First | Action::Last | Action::SwitchPanel) => {}
                 Some(action) => {
-                    self.act(action, now);
-                    // Lo que abre otra cosa la cierra; con lo demás se sigue viendo.
-                    let stays = [
-                        Action::PlayPause,
-                        Action::Next,
-                        Action::Previous,
-                        Action::SeekBack,
-                        Action::SeekForward,
-                        Action::VolumeUp,
-                        Action::VolumeDown,
-                        Action::Shuffle,
-                        Action::Repeat,
-                        Action::Like,
-                        Action::Visualizer,
-                        Action::Theme,
-                    ];
-                    if self.dialog.is_some() || !stays.contains(&action) {
+                    let closes = self.act_behind(action, now);
+                    if closes {
+                        return true;
+                    }
+                }
+                None => {}
+            },
+            Dialog::Lyrics => match action {
+                Some(Action::Back | Action::Lyrics) => return true,
+                Some(Action::Select) => {
+                    self.choose_verse(now);
+                }
+                Some(Action::Up) => _ = self.move_verse(-1, now),
+                Some(Action::Down) => _ = self.move_verse(1, now),
+                Some(Action::PageUp) => _ = self.move_verse(-VERSES, now),
+                Some(Action::PageDown) => _ = self.move_verse(VERSES, now),
+                Some(Action::First) => _ = self.move_verse(isize::MIN, now),
+                Some(Action::Last) => _ = self.move_verse(isize::MAX, now),
+                Some(Action::SwitchPanel) => {}
+                Some(action) => {
+                    let closes = self.act_behind(action, now);
+                    if closes {
                         return true;
                     }
                 }
@@ -677,6 +690,29 @@ impl App {
         true
     }
 
+    /// Hace algo con la portada o la letra en grande, que llega cerrada. Devuelve si se queda así: lo que abre
+    /// otra cosa la cierra; con lo que cambia la música o el aspecto se sigue viendo.
+    fn act_behind(&mut self, action: Action, now: Instant) -> bool {
+        const STAYS: [Action; 14] = [
+            Action::PlayPause,
+            Action::Next,
+            Action::Previous,
+            Action::SeekBack,
+            Action::SeekForward,
+            Action::VolumeUp,
+            Action::VolumeDown,
+            Action::Shuffle,
+            Action::Repeat,
+            Action::Like,
+            Action::LyricsSooner,
+            Action::LyricsLater,
+            Action::Visualizer,
+            Action::Theme,
+        ];
+        self.act(action, now);
+        self.dialog.is_some() || !STAYS.contains(&action)
+    }
+
     pub fn act(&mut self, action: Action, now: Instant) -> bool {
         match action {
             Action::Up => return self.step(|at, _, _| at.saturating_sub(1)),
@@ -692,7 +728,9 @@ impl App {
             Action::Command => self.open_palette("/", now),
             // Sin esto, el atajo parecería no funcionar.
             Action::PlayPause | Action::Next | Action::Previous if self.player.queue.is_empty() => self.nothing_plays(),
-            Action::SeekBack | Action::SeekForward | Action::FullCover if self.player.track().is_none() => {
+            Action::SeekBack | Action::SeekForward | Action::FullCover | Action::Lyrics
+                if self.player.track().is_none() =>
+            {
                 self.nothing_plays();
             }
             Action::PlayPause => self.player.toggle(now),
@@ -720,6 +758,9 @@ impl App {
             Action::Save => self.save(),
             Action::Rename => self.rename(),
             Action::FullCover => self.dialog = Some(Dialog::Cover),
+            Action::Lyrics => self.open_lyrics(),
+            Action::LyricsSooner => self.shift_lyrics(true),
+            Action::LyricsLater => self.shift_lyrics(false),
             Action::Visualizer => self.toggle_spectrum(),
             Action::Theme => self.change_theme(true),
             Action::Customize => self.customize(),
@@ -769,6 +810,7 @@ impl App {
             self.next_transition(now),
             self.next_studio(now),
             self.next_question(now),
+            self.next_verse(now),
             volume,
         ];
         all.into_iter().flatten().min()

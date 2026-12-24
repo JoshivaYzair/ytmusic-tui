@@ -27,6 +27,9 @@ progress = "accent"         # admite un degradado
 progress_rest = "dim"
 visualizer = "accent"       # admite un degradado, de abajo arriba
 volume = "accent"           # admite un degradado: ["#a3be8c", "#fabd2f", "#ff5a50"], de poco a mucho
+lyrics = "accent"           # la línea de la letra que suena; admite un degradado, de un lado a otro
+lyrics_next = "text"        # las que faltan
+lyrics_past = "dim"         # las que ya han sonado
 scene = "accent"            # el dibujo que se mueve detrás; admite un degradado
 notice = "accent"           # avisos y pistas sobre los bordes
 
@@ -38,11 +41,12 @@ rows = ["search", "panels", "visualizer", "player"]
 panels = ["sidebar", "content"]
 sidebar_width = 0           # en celdas (12-80); con 0 depende del ancho de la ventana
 # El plano de la pantalla: "classic" es el de rows y panels; los demás, "columns" (dos columnas), "wide" (tres),
-# "cover" (portada grande) y "minimal" (mínima), llevan sus piezas en su sitio. O un archivo tuyo, como
-# pantallas/la-mia.txt. Se hacen y se prueban en el taller: tecla o, Pantalla.
+# "cover" (portada grande), "minimal" (mínima) y "lyrics" (con la letra), llevan sus piezas en su sitio. O un
+# archivo tuyo, como pantallas/la-mia.txt. Se hacen y se prueban en el taller: tecla o, Pantalla.
 screen = "classic"
 # El reproductor: "full" (completo), "compact" (una línea), "card" (tarjeta), "buttons" (con botones), "center"
-# (centrado), "slim" (fino), "cassette" (casete) o un archivo tuyo, como reproductores/el-mio.txt.
+# (centrado), "slim" (fino), "cassette" (casete), "lyrics" (con la letra) o un archivo tuyo, como
+# reproductores/el-mio.txt.
 player = "full"
 # "rounded", "plain", "thick", "double", "ascii", "none" o tus ocho caracteres, desde arriba a la
 # izquierda en el sentido de las agujas del reloj: "╭─╮│╯─╰│"
@@ -167,6 +171,16 @@ filled = ""                 # tus caracteres para lo que suena y lo que falta: "
 empty = ""                  # reparten: "░▒▓█". Vacío, los de cada estilo
 popup = true                # en grande, un momento, al cambiarlo
 
+[lyrics]
+# La letra de lo que suena, que va con la música: tecla k. Es de LRCLIB (lrclib.net), un servicio abierto y gratis.
+# Solo se pide mientras se está viendo, y para encontrarla se le manda el título, el artista y lo que dura.
+align = "center"            # "left", "center" o "right"
+gap = 1                     # filas en blanco entre una línea y la siguiente (0-3)
+cover = true                # en grande, con la portada al lado si cabe
+offset = 0                  # milisegundos que va por delante de la música (-10000 a 10000). Con unos altavoces
+                            # Bluetooth, que suenan más tarde, un número negativo, como -200
+silence = "♪"               # lo que se ve donde no se canta
+
 [background]
 # Una imagen detrás de todo: JPG, PNG o GIF. Con ruta completa ('C:\Imágenes\gato.gif', entre comillas
 # simples) o de la carpeta "fondos", junto a este archivo: "fondos/gato.gif". La que eliges desde la aplicación
@@ -235,6 +249,9 @@ queue_show = "c"
 save = "g"
 rename = "e"
 full_cover = "f"
+lyrics = "k"                # la letra; con estas dos, si no va a la par, se adelanta o se atrasa
+lyrics_sooner = "."
+lyrics_later = ","
 visualizer = "v"
 theme = "t"
 customize = "o"
