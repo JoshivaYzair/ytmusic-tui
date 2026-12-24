@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::lyrics::{Lyrics, Reply, Wanted};
+use crate::lyrics::{Lyrics, Reply, Wanted, together};
 
 /// Letras que se guardan en memoria: cada una ocupa unos pocos KB.
 const MAX_KNOWN: usize = 8;
@@ -154,8 +154,13 @@ impl App {
     pub(super) fn move_verse(&mut self, by: isize, now: Instant) -> bool {
         let to = match self.lyrics() {
             Some(Lyrics::Timed { lines, .. }) => {
-                let from = self.chosen_verse(now).or(self.verse(now)).unwrap_or(0);
-                from.saturating_add_signed(by).min(lines.len() - 1)
+                let mut to = self.chosen_verse(now).or(self.verse(now)).unwrap_or(0);
+                // Las que se cantan a la vez cuentan como una. Inicio y Fin piden pasar muchas más de las que hay.
+                for _ in 0..by.unsigned_abs().min(lines.len()) {
+                    let same = together(lines, to);
+                    to = if by < 0 { same.start.saturating_sub(1) } else { same.end.min(lines.len() - 1) };
+                }
+                to
             }
             Some(Lyrics::Plain(_)) => {
                 let offset = &self.karaoke.offset;

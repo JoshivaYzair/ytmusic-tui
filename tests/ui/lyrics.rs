@@ -275,3 +275,33 @@ fn every_size_has_room_for_the_lyrics() {
         }
     }
 }
+
+#[test]
+fn lines_sung_at_the_same_time_go_together() {
+    // Con el alfabeto de cada idioma y, debajo, cómo se lee.
+    let line = |at, text: &str| Line { at, text: text.into() };
+    let lines = vec![
+        line(0, "光"),
+        line(0, "hikari"),
+        line(10_000, "海"),
+        line(10_000, "umi"),
+        line(20_000, "空"),
+        line(20_000, "sora"),
+    ];
+    let config = format!("{COLORS}[layout]\nplayer = \"lyrics\"\n");
+    let mut s = Screen::playing(100, 24, &config);
+    s.write("k").lyrics(Ok(Lyrics::Timed { lines, other: None }));
+    s.wait(12).text();
+    assert_eq!((s.ink("hikari"), s.ink("umi"), s.ink("sora")), (Color::Gray, Color::Red, Color::Blue));
+    // Sin hueco entre las dos, y con hueco hasta las siguientes.
+    let (hikari, umi, sora) = (s.find("hikari").1, s.find("umi").1, s.find("sora").1);
+    assert_eq!((umi, sora), (hikari + 3, umi + 3));
+    assert_eq!(s.app.next_update(s.now).map(|wait| wait.as_secs() < 8), Some(true));
+    // Las flechas pasan a las siguientes, no a la de al lado.
+    s.press(KeyCode::Down).press(KeyCode::Enter);
+    assert_eq!(s.secs(), 20.0);
+    s.press(KeyCode::Up).press(KeyCode::Up).press(KeyCode::Enter);
+    assert_eq!(s.secs(), 0.0);
+    // En el reproductor va la primera, y después la siguiente.
+    s.write("k").wait(1).shows(&["光", "海"]).hides("hikari");
+}

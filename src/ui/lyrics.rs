@@ -15,7 +15,7 @@ use crate::app::{App, Verses, shift};
 use crate::design::map::Slot;
 use crate::design::{Align, Ink};
 use crate::keys::Action;
-use crate::lyrics::Lyrics;
+use crate::lyrics::{Lyrics, together};
 use crate::model::clock;
 
 /// Lo que se reserva para la portada, en partes del ancho, y desde qué ancho cabe.
@@ -78,7 +78,8 @@ pub fn one(app: &App, now: Instant, after: bool) -> &str {
     let silence = &*app.config.lyrics.silence;
     match app.verses() {
         Verses::Here(Lyrics::Timed { lines, .. }) => {
-            let at = app.verse(now).map(|at| at + usize::from(after)).or(after.then_some(0));
+            let same = app.verse(now).map(|at| together(lines, at));
+            let at = same.map(|same| if after { same.end } else { same.start }).or(after.then_some(0));
             at.and_then(|at| lines.get(at)).map_or("", |line| if line.text.is_empty() { silence } else { &line.text })
         }
         _ if after => "",
@@ -143,20 +144,24 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
                 write(note, buf, &text, align, |_| theme.notice);
                 area = rest;
             }
-            let (now, chosen) = (app.verse(now), app.chosen_verse(now));
+            let same = |line| together(lines, line);
+            let (now, chosen) = (app.verse(now).map(same), app.chosen_verse(now).map(same));
             let silence = &*app.config.lyrics.silence;
             let text = |i: usize| if lines[i].text.is_empty() { silence } else { &lines[i].text };
             let width = usize::from(area.width);
             let gap = app.config.lyrics.gap;
             let gap = if area.height < FEW * (gap + 1) { 0 } else { usize::from(gap) };
-            // Casi todas ocupan una fila, y se sabe sin partirlas.
-            let tall = |i: usize| if text(i).len() <= width { 1 } else { wrap(text(i), width).count() } + gap;
+            // Casi todas ocupan una fila, y se sabe sin partirlas. Entre las que van a la vez no hay hueco.
+            let rows = |i: usize| if text(i).len() <= width { 1 } else { wrap(text(i), width).count() };
+            let last = |i: usize| lines.get(i + 1).is_none_or(|next| next.at != lines[i].at);
+            let tall = |i: usize| rows(i) + if last(i) { gap } else { 0 };
             // La que suena, o la que se está eligiendo, en medio; al principio y al final no sobra sitio.
-            let at = chosen.or(now).unwrap_or(0);
-            let above: usize = (0..at).map(tall).sum();
-            let total = above + (at..lines.len()).map(tall).sum::<usize>() - gap;
+            let at = chosen.clone().or(now.clone()).unwrap_or(0..1);
+            let above: usize = (0..at.start).map(tall).sum();
+            let here: usize = at.clone().map(rows).sum();
+            let total = above + (at.start..lines.len()).map(tall).sum::<usize>() - gap;
             let height = usize::from(area.height);
-            let middle = (above + (tall(at) - gap) / 2).saturating_sub((height - 1) / 2);
+            let middle = (above + here / 2).saturating_sub((height - 1) / 2);
             let first = middle.min(total.saturating_sub(height));
             let mut row = 0;
             for i in 0..lines.len() {
@@ -173,9 +178,11 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
                 for (n, line) in pieces {
                     let place = Rect { y: area.y + (start + n - first) as u16, height: 1, ..area };
                     write(place, buf, line, align, |part| match i {
-                        _ if chosen == Some(i) => theme.selected,
-                        _ if now == Some(i) => ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme)),
-                        _ if now.is_some_and(|now| i < now) => theme.lyrics_past,
+                        _ if chosen.as_ref().is_some_and(|chosen| chosen.contains(&i)) => theme.selected,
+                        _ if now.as_ref().is_some_and(|now| now.contains(&i)) => {
+                            ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme))
+                        }
+                        _ if now.as_ref().is_some_and(|now| i < now.start) => theme.lyrics_past,
                         _ => theme.lyrics_next,
                     });
                     app.touch(place, Hit::Verse(i));

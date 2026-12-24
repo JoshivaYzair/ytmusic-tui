@@ -157,6 +157,7 @@ así que no se usan. Por eso:
 
 - Hay canciones sin letra, y otras que la tienen sin tiempos: se puede leer, pero no sigue a la canción. En cada
   caso lo dice.
+- Algunas traen cada línea dos veces, como el japonés y debajo cómo se lee: las dos se resaltan a la vez.
 - Si los tiempos son de otra versión, avisa. Con `.` y `,` la letra se adelanta o se atrasa un cuarto de segundo;
   vale para esa canción, hasta cerrar la aplicación.
 - Solo se pide mientras se está viendo. A LRCLIB le llega el título, el artista y lo que dura la canción, y

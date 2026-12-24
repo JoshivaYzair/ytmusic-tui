@@ -3,6 +3,7 @@
 //!
 //! LRCLIB da las letras en formato LRC: cada línea, con el momento en el que empieza.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -56,6 +57,14 @@ impl Lyrics {
         let Self::Timed { lines, .. } = self else { return None };
         lines.partition_point(|line| i64::from(line.at) <= at).checked_sub(1)
     }
+}
+
+/// Las líneas que se cantan a la vez que `line`: algunas letras traen debajo de cada una cómo se lee o qué significa.
+pub fn together(lines: &[Line], line: usize) -> Range<usize> {
+    let at = lines[line].at;
+    let start = lines[..line].iter().rposition(|other| other.at != at).map_or(0, |other| other + 1);
+    let end = lines[line..].iter().position(|other| other.at != at).map_or(lines.len(), |len| line + len);
+    start..end
 }
 
 /// La canción de la que se quiere la letra, y lo que dura.
@@ -637,5 +646,46 @@ mod tests {
         assert_eq!(pick(&all), Some(Lyrics::Instrumental));
         all.push(found("Luz", "ana", 201.5, timed, None));
         assert_eq!(pick(&all), Some(Lyrics::Timed { lines: a_b, other: None }));
+    }
+
+    /// Contra los servicios reales, con lo que YouTube Music da: `cargo test -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "necesita Internet"]
+    fn live() {
+        use crate::model::Item;
+        use crate::youtube::{self, Filter, Request};
+        let (youtube, client) = (youtube::Client::default(), Client::default());
+        let tracks = |request| {
+            let items = youtube.fetch(&request).unwrap().items.into_iter();
+            items.filter_map(|item| if let Item::Track(track) = item { Some(track) } else { None }).collect::<Vec<_>>()
+        };
+        let mut all = Vec::new();
+        for query in [
+            "rosalia despecha",
+            "bohemian rhapsody queen",
+            "de musica ligera soda stereo",
+            "idol yoasobi",
+            "ella baila sola peso pluma",
+            "eres cafe tacvba",
+        ] {
+            all.extend(tracks(Request::Search { query: query.into(), filter: Filter::Songs }).into_iter().take(1));
+        }
+        // Entre las recomendadas hay vídeos: su título y su artista no vienen tan limpios.
+        let videos = Request::ForYou { seeds: all.clone().into(), at: 0 };
+        all.extend(tracks(videos).into_iter().filter(|track| track.album.is_empty()).take(10));
+        let mut following = 0;
+        for track in &all {
+            let lyrics = client.find(&Wanted { length: track.duration, track: track.clone() }).unwrap();
+            let what = match &lyrics {
+                Lyrics::Timed { lines, other } => {
+                    following += 1;
+                    format!("{} líneas, la primera a los {} ms, de otra: {other:?}", lines.len(), lines[0].at)
+                }
+                Lyrics::Plain(lines) => format!("{} líneas sin tiempos", lines.len()),
+                other => format!("{other:?}"),
+            };
+            println!("{} | {} | {} | {:?}: {what}", track.title, track.artist, track.album, track.duration);
+        }
+        assert!(following * 2 > all.len(), "{following} de {}", all.len());
     }
 }
