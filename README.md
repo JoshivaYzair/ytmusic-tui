@@ -54,6 +54,8 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | o | Personalizar: colores, fondo, pantalla, secciones, reproductor, volumen, animaciones y ventana |
 | ? / q | Ayuda / salir |
 
+Son las que vienen puestas: cualquiera se puede [cambiar](#cambiar-las-teclas).
+
 Mientras el buscador está abierto, las letras son texto: Esc lo cierra y los atajos vuelven a funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
 abierta también se pueden usar.
 
@@ -131,6 +133,7 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/quitar` | Quita lo que está elegido en la lista |
 | `/renombrar` | Cambia el nombre de tu playlist |
 | `/cuenta` | Conecta tu cuenta de YouTube, o abre lo que tiene |
+| `/teclas` | Cambia las teclas |
 | `/ayuda` | Enseña los atajos de teclado |
 | `/salir` | Cierra YouTube Music |
 
@@ -144,6 +147,25 @@ darlas recibe el texto cada vez que paras.
 Si prefieres la barra de antes, apaga «Buscador en el centro» en el menú: `/` y `:` escriben entonces en la
 barra, sin nada en medio y sin sugerencias, y las órdenes se despliegan pegadas a ella. «Barra fija para buscar»
 elige si se ve siempre, arriba o abajo, o solo mientras escribes.
+
+### Cambiar las teclas
+
+![Cambiar una tecla y darle una orden a otra](docs/teclas.png)
+
+Con `?` y `Enter`, con `/teclas` o en el menú, en «Cambiar las teclas…», sale todo lo que hace la aplicación, en
+grupos (`Tab` pasa al siguiente). `Enter` sobre lo que quieras y pulsas la tecla nueva: ya está cambiada y guardada.
+Puede llevar `Ctrl`, `Alt` o `Mayús`.
+
+- `+` le añade otra tecla sin quitarle la que tenía, y `Supr` le devuelve la de siempre.
+- Si la tecla ya hacía otra cosa, dice cuál y pregunta antes de quitársela.
+- En «Tuyas», una tecla puede dar cualquier [orden](#buscar-y-dar-órdenes): `F5` para `/play rock r`, `Ctrl+N` para
+  `/tema nord`…
+- «Dejar todas las teclas como venían…», al final de «Tuyas», lo deshace todo menos esas órdenes.
+
+Un `•` marca las que has cambiado. En la configuración están en `[keys]` y `[shortcuts]`. Pongas lo que pongas, dentro
+de un cuadro las flechas, `Enter`, `Esc` y `Tab` sirven para moverse, y `Ctrl+C` cierra la aplicación si no le das otra
+cosa que hacer. Algunas teclas se las queda la terminal y no llegan nunca: en Windows Terminal, por ejemplo,
+`Ctrl+Mayús+T`, que abre una pestaña. Si pulsas una y no pasa nada, es eso.
 
 ### La letra
 
@@ -408,14 +430,13 @@ los caracteres. Al cambiarlo se ve un momento en grande. El color, que puede ser
 
 Con `v` aparecen las barras de frecuencias de lo que suena, de graves a agudos, como en
 [cava](https://github.com/karlstav/cava). En `[visualizer]` se cambian su forma (`bars`, `mirror`,
-`leds`, `line`), su altura, el ancho y la separación de las barras y los fotogramas por segundo, de 5 a
-240. Mientras suena algo, el menú dice cuántos salen de verdad. La terminal no enseña más de los que da
-la pantalla, y cada uno gasta: con 30 fotogramas, un 2,5 % de un núcleo; con 60, un 4,2 %; con 144, un
-5,7 %, y con 240, un 8,7 %.
+`leds`, `line`), su altura, el ancho y la separación de las barras.
 
 ### Animaciones
 
 ![Volumen, portada en grande y cambios de sección, de cuadro y de tema](docs/animaciones.gif)
+
+![Un fondo que se desliza y la fila elegida pasando de una canción a otra](docs/fluidez.gif)
 
 Están apagadas por defecto: se encienden en el menú o con `enabled = true` en `[animations]`. Entonces hay:
 
@@ -431,6 +452,13 @@ Están apagadas por defecto: se encienden en el menú o con `enabled = true` en 
 Detrás de todo puede moverse un dibujo hecho con letras: lluvia de código, lluvia, nieve, estrellas, un viaje
 espacial, olas, fuego, plasma, burbujas o notas. Se elige en «Dibujo que se mueve», y en `[scene]` se cambian
 cuánto se nota, cuánto hay, la velocidad y sus letras. También vale uno tuyo.
+
+Todo va a los mismos fotogramas por segundo, 60 si no dices otra cosa: es `fps` en `[ui]`, de 10 a 240, o «Fotogramas
+por segundo de todo» en el menú, que dice además cuántos salen de verdad. Si tu pantalla es de 120 o de 144, ponlo
+igual; con más de los que da la pantalla no se nota nada y se gasta más. Los dibujos de detrás pasan de una letra a la
+siguiente poco a poco, y también la fila elegida, los colores, la barra de progreso al saltar a otro punto y la letra de
+la canción; esto último se apaga con `smooth = false`. Cada dibujo se manda a la terminal entero y de una vez, para que
+no se vea a medio pintar.
 
 Todo se mueve solo mientras algo suena, carga o cambia: en pausa no gasta nada. La excepción es «Se mueve
 también sin música», que hay que pedir.
@@ -578,6 +606,12 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
   `ui/studio.rs`: el taller. Las incluidas están en `animaciones/`.
 - `design/`: las pantallas (`map.rs`) y los reproductores (`deck.rs`), leídos una sola vez de sus archivos.
   `ui/deck.rs` y `ui/pieces.rs` los dibujan. Los incluidos están en `disenos/`.
+- `app/beat.rs`: el reloj. Todo lo que se mueve va al mismo paso, y solo hay un siguiente paso si el último dibujo tenía
+  algo en marcha: por eso en pausa no despierta. `ui/glow.rs` lleva los colores de uno a otro, y `shades.rs` los mezcla
+  con los de la terminal, que se le preguntan al empezar.
+- `output.rs`: junta cada dibujo y lo manda de una vez, entre dos marcas que le dicen a la terminal que lo enseñe entero
+  (Windows Terminal, desde la 1.24).
+- `app/keyboard.rs` y `ui/keyboard.rs`: el cuadro para cambiar las teclas.
 - `app/mouse.rs`: el ratón. Cada dibujo apunta qué se puede pulsar y dónde; un clic hace lo mismo que la tecla.
 - `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
   `app/orders.rs` hace lo que dice cada orden.
@@ -596,17 +630,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | 0.15.0 | 0.16.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 21,3 MB | 21,6 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | 25,6 MB | 26,0 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | 1,5 % | 1,4 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | 4,1 ms | 3,6 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | 453 ms | 443 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | 4103 / 4011 KB | 4315 / 4216 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | 0.15.0 | 0.16.0 | 0.17.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 21,3 MB | 21,6 MB | 20,1 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | 25,6 MB | 26,0 MB | 25,8 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | 1,5 % | 1,4 % | 1,6 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | 4,1 ms | 3,6 ms | 3,8 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | 453 ms | 443 ms | 484 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | 4103 / 4011 KB | 4315 / 4216 KB | 4404 / 4300 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -705,6 +739,26 @@ Con la 0.16.0, lo que gastan las secciones a tu manera mientras suena algo, con 
 | El tema de ejemplo «cabina» | 1,3 % | 27,7 MB |
 | Seis secciones con su fondo y su borde | 1,5 % | 26,0 MB |
 | En pausa, con cualquiera de ellas | 0,00 % | |
+
+Con la 0.17.0, los fotogramas que salen de verdad mientras suena algo, contados en la terminal:
+
+| | Fotogramas por segundo | El hueco más largo de cada 20 | CPU de un núcleo | A la terminal |
+|---|---:|---:|---:|---:|
+| Sin animaciones | 1 | | 1,6 % | 0,1 KB/s |
+| Con animaciones, sin dibujo detrás | 16 | | 2,0 % | 1,5 KB/s |
+| Nieve | 60,0 | 17,2 ms | 5,2 % | 49 KB/s |
+| Lluvia de código | 60,0 | 17,9 ms | 5,6 % | 211 KB/s |
+| Plasma, el que más calcula | 60,0 | 17,4 ms | 6,6 % | 173 KB/s |
+| Fuego, el que más escribe | 60,2 | 17,4 ms | 6,0 % | 658 KB/s |
+| Barras de sonido | 60,0 | 16,9 ms | 4,6 % | 9 KB/s |
+| Lluvia de código y barras | 60,2 | 17,0 ms | 5,6 % | 220 KB/s |
+| Lluvia de código a 144 | 144,2 | 7,1 ms | 7,0 % | 260 KB/s |
+| Lluvia de código y barras a 240 | 239,2 | 4,4 ms | 12,0 % | 309 KB/s |
+| En pausa, con todo encendido | 0 | | 0,00 % | 0 |
+
+En la 0.16.0, la lluvia de código iba a 22 por segundo con un 2,6 % de un núcleo, y con las barras a 60 salían 105
+dibujos por segundo, a destiempo, con un 8,0 %. Bajar sin parar por una lista gasta un 2,8 % sin animaciones y un 6,2 %
+con los colores poco a poco. La RAM no pasa de 26,5 MB en ningún caso.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

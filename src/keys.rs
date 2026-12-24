@@ -8,6 +8,16 @@ macro_rules! actions {
         pub enum Action { $($variant),* }
 
         impl Action {
+            /// Su nombre en `[keys]`.
+            pub fn name(self) -> &'static str {
+                match self { $(Action::$variant => $name),* }
+            }
+
+            /// Lo que hace.
+            pub fn help(self) -> &'static str {
+                match self { $(Action::$variant => $help),* }
+            }
+
             /// Acción, nombre en `[keys]` y descripción para la ayuda, en el orden de la ayuda.
             pub const ALL: &'static [(Action, &'static str, &'static str)] =
                 &[$((Action::$variant, $name, $help)),*];
@@ -64,6 +74,11 @@ impl Key {
     /// informa de ella a su manera: se ignora.
     fn new(code: KeyCode, mods: KeyModifiers) -> Self {
         let mut mods = mods & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+        // Mayús+Tab llega como si fuera otra tecla.
+        let (code, back) = if code == KeyCode::BackTab { (KeyCode::Tab, true) } else { (code, false) };
+        if back {
+            mods |= KeyModifiers::SHIFT;
+        }
         if matches!(code, KeyCode::Char(_)) {
             mods -= KeyModifiers::SHIFT;
             // AltGr llega en Windows como Ctrl+Alt.
@@ -72,6 +87,25 @@ impl Key {
             }
         }
         Self { code, mods }
+    }
+
+    /// La que se acaba de pulsar, si es de las que se pueden asignar.
+    pub fn pressed(ev: &KeyEvent) -> Option<Self> {
+        let key = Self::new(ev.code, ev.modifiers);
+        (Self::parse(&key.text()) == Ok(key)).then_some(key)
+    }
+
+    /// Cómo se escribe en la configuración: `ctrl+left`.
+    pub fn text(self) -> String {
+        let mods = [(KeyModifiers::CONTROL, "ctrl+"), (KeyModifiers::ALT, "alt+"), (KeyModifiers::SHIFT, "shift+")];
+        let mut out: String = mods.iter().filter(|(m, _)| self.mods.contains(*m)).map(|(_, name)| *name).collect();
+        match self.code {
+            KeyCode::Char(' ') => out.push_str("space"),
+            KeyCode::Char(c) => out.push(c),
+            KeyCode::F(n) => out.push_str(&format!("f{n}")),
+            other => out.push_str(&format!("{other:?}").to_lowercase()),
+        }
+        out
     }
 
     /// La misma letra en mayúscula si está en minúscula, y al revés.
@@ -123,7 +157,8 @@ impl Key {
         Ok(Self::new(code, mods))
     }
 
-    fn label(self) -> String {
+    /// Cómo se enseña: `Ctrl+←`.
+    pub fn label(self) -> String {
         let mut out = String::new();
         for (m, name) in
             [(KeyModifiers::CONTROL, "Ctrl+"), (KeyModifiers::ALT, "Alt+"), (KeyModifiers::SHIFT, "Mayús+")]
@@ -159,43 +194,131 @@ pub fn typed(ev: &KeyEvent) -> Option<char> {
     }
 }
 
+/// Las que siempre valen para moverse y, dentro de un cuadro, para nada más: con cualquier mapa de teclas se puede
+/// entrar, salir y volver a cambiarlo.
+const PHYSICAL: [(KeyCode, Action); 9] = [
+    (KeyCode::Up, Action::Up),
+    (KeyCode::Down, Action::Down),
+    (KeyCode::PageUp, Action::PageUp),
+    (KeyCode::PageDown, Action::PageDown),
+    (KeyCode::Home, Action::First),
+    (KeyCode::End, Action::Last),
+    (KeyCode::Enter, Action::Select),
+    (KeyCode::Esc, Action::Back),
+    (KeyCode::Tab, Action::SwitchPanel),
+];
+
+/// Lo que hace una tecla de moverse, tenga lo que tenga asignado.
+pub fn physical(ev: &KeyEvent) -> Option<Action> {
+    let key = Key::new(ev.code, ev.modifiers);
+    PHYSICAL.iter().find(|(code, _)| *code == key.code && key.mods.is_empty()).map(|(_, action)| *action)
+}
+
+/// Para qué está cogida una tecla.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Taken {
+    Action(Action),
+    /// Un atajo de la persona, por su posición.
+    Order(usize),
+}
+
 /// Unas treinta entradas: recorrerlas es más barato que una tabla hash.
 #[derive(Debug, Default)]
-pub struct KeyMap(Vec<(Key, Action)>);
+pub struct KeyMap {
+    all: Vec<(Key, Action)>,
+    /// Las que dan una orden.
+    orders: Vec<(Key, Box<str>)>,
+    /// Las acciones a las que la persona ha puesto sus teclas.
+    own: Vec<Action>,
+}
 
 impl KeyMap {
+    /// Las teclas de esta acción las ha elegido la persona.
+    pub fn owns(&mut self, action: Action) {
+        self.own.push(action);
+    }
+
+    pub fn is_own(&self, action: Action) -> bool {
+        self.own.contains(&action)
+    }
+
+    pub fn order_with(&mut self, key: Key, order: &str) -> Result<(), String> {
+        match self.taken(key) {
+            None => self.orders.push((key, order.into())),
+            Some(Taken::Action(action)) => {
+                return Err(format!("la tecla {} está asignada a \"{}\" y a \"{order}\"", key.label(), action.name()));
+            }
+            Some(Taken::Order(at)) => {
+                return Err(format!("la tecla {} da dos órdenes: {} y {order}", key.label(), self.orders[at].1));
+            }
+        }
+        Ok(())
+    }
+
+    /// Los atajos de la persona: cada tecla y su orden.
+    pub fn orders(&self) -> &[(Key, Box<str>)] {
+        &self.orders
+    }
+
+    /// La orden que da una tecla.
+    pub fn order(&self, ev: &KeyEvent) -> Option<&str> {
+        let key = Key::new(ev.code, ev.modifiers);
+        let find = |key| self.orders.iter().find(|(own, _)| *own == key).map(|(_, order)| &**order);
+        find(key).or_else(|| find(key.other_case()?).filter(|_| self.action(key).is_none()))
+    }
+
+    pub fn taken(&self, key: Key) -> Option<Taken> {
+        let order = || self.orders.iter().position(|(own, _)| *own == key).map(Taken::Order);
+        self.action(key).map(Taken::Action).or_else(order)
+    }
+
+    /// Las teclas de una acción.
+    pub fn of(&self, action: Action) -> impl Iterator<Item = Key> {
+        self.all.iter().filter(move |(_, a)| *a == action).map(|(key, _)| *key)
+    }
+
     pub fn bind(&mut self, key: Key, action: Action) -> Result<(), String> {
+        if let Some(Taken::Order(at)) = self.taken(key) {
+            return Err(format!("la tecla {} ya da una orden: {}", key.label(), self.orders[at].1));
+        }
         match self.action(key) {
             Some(other) if other != action => {
-                Err(format!("la tecla {} está asignada a \"{}\" y a \"{}\"", key.label(), name(other), name(action)))
+                Err(format!("la tecla {} está asignada a \"{}\" y a \"{}\"", key.label(), other.name(), action.name()))
             }
             Some(_) => Ok(()),
             None => {
-                self.0.push((key, action));
+                self.all.push((key, action));
                 Ok(())
             }
         }
     }
 
     fn action(&self, key: Key) -> Option<Action> {
-        self.0.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
+        self.all.iter().find(|(k, _)| *k == key).map(|(_, a)| *a)
     }
 
-    /// Con Bloq Mayús activado, `r` llega como `R`: una letra sin acción propia vale por la otra.
+    /// Con Bloq Mayús activado, `r` llega como `R`: una letra sin acción propia vale por la otra. Las de moverse que
+    /// se hayan quedado sin nada siguen haciendo lo suyo, y Ctrl+C siempre cierra.
     pub fn get(&self, ev: &KeyEvent) -> Option<Action> {
+        const CLOSE: (KeyCode, KeyModifiers) = (KeyCode::Char('c'), KeyModifiers::CONTROL);
         let key = Key::new(ev.code, ev.modifiers);
-        self.action(key).or_else(|| self.action(key.other_case()?))
+        if self.order(ev).is_some() {
+            return None;
+        }
+        let own = self.action(key).or_else(|| self.action(key.other_case()?));
+        own.or_else(|| physical(ev)).or(((key.code, key.mods) == CLOSE).then_some(Action::Quit))
     }
 
     /// Las teclas de una acción, para mostrarlas: `q  Ctrl+c`.
     pub fn label(&self, action: Action) -> String {
-        let keys: Vec<_> = self.0.iter().filter(|(_, a)| *a == action).map(|(k, _)| k.label()).collect();
+        let keys: Vec<_> = self.of(action).map(Key::label).collect();
+        if keys.is_empty()
+            && let Some((code, _)) = PHYSICAL.iter().find(|(_, own)| *own == action)
+        {
+            return Key::new(*code, KeyModifiers::NONE).label();
+        }
         keys.join("  ")
     }
-}
-
-fn name(action: Action) -> &'static str {
-    Action::ALL.iter().find(|(a, ..)| *a == action).map_or("", |(_, n, _)| n)
 }
 
 #[cfg(test)]
@@ -211,6 +334,37 @@ mod tests {
         for bad in ["", "f0", "f99", "hyper+x", "nope"] {
             assert!(Key::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn every_key_is_written_as_it_is_read() {
+        let codes = "aÑ+?".chars().map(KeyCode::Char).chain((1..=24).map(KeyCode::F));
+        let codes = codes.chain(PHYSICAL.map(|(code, _)| code));
+        let codes = codes.chain([KeyCode::Char(' '), KeyCode::Left, KeyCode::Right, KeyCode::Delete, KeyCode::Insert]);
+        for code in codes.chain([KeyCode::Backspace, KeyCode::BackTab]) {
+            for mods in [KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT | KeyModifiers::SHIFT] {
+                let key = Key::pressed(&KeyEvent::new(code, mods)).unwrap_or_else(|| panic!("{code:?}"));
+                assert_eq!(Key::parse(&key.text()), Ok(key));
+            }
+        }
+        assert_eq!(Key::pressed(&KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)).unwrap().text(), "shift+tab");
+        assert_eq!(Key::pressed(&KeyEvent::new(KeyCode::CapsLock, KeyModifiers::NONE)), None);
+        assert_eq!(Key::pressed(&KeyEvent::new(KeyCode::Null, KeyModifiers::NONE)), None);
+    }
+
+    #[test]
+    fn there_is_always_a_way_out() {
+        let mut map = KeyMap::default();
+        map.bind(Key::parse("enter").unwrap(), Action::PlayPause).unwrap();
+        map.order_with(Key::parse("f5").unwrap(), "/play rock r").unwrap();
+        let get = |code, mods| map.get(&KeyEvent::new(code, mods));
+        assert_eq!(get(KeyCode::Esc, KeyModifiers::NONE), Some(Action::Back));
+        assert_eq!(get(KeyCode::Enter, KeyModifiers::NONE), Some(Action::PlayPause));
+        assert_eq!(physical(&KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)), Some(Action::Select));
+        assert_eq!(get(KeyCode::Char('c'), KeyModifiers::CONTROL), Some(Action::Quit));
+        assert_eq!((get(KeyCode::F(5), KeyModifiers::NONE), map.label(Action::Back)), (None, "Esc".into()));
+        assert_eq!(map.order(&KeyEvent::new(KeyCode::F(5), KeyModifiers::NONE)), Some("/play rock r"));
+        assert!(map.order_with(Key::parse("enter").unwrap(), "/pausa").unwrap_err().contains("play_pause"));
     }
 
     #[test]

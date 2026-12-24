@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{Hit, cover_at, field, fill, framed, palette, put, row_style, scene, scroll, studio, tailor};
+use super::{Hit, cover_at, field, fill, framed, keyboard, palette, put, row_style, scene, scroll, studio, tailor};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::art::Kind;
 use crate::keys::Action;
@@ -26,6 +26,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
         Dialog::Help(offset) => help(area, buf, app, offset),
         Dialog::Palette(open) => return Some(palette::draw(area, buf, app, open)),
         Dialog::Name { input, what, .. } => {
+            let own;
             let title = match what {
                 Naming::New => "Nueva playlist",
                 Naming::NewInAccount => "Nueva playlist en tu cuenta",
@@ -36,6 +37,10 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Trait(what, part) => part.name(*what),
                 Naming::Entry(_) => "Cómo se llama",
                 Naming::Icon(_) => "Icono",
+                Naming::Shortcut(key) => {
+                    own = format!("La orden que da {}", key.label());
+                    &own
+                }
                 Naming::Art(Kind::Transition, _) => "Nueva transición",
                 Naming::Art(Kind::Scene, _) => "Nuevo fondo",
                 Naming::Art(Kind::Loader, _) => "Nuevo dibujo de carga",
@@ -46,12 +51,11 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             let hint = match what {
                 Naming::Color(part) if PARTS[*part].2 => "\"#rrggbb\" o un nombre; con comas, un degradado",
                 Naming::Color(_) => "\"#rrggbb\", un nombre como cyan, o reset",
-                Naming::Value(Look::Frames) => "Un número entre 5 y 240",
+                Naming::Value(Look::Frames) => "Un número entre 10 y 240",
                 Naming::Value(Look::Font) => "El nombre, como Cascadia Code; vacío, la suya",
                 Naming::Value(Look::Background) => "La ruta de un JPG, PNG o GIF; vacío, ninguna",
                 Naming::Value(Look::Strength | Look::SceneStrength) => "Un número entre 5 y 100",
                 Naming::Value(Look::SceneDensity) => "Un número entre 1 y 100",
-                Naming::Value(Look::SceneFrames) => "Un número entre 1 y 60",
                 Naming::Value(Look::VolumeWidth) => "Un número entre 4 y 40",
                 Naming::Value(Look::Duration) => "Milisegundos, entre 50 y 3000",
                 Naming::Value(Look::Playing | Look::Loading) => "Cada cuadro, separado por un espacio: ♪ ♫",
@@ -62,6 +66,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Value(Look::Padding) => "Un número entre 0 y 60",
                 Naming::Trait(_, part) => part.hint(),
                 Naming::Entry(_) => "Vacío, como venía",
+                Naming::Shortcut(_) => "Por ejemplo, /play rock r · Vacío, ninguna",
                 Naming::Icon(_) => "Un símbolo o un emoji (Win + .); vacío, el de siempre",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
                 _ => "Enter: guardar · Esc: cancelar",
@@ -101,6 +106,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
         Dialog::Section { what, selected, offset } => tailor::section(area, buf, app, *what, *selected, offset),
         Dialog::Entries { selected, offset } => tailor::entries(area, buf, app, *selected, offset),
         Dialog::Studio(open) => studio::draw(area, buf, app, open),
+        Dialog::Keys(open) => keyboard::draw(area, buf, app, open),
         Dialog::Gallery { selected, offset } => gallery(area, buf, app, *selected, offset),
         // Van en otro sitio de la pantalla.
         Dialog::Cover | Dialog::Lyrics => {}
@@ -324,13 +330,15 @@ pub fn boxed(area: Rect, buf: &mut Buffer, app: &App, size: (u16, u16), title: &
 fn help(area: Rect, buf: &mut Buffer, app: &App, offset: &Cell<usize>) {
     let theme = &app.config.theme;
     let keys = &app.config.keys;
-    let rows = Action::ALL.len();
-    let close = format!("{}: cerrar", keys.label(Action::Back));
+    let rows = Action::ALL.len() + keys.orders().len();
+    let close = format!("{}: cambiar las teclas · {}: cerrar", keys.label(Action::Select), keys.label(Action::Back));
     let hint = if area.height < rows as u16 + 2 { format!("↑↓: ver más · {close}") } else { close };
     let inner = popup(area, buf, app, (62, rows as u16), "Ayuda", &hint);
     offset.set(offset.get().min(rows.saturating_sub(inner.height as usize)));
-    for (y, (action, _, text)) in (inner.y..inner.bottom()).zip(&Action::ALL[offset.get()..]) {
-        put(buf, inner.x + 1, y, 14, &keys.label(*action), theme.accent());
+    let orders = keys.orders().iter().map(|(key, order)| (key.label(), &**order));
+    let all = Action::ALL.iter().map(|(action, _, text)| (keys.label(*action), *text)).chain(orders);
+    for (y, (key, text)) in (inner.y..inner.bottom()).zip(all.skip(offset.get())) {
+        put(buf, inner.x + 1, y, 14, &key, theme.accent());
         put(buf, inner.x + 16, y, inner.width.saturating_sub(16), text, theme.text());
     }
 }

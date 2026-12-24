@@ -1,6 +1,6 @@
 //! El taller: la lista de diseños o de animaciones y, al lado, el elegido en marcha.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
@@ -152,11 +152,18 @@ fn about(app: &App, studio: &Studio) -> String {
 }
 
 fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
+    app.busy.set(area);
     let time = studio.time.as_secs_f32();
     let count = spectrum::room(area.width, &app.config.visualizer);
     let bars = heard(app, count, time);
     let key = if let Sample::Known(key) = studio.sample { key } else { "" };
     let own = if let Sample::Own(art) = &studio.sample { Some(art) } else { None };
+    if studio.moves(app.clock.get().unwrap_or_else(Instant::now)) {
+        match own.filter(|_| matches!(studio.kind, Kind::Scene | Kind::Loader)) {
+            Some(art) => app.flow_art(art, time),
+            None => app.flows(Duration::ZERO),
+        }
+    }
     match studio.kind {
         Kind::Player => {
             let Sample::Deck(deck) = &studio.sample else { return };
@@ -204,10 +211,10 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
             let scene = Scene::new(key, options.density, &options.characters);
             let view = match own {
                 Some(art) => {
-                    let live = art.at(size, art.fps.unwrap_or(options.fps), app.moment(time, &bars));
+                    let live = art.at(size, app.speed_of(art), app.moment(time, &bars));
                     scene::View::Own(Box::new(live))
                 }
-                None => scene::View::Known(&scene, time),
+                None => scene::View::Known(scene.at(size, time)),
             };
             scene::paint(area, buf, app, (None, app.config.theme.background), view);
         }

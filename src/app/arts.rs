@@ -194,14 +194,4 @@ impl App {
     pub fn bars(&self) -> Vec<f32> {
         self.spectrum.iter().flat_map(|spectrum| spectrum.heights()).collect()
     }
-
-    /// Los fotogramas por segundo con los que se escucha: los de las barras o, si no se ven, los de lo que se
-    /// mueve con la música.
-    pub(super) fn ears_fps(&self) -> u32 {
-        if self.config.visualizer.enabled {
-            self.config.visualizer.fps
-        } else {
-            self.scene_fps().max(self.config.animations.fps)
-        }
-    }
 }

@@ -22,7 +22,8 @@ abierto se ve el cambio. En el taller, "editar" una de las que ya vienen te da u
 
 OPCIONES DE TODAS
 
-  fps          cuadros por segundo
+  fps          cuántos cuadros del dibujo pasan por segundo. Una fórmula con t, s, song o la música no lo
+               necesita: va a los fotogramas de toda la aplicación, 60 o los que digas en el menú
   characters   las letras que usan las fórmulas, de menos a más
   colors       un color o un degradado, como ["#ff5a50", "yellow"]; sin él, los del tema
   paint        el color de cada letra, como { o = "red", "*+" = "#ffff00" }
@@ -89,6 +90,12 @@ Son cuentas normales entre comillas: + - * / % (el resto) ^ (elevado a) < > <= >
 
 Los decimales van con punto: 0.5
 
+Para que algo se deslice en vez de saltar de casilla en casilla, reparte su brillo entre las dos casillas por las que
+pasa. Una bola que baja 6 filas por segundo:
+
+  define = "bola = (t * 6) % h"
+  level = "max(0, 1 - abs(y - bola)) * (x == floor(w / 2))"
+
 
 EL BORDE
 
@@ -104,5 +111,6 @@ El color del borde del panel activo también puede ser una fórmula. En config.t
 Y ADEMÁS, EN config.toml
 
   [animations]  playing y loading, los cuadros de los símbolos pequeños
+                symbols_speed, a cuántos cuadros por segundo pasan
                 titles_speed, a cuántas letras por segundo se mueven los títulos largos
   [transitions] cuál va en cada momento

@@ -37,6 +37,7 @@ pub enum Kind {
     Customize,
     /// Una sección de la pantalla.
     Section,
+    Keys,
     Set,
     Account,
     Help,
@@ -142,6 +143,8 @@ orders! {
         "Enseña en grande la portada de lo que suena", "";
     Kind::Customize, "personalizar" ["customize", "o", "menu"], Maybe "volumen",
         "Abre el menú de colores, disposición y animaciones", "";
+    Kind::Keys, "teclas" ["keys", "atajos", "shortcuts"], Nothing "",
+        "Cambia las teclas: eliges lo que quieres y pulsas la nueva", "";
     Kind::Section, "seccion" ["section", "sec"], Something "library",
         "Cambia una sección: dónde va, su forma, su fondo, su borde…", "";
     Kind::Set, "poner" ["set", "config"], Something "layout.borders double",
@@ -177,6 +180,16 @@ impl<'a> Line<'a> {
         let Some(order) = text.strip_prefix(['/', ':']) else { return Self::Text(text.trim_end()) };
         let Some((name, rest)) = order.split_once(' ') else { return Self::Name(order) };
         find(name).map_or(Self::Unknown(name), |order| Self::Order(order, rest.trim()))
+    }
+}
+
+/// Si una orden existe; vacía, también vale.
+pub fn check(order: &str) -> Result<(), String> {
+    match Line::read(order) {
+        Line::Name(name) if find(name).is_none() => Err(format!("No hay ninguna orden que se llame /{name}")),
+        Line::Unknown(name) => Err(format!("No hay ninguna orden que se llame /{name}")),
+        Line::Text(text) if !text.is_empty() => Err(format!("«{text}» no es una orden: empiezan por /")),
+        _ => Ok(()),
     }
 }
 

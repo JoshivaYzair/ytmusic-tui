@@ -125,7 +125,7 @@ fn lists_and_menus_can_be_pressed() {
     assert!(s.app.dialog.is_some());
     s.click((area.x - 1, area.y)).hides("Personalizar");
     // Lo que se está escribiendo no se pierde.
-    s.write("o").click_on("Barras").click_on("Fotogramas").click_on("Fotogramas").write("7").click((0, 0));
+    s.write("o").click_on("Animación").click_on("Fotogramas").click_on("Fotogramas").write("7").click((0, 0));
     assert!(matches!(s.app.dialog, Some(Dialog::Name { .. })));
     // En el buscador basta con un clic en lo que se propone.
     s.app.dialog = None;

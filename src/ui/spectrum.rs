@@ -52,8 +52,7 @@ fn columns(area: Rect, bars: &Visualizer) -> impl Iterator<Item = u16> {
 
 /// Las de la persona. `time` son los segundos que lleva sonando.
 pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, heights: &[f32], time: f32) {
-    let fps = art.fps.unwrap_or(app.config.animations.fps);
-    let mut live = art.at((area.width, area.height), fps, app.moment(time, heights));
+    let mut live = art.at((area.width, area.height), app.speed_of(art), app.moment(time, heights));
     for (i, left) in columns(area, &app.config.visualizer).enumerate() {
         live.go_to_bar(i);
         for x in left..left + app.config.visualizer.bar_width {

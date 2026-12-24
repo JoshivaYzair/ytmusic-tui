@@ -6,7 +6,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
 use std::{env, io, mem, thread};
 
-use ratatui::DefaultTerminal;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
@@ -17,8 +18,10 @@ use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::ground::Ground;
 use ytmusic_tui::library::Library;
 use ytmusic_tui::lyrics;
+use ytmusic_tui::output::Output;
 use ytmusic_tui::picker;
 use ytmusic_tui::pictures;
+use ytmusic_tui::shades::Shades;
 use ytmusic_tui::sixel;
 use ytmusic_tui::timer::Timer;
 use ytmusic_tui::ui::{self, margin};
@@ -85,7 +88,6 @@ fn start() -> Result<(), String> {
     };
     // Todo lo que guarda la aplicación está en la misma carpeta.
     let library = Library::open(path.as_ref().map(|p| p.with_file_name("library")));
-    let background = config.theme.background;
     let mut app = App::new(config, library);
     app.place = window::place();
     if app.config.window.own && app.place != Place::Own {
@@ -105,14 +107,14 @@ fn start() -> Result<(), String> {
     }
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
-        .and_then(|terminal| {
+        .and_then(|_| {
             // También si hay un pánico: si no, cada clic escribiría letras en la terminal.
             let hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |info| {
                 let _ = watch_mouse(false);
                 hook(info);
             }));
-            let result = margin::set(background).and_then(|()| watch_focus(true)).and_then(|()| run(terminal, app));
+            let result = watch_focus(true).and_then(|()| run(app));
             let _ = watch_mouse(false);
             let _ = watch_focus(false);
             let _ = margin::reset();
@@ -175,10 +177,19 @@ enum Message {
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
 /// otro fotograma del visualizador. Parado o en pausa no despierta nunca por su cuenta.
-fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
-    // Lo primero, que se vea algo.
-    terminal.draw(|frame| ui::draw(frame, &app, Instant::now()))?;
-    app.pictures.cell = sixel::ask();
+fn run(mut app: App) -> io::Result<()> {
+    let mut out = Output::default();
+    let mut terminal = Terminal::new(CrosstermBackend::new(out.clone()))?;
+    let mut background = app.config.theme.background;
+    // Antes de cambiarle el fondo, que diga cuál es el suyo.
+    sixel::ask(&format!("{}{}", sixel::QUESTION, Shades::question()))?;
+    margin::set(background)?;
+    // Lo primero, que se vea algo; la respuesta puede tardar.
+    out.frame(|_| terminal.draw(|frame| ui::draw(frame, &app, Instant::now())).map(drop))?;
+    if let Some(answer) = sixel::answer() {
+        app.pictures.cell = sixel::understand(&answer);
+        app.shades = Shades::new(&answer);
+    }
     let mut images_shown = sixel::Screen::default();
     let mut ground = Ground::default();
     // Capacidad 32: mantener una tecla pulsada no acumula memoria.
@@ -216,7 +227,6 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
     if app.place != Place::Terminal {
         execute!(io::stdout(), SetTitle("YouTube Music"))?;
     }
-    let mut background = app.config.theme.background;
     // Antes ha tenido que contestar la terminal: las respuestas y los clics llegan por el mismo sitio.
     let mut mouse = false;
     let mut timer = Timer::default();
@@ -229,7 +239,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         }
         if mem::take(&mut app.reopen) {
             app.notice = Some("Abriendo la ventana…".into());
-            terminal.draw(|frame| ui::draw(frame, &app, Instant::now()))?;
+            out.frame(|_| terminal.draw(|frame| ui::draw(frame, &app, Instant::now())).map(drop))?;
             app.notice = None;
             match window::open(&app.style()) {
                 Ok(opened) => app.quit |= opened,
@@ -281,9 +291,11 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         let now = Instant::now();
         redraw |= app.animate(now, |out| engine.listen(out));
         if redraw {
-            let drawn = terminal.draw(|frame| ui::draw(frame, &app, now))?;
-            images_shown.update(drawn.buffer, app.pictures.placed.take(), &mut io::stdout())?;
-            ground.update(drawn.buffer, app.still_background(), app.is_changing(), now, &mut io::stdout())?;
+            out.frame(|out| {
+                let drawn = terminal.draw(|frame| ui::draw(frame, &app, now))?;
+                images_shown.update(drawn.buffer, app.pictures.placed.take(), out)?;
+                ground.update(drawn.buffer, app.still_background(), app.is_changing(), now, out)
+            })?;
         }
         redraw = false;
         for wanted in app.ask_pictures() {
@@ -318,7 +330,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
         app.player.outbox.drain(..).for_each(|command| engine.run(command));
-        timer.set(app.is_moving(now));
+        timer.set(app.is_moving());
         let wait = [app.next_update(now), ground.next(now)].into_iter().flatten().min();
         let first = match wait {
             None => rx.recv().map_err(|_| io::ErrorKind::BrokenPipe)?,

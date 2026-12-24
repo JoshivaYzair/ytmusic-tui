@@ -3,13 +3,16 @@ use std::time::Instant;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
 
+use super::glow::Look;
 use super::{Hit, fill, loading, put, volume};
 use crate::app::App;
 use crate::design::{Align, Ink, Skin};
 use crate::keys::Action;
 use crate::model::clock;
+use crate::shades::mix;
 use crate::theme::Theme;
 
 /// El símbolo y el nombre de lo que está haciendo el reproductor.
@@ -135,9 +138,8 @@ pub fn sliding<'a>(app: &App, text: &'a str, width: u16) -> Cow<'a, str> {
     if !moves || text.width() <= width as usize {
         return text.into();
     }
-    app.lively.set(true);
     let letters = text.chars().count() + GAP.chars().count();
-    let steps = app.song_frame() * animations.titles_speed as usize / animations.fps as usize;
+    let steps = app.step_of(app.song_time(), animations.titles_speed as f32);
     let skip = (steps % (letters + REST)).saturating_sub(REST);
     let mut left = width as usize;
     let around = text.chars().chain(GAP.chars()).cycle().skip(skip);
@@ -161,21 +163,44 @@ fn progress(buf: &mut Buffer, (app, theme): (&App, &Theme), now: Instant, (x, y,
     put(buf, x + width - total.len() as u16, y, side, &total, theme.dim());
     let done = length.map_or(0.0, |d| at.as_secs_f32() / d.as_secs_f32().max(f32::MIN_POSITIVE));
     let place = Rect { x: x + side + 1, y, width: width.saturating_sub(2 * side + 2), height: 1 };
-    bar(place, buf, (app, theme), done, None);
+    bar(place, buf, (app, theme), app.bar.go(done, 0.01, app), None);
     app.touch(place, Hit::Progress);
 }
 
 /// La barra, con `done` de 0 a 1, en el color del tema o en otro.
 pub fn bar(area: Rect, buf: &mut Buffer, (app, theme): (&App, &Theme), done: f32, ink: Option<Ink>) {
+    /// Los pasos con los que se enciende cada celda.
+    const STEPS: f32 = 12.0;
     let symbols = &app.config.symbols;
-    let done = (done.clamp(0.0, 1.0) * f32::from(area.width)) as u16;
+    let exact = done.clamp(0.0, 1.0) * f32::from(area.width);
+    let done = exact as u16;
     let head = done.min(area.width.saturating_sub(1));
+    let soft = app.is_smooth() && symbols.progress_head.is_empty();
+    if soft
+        && app.player.is_playing()
+        && let Some(length) = app.player.length()
+    {
+        let steps = f32::from(area.width) * STEPS;
+        app.flows(length.div_f32(steps.max(1.0)).mul_f32(1.0 - (exact * STEPS).fract()));
+    }
     for i in 0..area.width {
         let color = || match ink {
             Some(ink) => ink.style(theme),
             None => theme.progress.at(f32::from(i) / f32::from(area.width.max(2) - 1)),
         };
-        let (symbol, style) = if i == head && !symbols.progress_head.is_empty() {
+        // La celda por la que va se enciende poco a poco.
+        let part = (exact.fract() * STEPS).floor() / STEPS;
+        let between = || {
+            let ink = |style| Look::new(style, theme.background).colors(&app.shades).map(|[ink, _]| ink);
+            Some(mix(ink(theme.progress_rest)?, ink(color())?, part))
+        };
+        let (symbol, style) = if i == done
+            && part > 0.0
+            && soft
+            && let Some(ink) = between()
+        {
+            (&symbols.progress, color().remove_modifier(Modifier::DIM).fg(ink))
+        } else if i == head && !symbols.progress_head.is_empty() {
             (&symbols.progress_head, color())
         } else if i < done {
             (&symbols.progress, color())

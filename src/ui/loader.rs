@@ -1,6 +1,7 @@
 //! Lo que se ve mientras carga una sección: un dibujo hecho con letras en el centro del panel.
 
 use std::f32::consts::TAU;
+use std::time::Duration;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -17,12 +18,18 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, text: &str) -> Option<()> {
     if !animations.enabled {
         return None;
     }
-    let time = app.frame as f32 / animations.fps as f32;
+    let time = app.time();
     match &animations.loader {
-        Pick::Known(loader) => known(*loader, area, buf, app, time, text)?,
-        Pick::File(file) => own(app.art(file)?, area, buf, app, (time, &app.bars()), text)?,
+        Pick::Known(loader) => {
+            known(*loader, area, buf, app, time, text)?;
+            app.flows(Duration::ZERO);
+        }
+        Pick::File(file) => {
+            let art = app.art(file)?;
+            own(art, area, buf, app, (time, &app.bars()), text)?;
+            app.flow_art(art, time);
+        }
     }
-    app.lively.set(true);
     Some(())
 }
 
@@ -44,8 +51,7 @@ pub fn known(loader: Loader, area: Rect, buf: &mut Buffer, app: &App, time: f32,
 /// Uno de la persona.
 pub fn own(art: &Art, area: Rect, buf: &mut Buffer, app: &App, (time, bars): (f32, &[f32]), text: &str) -> Option<()> {
     let at = room(area, buf, app, art.size, text)?;
-    let fps = art.fps.unwrap_or(app.config.animations.fps);
-    let mut live = art.at(art.size, fps, app.moment(time, bars));
+    let mut live = art.at(art.size, app.speed_of(art), app.moment(time, bars));
     for cell in at.positions() {
         if let Some(ink) = live.ink(cell.x - at.x, cell.y - at.y) {
             buf[cell].set_char(ink.symbol).set_style(ink.color.unwrap_or(app.config.theme.accent()));
@@ -71,7 +77,7 @@ fn lines(loader: Loader, app: &App, time: f32) -> Option<Vec<String>> {
         Loader::Own => {
             let animations = &app.config.animations;
             let frames = &animations.loader_frames;
-            let frame = frames.get((time * animations.fps as f32).round() as usize % frames.len().max(1))?;
+            let frame = frames.get((time * animations.symbols_speed as f32).round() as usize % frames.len().max(1))?;
             frame.lines().map(String::from).collect()
         }
         Loader::Cassette => cassette(time),
@@ -88,7 +94,7 @@ pub fn written(loader: Loader, app: &App) -> Option<String> {
     const FPS: u32 = 8;
     const SECONDS: u32 = 4;
     let (fps, frames) = if loader == Loader::Own {
-        (app.config.animations.fps, app.config.animations.loader_frames.clone())
+        (app.config.animations.symbols_speed, app.config.animations.loader_frames.clone())
     } else {
         let one = |i| Some(lines(loader, app, i as f32 / FPS as f32)?.join("\n"));
         (FPS, (0..FPS * SECONDS).map(one).collect::<Option<Vec<String>>>()?)

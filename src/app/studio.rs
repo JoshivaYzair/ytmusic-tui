@@ -57,7 +57,6 @@ pub struct Studio {
     pub sample: Sample,
     /// Lo que lleva moviéndose la muestra.
     pub time: Duration,
-    last: Option<Instant>,
     /// La última tecla o el último cambio en el archivo.
     touched: Option<Instant>,
     /// Cuándo se guardó el archivo de la muestra, y cuándo se ha mirado.
@@ -84,25 +83,14 @@ impl Studio {
         self.touched.map_or(Duration::ZERO, |touched| now.saturating_duration_since(touched))
     }
 
-    fn moves(&self, now: Instant) -> bool {
+    /// Si la muestra se está moviendo.
+    pub fn moves(&self, now: Instant) -> bool {
         let moves = match &self.sample {
             Sample::Known(_) | Sample::Own(_) => true,
             Sample::Deck(deck) => deck.has(Field::Bars),
             _ => false,
         };
         moves && self.since(now) < AWAKE
-    }
-
-    /// Los fotogramas por segundo de la muestra.
-    fn fps(&self, config: &Config) -> u32 {
-        let own = if let Sample::Own(art) = &self.sample { art.fps } else { None };
-        match self.kind {
-            Kind::Transition => config.transitions.fps,
-            Kind::Scene => own.unwrap_or(config.scene.fps),
-            Kind::Loader => own.unwrap_or(config.animations.fps),
-            Kind::Bars => config.visualizer.fps.min(60),
-            Kind::Screen | Kind::Player => config.animations.fps,
-        }
     }
 }
 
@@ -198,7 +186,6 @@ impl App {
             offset: Cell::new(0),
             sample: Sample::Words,
             time: Duration::ZERO,
-            last: None,
             touched: None,
             saved: None,
             checked: None,
@@ -235,7 +222,6 @@ impl App {
             }
         };
         studio.time = Duration::ZERO;
-        studio.last = None;
         studio.touched = None;
     }
 
@@ -252,47 +238,34 @@ impl App {
         self.dialog = Some(Dialog::Studio(studio));
     }
 
-    /// Cuánto falta para volver a mirar la muestra: moverla o ver si ha cambiado su archivo.
+    /// Cuánto falta para volver a mirar si ha cambiado el archivo de la muestra.
     pub(super) fn next_studio(&self, now: Instant) -> Option<Duration> {
         let studio = self.studio()?;
-        let period = if studio.moves(now) {
-            Duration::from_secs(1) / studio.fps(&self.config)
-        } else if matches!(studio.row(), Row::Own(_)) && studio.since(now) < WATCHED {
-            LOOK
-        } else {
-            return None;
-        };
-        Some(studio.last.map_or(Duration::ZERO, |last| (last + period).saturating_duration_since(now)))
+        let watched = matches!(studio.row(), Row::Own(_)) && studio.since(now) < WATCHED;
+        let next = |checked: Instant| (checked + LOOK).saturating_duration_since(now);
+        watched.then(|| studio.checked.map_or(Duration::ZERO, next))
     }
 
-    /// Si la muestra se está moviendo.
-    pub(super) fn studio_moves(&self, now: Instant) -> bool {
-        self.studio().is_some_and(|studio| studio.moves(now))
+    /// Mueve la muestra.
+    pub(super) fn move_studio(&mut self, gone: Duration) {
+        if let Some(Dialog::Studio(studio)) = &mut self.dialog {
+            studio.time += gone;
+        }
     }
 
-    /// Mueve la muestra si ya toca, y la cambia si se ha guardado su archivo. Devuelve si hay algo que volver a
-    /// dibujar.
+    /// Cambia la muestra si se ha guardado su archivo. Devuelve si hay algo que volver a dibujar.
     pub(super) fn watch_studio(&mut self, now: Instant) -> bool {
+        let Some(Dialog::Studio(studio)) = &mut self.dialog else { return false };
+        studio.touched.get_or_insert(now);
         if !self.next_studio(now).is_some_and(|wait| wait.is_zero()) {
             return false;
         }
         let Some(Dialog::Studio(mut studio)) = self.dialog.take() else { return false };
-        let period = Duration::from_secs(1) / studio.fps(&self.config);
-        if let (true, Some(last)) = (studio.moves(now), studio.last) {
-            studio.time += now.saturating_duration_since(last).min(period * 3);
-        }
-        studio.last = Some(now);
-        studio.touched.get_or_insert(now);
-        let mut changed = false;
-        if studio.checked.is_none_or(|checked| checked + LOOK <= now) {
-            studio.checked = Some(now);
-            if let Row::Own(file) = studio.row() {
-                changed = stamp(&self.config.file_of(file)) != studio.saved;
-            }
-        }
+        studio.checked = Some(now);
+        let changed = matches!(studio.row(), Row::Own(file) if stamp(&self.config.file_of(file)) != studio.saved);
         if changed {
             self.show_sample(&mut studio);
-            (studio.last, studio.touched) = (Some(now), Some(now));
+            studio.touched = Some(now);
         }
         self.dialog = Some(Dialog::Studio(studio));
         if changed {
@@ -300,7 +273,7 @@ impl App {
             let _ = self.set_scene(true) | self.set_arts(true) | self.set_designs(true);
             self.set_ears();
         }
-        true
+        changed
     }
 
     /// Una tecla en el taller. Devuelve si sigue abierto.

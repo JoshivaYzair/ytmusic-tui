@@ -8,6 +8,8 @@ mod content;
 mod cover;
 mod deck;
 mod dialog;
+mod glow;
+mod keyboard;
 pub mod loader;
 mod lyrics;
 pub mod margin;
@@ -25,7 +27,7 @@ mod tailor;
 mod volume;
 
 use std::cell::Cell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -42,6 +44,7 @@ use crate::image::Picture;
 use crate::keys::Action;
 use crate::layout::Shape;
 use crate::theme::Theme;
+pub use crate::ui::glow::{Glow, Slide};
 pub use crate::ui::stage::Stage;
 use plan::{MIN_WIDTH, Piece, Plan, Player};
 use stage::Part;
@@ -54,9 +57,8 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let theme = &app.config.theme;
     let ground = scene::ground(app);
     frame.buffer_mut().set_style(area, Style::new().bg(ground).fg(theme.text));
-    app.clock.set(Some(now));
     app.room.set(0);
-    app.lively.set(false);
+    app.begin(now);
     app.karaoke.seen.set(false);
     app.pictures.cover_sizes.borrow_mut().clear();
     app.pictures.sample_room.set((0, 0));
@@ -76,6 +78,15 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     }
     let mut stage = app.stage.borrow_mut();
     stage.begin(app, area, now);
+    app.busy.set(Rect::ZERO);
+    let mut glow = app.glow.borrow_mut();
+    let mut glow = if app.is_smooth() {
+        glow.begin(area);
+        Some(glow)
+    } else {
+        *glow = Glow::default();
+        None
+    };
     let plan = Plan::new(area, app);
     let bars = plan.pieces.iter().find(|piece| piece.what == What::Visualizer && piece.area.height > 0);
     if let Some(bars) = bars {
@@ -128,8 +139,19 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
             What::Words => pieces::words(area, buf, app, skin),
         }
     }
+    if let Some(glow) = &mut glow {
+        let moving: Vec<Rect> = stage.moving().collect();
+        let over = if app.dialog.is_some() { glow.over } else { Rect::ZERO };
+        glow.apply(area, over, &moving, buf, app, now);
+    }
     let picture = background.map(|(picture, ..)| picture);
     scene::draw(area, buf, app, picture);
+    // Un cuadro en medio de la pantalla apaga lo demás.
+    let dims = matches!(app.dialog, Some(Dialog::Palette(_))) && typing.is_none() && app.config.search.dim;
+    let share = app.veil.go(f32::from(u8::from(dims)), 0.0, app);
+    if share > 0.0 {
+        palette::dim(area, buf, app, share);
+    }
     if app.shows_volume(now) {
         volume::large(plan.middle, buf, app);
     }
@@ -158,6 +180,15 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         (None, _) => None,
     };
     stage.apply(Part::Dialog, app.dialog_area.get(), buf, app, now);
+    if let Some(glow) = &mut glow {
+        let over = match app.dialog {
+            Some(Dialog::Cover | Dialog::Lyrics) => plan.middle,
+            _ => app.dialog_area.get(),
+        };
+        let moving: Vec<Rect> = stage.moving().chain([app.busy.get()]).collect();
+        glow.apply(over, Rect::ZERO, &moving, buf, app, now);
+        glow.end(over, buf, now);
+    }
     // Los colores de la terminal pueden no leerse encima de una imagen: se cambian por otros.
     if let Some((_, back, text)) = background {
         for cell in &mut buf.content {
@@ -170,7 +201,8 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
         }
     }
     stage.apply(Part::Screen, area, buf, app, now);
-    stage.end(buf, app, now);
+    stage.end(buf, app);
+    app.flow_ears();
     // Las imágenes no se pueden mezclar: esperan a que lo que las rodea deje de moverse.
     let mut placed = app.pictures.placed.borrow_mut();
     placed.retain(|placed| !stage.moving().any(|area| area.intersects(placed.area)));
@@ -307,18 +339,17 @@ fn framed(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, borders: borde
 /// Reparte el degradado del borde activo por el marco; si algo suena, da una vuelta cada pocos
 /// segundos.
 fn around(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme) {
-    const SECONDS: usize = 6;
+    const SECONDS: f32 = 6.0;
     let animations = &app.config.animations;
     let mut start = 0.0;
     let bars = app.bars();
     let mut own = None;
     if animations.enabled && animations.border {
-        let turn = SECONDS * animations.fps as usize;
-        start = (app.frame % turn) as f32 / turn as f32;
-        let now = app.moment(app.frame as f32 / animations.fps as f32, &bars);
+        start = (app.time() / SECONDS).fract();
+        let now = app.moment(app.time(), &bars);
         own = app.arts.border.as_ref().map(|border| border.at((area.width, area.height), &now));
         if app.player.is_playing() {
-            app.lively.set(true);
+            app.flows(Duration::ZERO);
         }
     }
     let (width, height) = (area.width - 1, area.height - 1);
@@ -345,8 +376,7 @@ fn animated<'a>(app: &'a App, frames: &'a [String], still: &'a str) -> &'a str {
     if !app.config.animations.enabled || frames.is_empty() {
         return still;
     }
-    app.lively.set(true);
-    &frames[app.frame % frames.len()]
+    &frames[app.step_of(app.time(), app.config.animations.symbols_speed as f32) % frames.len()]
 }
 
 /// El símbolo de lo que está cargando.

@@ -12,6 +12,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Color, Modifier};
+use unicode_width::UnicodeWidthStr;
 use ytmusic_tui::app::{App, Focus, Look, Moment};
 use ytmusic_tui::audio::{self, Command, Event};
 use ytmusic_tui::config::{Config, Font};
@@ -25,6 +26,8 @@ use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
 #[path = "ui/designs.rs"]
 mod designs;
+#[path = "ui/keyboard.rs"]
+mod keyboard;
 #[path = "ui/lyrics.rs"]
 mod lyrics;
 #[path = "ui/sections.rs"]
@@ -332,18 +335,21 @@ fn the_visualizer_only_works_while_there_is_sound() {
     assert!(!s.app.animate(s.now, noise));
     s.write("v").shows(&["Visualizador: sí", "▁▁ ▁▁"]).hides("██ ██");
     for _ in 0..20 {
+        s.now += frame;
         assert!(s.app.animate(s.now, noise));
         assert!(!s.app.animate(s.now, noise));
+        s.text();
         assert!(s.app.next_update(s.now).unwrap() < frame);
-        s.now += frame;
     }
     s.shows(&["██ ██"]);
     // En pausa las barras bajan y después no despierta.
     s.press(KeyCode::Char(' '));
     let mut frames = 0;
+    s.text();
     while s.app.next_update(s.now).is_some() {
-        assert!(s.app.animate(s.now, silence));
         s.now += frame;
+        assert!(s.app.animate(s.now, silence));
+        s.text();
         frames += 1;
     }
     assert!((5..40).contains(&frames), "{frames} fotogramas");
@@ -703,7 +709,7 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
     s.app.place = Place::Own;
     for (look, name) in Look::GROUPS.into_iter().flat_map(|(_, rows)| rows).copied() {
         // Las que abren otra cosa no tienen valores que recorrer; la ventana se prueba aparte.
-        if matches!(look, Look::Colors | Look::NewTheme | Look::File | Look::Lyrics | Look::Window) {
+        if matches!(look, Look::Colors | Look::NewTheme | Look::File | Look::Keys | Look::Lyrics | Look::Window) {
             continue;
         }
         s.row(look);
@@ -738,11 +744,11 @@ fn every_row_of_the_menu_changes_something_and_goes_back() {
 
 #[test]
 fn some_values_can_be_written() {
-    let mut s = Screen::on_disk(100, 30, "[visualizer]\nfps = 50\n");
+    let mut s = Screen::on_disk(100, 30, "[ui]\nfps = 70\n");
     s.row(Look::Frames);
     // Las flechas van al siguiente de los suyos aunque se parta de otro.
-    s.press(KeyCode::Right).shows(&["Fotogramas por segundo", " 60 "]).press(KeyCode::Left).shows(&[" 45 "]);
-    s.press(KeyCode::Enter).shows(&["Un número entre 5 y 240"]);
+    s.press(KeyCode::Right).shows(&["Fotogramas por segundo de todo", " 75 "]).press(KeyCode::Left).shows(&[" 60 "]);
+    s.press(KeyCode::Enter).shows(&["Un número entre 10 y 240"]);
     let write = |s: &mut Screen, text: &str| {
         for _ in 0..20 {
             s.press(KeyCode::Backspace);
@@ -750,12 +756,12 @@ fn some_values_can_be_written() {
         s.write(text).press(KeyCode::Enter);
     };
     write(&mut s, "999");
-    s.shows(&["visualizer.fps: debe estar entre 5-240", "999"]);
+    s.shows(&["ui.fps: debe estar entre 10-240", "999"]);
     write(&mut s, "mil");
     s.shows(&["Escribe un número"]);
     write(&mut s, "144");
     s.shows(&["Personalizar", " 144 "]);
-    assert_eq!(s.read("config.toml"), "[visualizer]\nfps = 144\n");
+    assert_eq!(s.read("config.toml"), "[ui]\nfps = 144\n");
     s.press(KeyCode::Enter).press(KeyCode::Esc).shows(&["Personalizar", " 144 "]);
 
     // Lo que va con cada tema se guarda en él.
@@ -888,8 +894,8 @@ fn the_background_is_chosen_with_a_sample() {
 
 #[test]
 fn transitions_go_from_one_thing_to_another() {
-    let options = "[ui]\nlist_covers = 0\n[animations]\nenabled = true\nfps = 10\nborder = false\nplaying = []\n\
-                   [transitions]\nfps = 20\nduration = 400\nsection = \"wipe\"\ntab = \"slide\"\nload = \"type\"\n\
+    let options = "[ui]\nfps = 20\nlist_covers = 0\n[animations]\nenabled = true\nborder = false\nplaying = []\n\
+                   [transitions]\nduration = 400\nsection = \"wipe\"\ntab = \"slide\"\nload = \"type\"\n\
                    dialog = \"dissolve\"\nsong = \"wipe\"\ntheme = \"wipe\"";
     let mut s = Screen::with(100, 30, options);
     // Al abrirla no hay nada de antes.
@@ -939,10 +945,8 @@ fn something_can_move_behind() {
     assert_eq!(s.app.next_update(s.now), None);
     let text = s.text();
     assert!(!text.contains("@Luz") && !text.contains("Luz@") && !text.contains("@│"), "{text}");
-    s.press(KeyCode::Enter).sound();
-    assert!(s.app.animate(s.now, noise));
-    let before = s.text();
-    assert_eq!(s.app.next_update(s.now), Some(Duration::from_millis(100)));
+    let before = s.press(KeyCode::Enter).sound().text();
+    assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1) / 60));
     s.now += Duration::from_millis(100);
     assert!(s.app.animate(s.now, noise));
     assert_ne!(s.text(), before);
@@ -1027,15 +1031,15 @@ fn any_arrangement_draws_at_any_size() {
 
 #[test]
 fn animations_only_wake_while_something_plays_or_loads() {
-    let on = "[animations]\nenabled = true\nfps = 10\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]\n\
-              [ui]\nlist_covers = 0\n[transitions]\nsong = \"none\"";
+    let on = "[animations]\nenabled = true\n[theme]\nborder_active = [\"#ff0000\", \"#0000ff\"]\n\
+              [ui]\nfps = 10\nlist_covers = 0\n[transitions]\nsong = \"none\"";
     let mut s = Screen::with(120, 34, on);
     // Mientras carga se mueve su dibujo; cuando llega, la lista aparece y todo se queda quieto.
     s.shows(&["|  A ", "Cargando"]);
     assert_eq!(s.run(30), 30);
     s.reply(Ok(Page { items: (0..20).map(|i| song(&format!("Canción {i}"), 60)).collect(), more: None }));
     s.hides("Canción 19");
-    assert!((5..15).contains(&s.run(30)));
+    assert!((2..6).contains(&s.run(30)));
     s.shows(&["Canción 19"]);
     assert_eq!(s.app.next_update(s.now), None);
     // Sonando se mueven la marca y el borde.
@@ -1065,7 +1069,7 @@ fn animations_only_wake_while_something_plays_or_loads() {
 #[test]
 fn long_titles_slide_only_with_animations() {
     let long = "Una canción con un título larguísimo que no cabe de ninguna manera en una ventana pequeña";
-    let mut s = Screen::with(50, 20, "[animations]\nenabled = true\nfps = 10");
+    let mut s = Screen::with(50, 20, "[ui]\nfps = 10\n[animations]\nenabled = true");
     s.reply(Ok(Page { items: vec![song(long, 600)], more: None }));
     s.press(KeyCode::Tab).press(KeyCode::Enter).sound();
     s.run(5);
@@ -1261,7 +1265,7 @@ fn an_image_can_be_behind_everything() {
     let wanted = s.app.ask_pictures().remove(0);
     let Source::File { path, tone, fps } = &wanted.source else { panic!("{wanted:?}") };
     assert_eq!(*path, s.folder.0.join("fondos/b.gif"));
-    assert_eq!((wanted.width, wanted.height, tone.strength, *fps), (100, 30, 35, 10));
+    assert_eq!((wanted.width, wanted.height, tone.strength, *fps), (100, 30, 35, 25));
     s.press(KeyCode::Right).shows(&["ninguna"]);
     assert!(s.app.ask_pictures().is_empty());
     // Se puede escribir una ruta, como la copia el Explorador.
@@ -1856,20 +1860,21 @@ fn a_forgotten_studio_goes_to_sleep() {
     s.order("/taller fondos");
     choose(&mut s, "plasma");
     s.run(1);
-    assert!(s.app.is_moving(s.now));
+    assert!(s.app.is_moving());
     let start = s.now;
     // Se mueve un minuto; una tecla la despierta.
     assert!(s.run(5000) < 5000);
     assert!((59..=60).contains(&(s.now - start).as_secs()));
-    assert!(!s.app.is_moving(s.now));
-    s.press(KeyCode::Down);
-    assert!(s.app.is_moving(s.now));
+    assert!(!s.app.is_moving());
+    s.press(KeyCode::Down).text();
+    assert!(s.app.is_moving());
     // De una propia se sigue mirando el archivo un rato, una vez por segundo.
     s.press(KeyCode::Char('e'));
     s.run(1);
     s.wait(100);
     s.app.animate(s.now, noise);
-    assert!(!s.app.is_moving(s.now));
+    s.text();
+    assert!(!s.app.is_moving());
     assert_eq!(s.app.next_update(s.now), Some(Duration::from_secs(1)));
     s.wait(1000).run(2);
     assert_eq!(s.app.next_update(s.now), None);
@@ -1934,4 +1939,89 @@ fn the_border_and_the_symbols_can_be_written() {
     s.run(40);
     let text = s.text();
     assert!(text.contains("@1 Luz") || text.contains("@2 Luz"), "{text}");
+}
+
+/// Cada celda, con sus colores. Las que tapa una letra de dos celdas no se ven, y quedan como estaban.
+fn cells(s: &mut Screen) -> Vec<Cell> {
+    s.text();
+    let mut cells = s.terminal.backend().buffer().content.clone();
+    for i in 1..cells.len() {
+        if cells[i - 1].symbol().width() > 1 {
+            cells[i].reset();
+        }
+    }
+    cells
+}
+
+#[test]
+fn colors_change_little_by_little() {
+    let screen = |on: bool| {
+        let options = format!("[theme]\nname = \"tokyo-night\"\n[animations]\nenabled = {on}\nplaying = []\n");
+        let mut s = Screen::with(110, 32, &format!("{options}{NO_TRANSITIONS}tab = \"none\"\ntheme = \"none\"\n"));
+        s.reply(Ok(songs()));
+        s.press(KeyCode::Tab).text();
+        s.run(60);
+        s
+    };
+    let (mut s, mut still) = (screen(true), screen(false));
+    // La fila que se deja se apaga poco a poco, y la nueva se enciende antes.
+    let row = |cells: &[Cell], text: &str| {
+        let has = |line: &[Cell]| line.iter().map(Cell::symbol).collect::<String>().contains(text);
+        let cell = &cells[cells.chunks(110).position(has).unwrap() * 110 + 40];
+        if cell.modifier.contains(Modifier::REVERSED) { cell.fg } else { cell.bg }
+    };
+    let (chosen, ground) = (row(&cells(&mut s), "Luz"), s.app.config.theme.background);
+    assert_ne!(chosen, ground);
+    s.press(KeyCode::Down);
+    let now = cells(&mut s);
+    let (old, new) = (row(&now, "Luz"), row(&now, "Faro"));
+    assert!(old != chosen && old != ground && new != chosen && new != ground, "{old:?} {new:?}");
+    let frames = s.run(200);
+    assert!((5..30).contains(&frames), "{frames}");
+    assert_eq!(row(&cells(&mut s), "Luz"), ground);
+    // Al acabar queda igual que sin ellas, y no despierta más.
+    still.press(KeyCode::Down);
+    assert!(cells(&mut s) == cells(&mut still));
+    for key in "jjGg?|o|lh|/|/luz|v|:p|k|k|tt".chars() {
+        for s in [&mut s, &mut still] {
+            match key {
+                '|' => s.press(KeyCode::Esc),
+                key => s.press(KeyCode::Char(key)),
+            };
+            s.app.outbox.clear();
+        }
+        s.text();
+        assert!(s.run(200) < 60, "{key}");
+        assert_eq!(s.app.next_update(s.now), None, "{key}");
+        still.now = s.now;
+        let (seen, wanted) = (cells(&mut s), cells(&mut still));
+        let other = seen.iter().zip(&wanted).position(|(seen, wanted)| seen != wanted);
+        assert!(other.is_none(), "{key}: {other:?} {:?}", other.map(|at| (&seen[at], &wanted[at])));
+    }
+}
+
+#[test]
+fn the_bar_goes_instead_of_jumping() {
+    let options = "[theme]\nname = \"tokyo-night\"\n[animations]\nenabled = true\nplaying = []\ntitles = false\n";
+    let mut s = Screen::with(110, 32, &format!("{options}{NO_TRANSITIONS}"));
+    s.reply(Ok(Page { items: vec![song("Luz", 100)], more: None }));
+    s.press(KeyCode::Tab).press(KeyCode::Enter).sound().text();
+    let lit = |s: &mut Screen| s.text().matches('━').count();
+    s.wait(20).run(2);
+    let before = lit(&mut s);
+    // Diez segundos son una décima parte: pasa por las de en medio.
+    s.press(KeyCode::Right);
+    let mut seen = vec![lit(&mut s)];
+    for _ in 0..12 {
+        s.run(1);
+        seen.push(lit(&mut s));
+    }
+    assert!(seen.is_sorted() && seen[0] < before + 4 && seen[12] > before + 7, "{before} {seen:?}");
+    assert!(seen.windows(2).all(|pair| pair[1] - pair[0] < 7), "{seen:?}");
+    // Mientras suena, cada celda se enciende en varios pasos, sin dibujar todos los fotogramas.
+    s.run(30);
+    let start = s.now;
+    s.run(20);
+    let time = (s.now - start).as_secs_f32();
+    assert!((1.0..3.0).contains(&time) && !s.app.is_moving(), "{time}");
 }

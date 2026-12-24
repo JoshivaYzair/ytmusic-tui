@@ -5,8 +5,14 @@ sea = h * (1 - 0.75 * density)
 one = y - sea - sin(x * 0.05 + t * 0.6) * h * 0.05
 two = y - sea - h * 0.12 - sin(x * 0.08 + t * 1.1) * h * 0.05
 three = y - sea - h * 0.24 - sin(x * 0.11 + t * 1.6) * h * 0.05
-deep = if(three >= 0, three, if(two >= 0, two, one))
+deep = if(three > -1, three, if(two > -1, two, one))
+crest = 1 - min(abs(deep), 1) ^ 2              # la espuma, que pasa poco a poco de una fila a otra
+flow = t * 3
+gone = fract(flow)
+drop = if(rand(x + floor(flow), y) < 0.35, 1 - gone ^ 2, 0)
+next = if(rand(x + floor(flow) + 1, y) < 0.35, 1 - (1 - gone) ^ 2, 0)
+water = if(deep < 0, 0, max(0.12, 0.55 - deep / h) * max(drop, next))
 """
-level = "if(deep < 0, 0, if(deep < 1, 1, if(rand(x + floor(t * 3), y) < 0.35, max(0.12, 0.55 - deep / h), 0)))"
-letter = "if(deep < 1, 0, 0.4 + 0.5 * r)"
-color = "if(three >= 0, 1, if(two >= 0, 0.5, 0))"
+level = "if(deep <= -1, 0, max(crest, water))"
+letter = "if(crest > water, 0, 0.4 + 0.5 * r)"
+color = "if(three > -1, 1, if(two > -1, 0.5, 0))"

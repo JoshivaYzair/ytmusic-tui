@@ -248,7 +248,7 @@ impl App {
     }
 
     /// Una línea entera. En las órdenes que dependen de la fila que se elija, vale la primera.
-    fn line(&mut self, line: &str, now: Instant) -> Result<(), String> {
+    pub(super) fn line(&mut self, line: &str, now: Instant) -> Result<(), String> {
         let (order, rest) = match Line::read(line) {
             Line::Order(order, rest) => (order, rest),
             Line::Name(name) => (find(name).ok_or("No hay ninguna orden que se llame así")?, ""),

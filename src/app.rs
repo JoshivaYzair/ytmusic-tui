@@ -2,7 +2,9 @@
 
 mod account;
 mod arts;
+mod beat;
 mod gallery;
+mod keyboard;
 mod look;
 mod lyrics;
 mod mouse;
@@ -28,20 +30,23 @@ use ratatui::layout::Rect;
 use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::config::{Config, Setting};
 use crate::design::map::What;
-use crate::keys::{Action, typed};
+use crate::keys::{Action, Key, physical, typed};
 use crate::library::Library;
 use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
 use crate::sections;
+use crate::shades::Shades;
 use crate::spectrum::Spectrum;
-use crate::ui::Stage;
+use crate::ui::{Glow, Slide, Stage};
 use crate::window::Place;
 use crate::youtube::{Error, Filter, Job, Mine, Page, Reply, Request, is_group};
 use crate::{art, audio};
 pub use account::{Choice, Connect, Step};
 use arts::Arts;
 pub use arts::HEARD;
+use beat::Beat;
 pub use gallery::Choose;
+pub use keyboard::{GROUPS as KEY_GROUPS, KeyRow, Keyboard, Wait, Wanted};
 pub use look::{Look, Moment};
 pub use lyrics::{Karaoke, Verses, shift};
 pub use mouse::Hit;
@@ -268,6 +273,8 @@ pub enum Dialog {
     Gallery { selected: usize, offset: Cell<usize> },
     /// El taller de las animaciones.
     Studio(Box<Studio>),
+    /// Las teclas, para cambiarlas.
+    Keys(Keyboard),
     /// La portada de lo que suena, en grande.
     Cover,
     /// La letra de lo que suena, en grande.
@@ -305,6 +312,8 @@ pub enum Naming {
     Icon(usize),
     /// Una animación, y el momento que se tenía elegido.
     Art(art::Kind, Option<Moment>),
+    /// La orden que da una tecla.
+    Shortcut(Key),
 }
 
 #[derive(Debug)]
@@ -313,6 +322,8 @@ pub enum Confirmed {
     Disconnect,
     /// Abrir la aplicación en su propia ventana.
     Window,
+    /// Dejar las teclas como venían.
+    Keys,
     /// Borrar una animación de la persona.
     Art {
         kind: art::Kind,
@@ -424,6 +435,14 @@ pub struct App {
     gallery: Vec<String>,
     /// Lo que se mueve al pasar de una cosa a otra.
     pub stage: RefCell<Stage>,
+    /// Los colores que están cambiando, lo que está apagado lo de detrás del buscador y por dónde va la barra.
+    pub glow: RefCell<Glow>,
+    pub veil: Slide,
+    pub bar: Slide,
+    /// Una zona en la que ya se mueve algo por su cuenta.
+    pub busy: Cell<Rect>,
+    /// Los dibujos hechos hasta ahora.
+    pub draws: Cell<u32>,
     /// El cuadro abierto; lo dice el dibujo.
     pub dialog_area: Cell<Rect>,
     backdrop: Backdrop,
@@ -442,13 +461,12 @@ pub struct App {
     pub karaoke: Karaoke,
     /// Barras del visualizador que caben en pantalla; las fija el dibujo.
     pub room: Cell<usize>,
-    /// Si en la pantalla se mueve algo; lo dice el dibujo.
-    pub lively: Cell<bool>,
-    /// Fotogramas de las animaciones hasta ahora, y cuándo fue el último.
-    pub frame: usize,
-    ticked: Option<Instant>,
-    /// En cuál empezó la canción que suena, y cuál es.
-    song_frame: usize,
+    /// Los colores de la terminal, si los ha dicho.
+    pub shades: Shades,
+    /// El reloj de lo que se mueve.
+    beat: Beat,
+    /// Cuándo empezó en él la canción que suena, y cuál es.
+    song_start: Duration,
     song: Option<Box<str>>,
     /// Peticiones que el bucle principal manda al hilo de red.
     pub outbox: Vec<Job>,
@@ -478,6 +496,11 @@ impl App {
             browse: false,
             gallery: Vec::new(),
             stage: RefCell::default(),
+            glow: RefCell::default(),
+            veil: Slide::default(),
+            bar: Slide::default(),
+            busy: Cell::default(),
+            draws: Cell::new(0),
             dialog_area: Cell::default(),
             backdrop: Backdrop::default(),
             arts: Arts::default(),
@@ -505,10 +528,9 @@ impl App {
             pictures: Pictures::default(),
             karaoke: Karaoke::default(),
             room: Cell::new(0),
-            lively: Cell::new(false),
-            frame: 0,
-            ticked: None,
-            song_frame: 0,
+            shades: Shades::default(),
+            beat: Beat::default(),
+            song_start: Duration::ZERO,
             song: None,
             outbox: Vec::new(),
             account: false,
@@ -554,7 +576,13 @@ impl App {
         let had_notice = self.notice.take().is_some();
         let action = self.config.keys.get(ev);
         let changed = if let Some(dialog) = self.dialog.take() {
-            self.dialog_key(dialog, ev, action, now)
+            // En un cuadro, las de moverse siempre valen para moverse.
+            self.dialog_key(dialog, ev, physical(ev).or(action), now)
+        } else if let Some(order) = self.config.keys.order(ev).map(String::from) {
+            if let Err(why) = self.line(&order, now) {
+                self.notice = Some(why);
+            }
+            true
         } else {
             // Con mayúsculas, las flechas siempre son para avanzar y retroceder en la canción.
             let glides = !ev.modifiers.contains(KeyModifiers::SHIFT);
@@ -567,6 +595,15 @@ impl App {
 
     /// Atiende una tecla con un cuadro abierto, que llega cerrado: aquí se decide si sigue.
     fn dialog_key(&mut self, mut dialog: Dialog, ev: &KeyEvent, action: Option<Action>, now: Instant) -> bool {
+        // Mientras se espera una tecla, ninguna hace lo suyo.
+        if let Dialog::Keys(keyboard) = &mut dialog
+            && keyboard.wait.is_some()
+        {
+            if self.keyboard_key(keyboard, ev, action, now) {
+                self.dialog = Some(dialog);
+            }
+            return true;
+        }
         // Si las letras son texto, solo mandan las teclas que no escriben nada.
         let writing = match &dialog {
             Dialog::Name { .. } | Dialog::Palette(_) => true,
@@ -583,8 +620,14 @@ impl App {
             Dialog::Help(offset) => match action {
                 // El dibujo recorta el límite inferior.
                 Some(Action::Down) => offset.set(offset.get() + 1),
+                Some(Action::Last) => offset.set(usize::MAX >> 1),
                 Some(Action::Up) => offset.set(offset.get().saturating_sub(1)),
-                Some(Action::Help | Action::Back | Action::Select) => return true,
+                Some(Action::First) => offset.set(0),
+                Some(Action::Help | Action::Back) => return true,
+                Some(Action::Select) => {
+                    self.open_keyboard(None);
+                    return true;
+                }
                 Some(action) => return self.act(action, now),
                 None => {}
             },
@@ -597,6 +640,7 @@ impl App {
                         Naming::Value(look) => self.open_look(*look),
                         Naming::Trait(what, part) => self.open_section_look(*what, *part),
                         Naming::Entry(entry) | Naming::Icon(entry) => self.open_entries(*entry),
+                        Naming::Shortcut(_) => self.open_keyboard(None),
                         Naming::Art(kind, moment) => self.open_studio(*kind, *moment, None),
                         _ => {}
                     }
@@ -650,6 +694,11 @@ impl App {
             }
             Dialog::Entries { selected, .. } => {
                 if !self.entries_key(selected, ev, action) {
+                    return true;
+                }
+            }
+            Dialog::Keys(keyboard) => {
+                if !self.keyboard_key(keyboard, ev, action, now) {
                     return true;
                 }
             }
@@ -718,6 +767,7 @@ impl App {
                         Confirmed::Delete(playlist) => self.delete(playlist),
                         Confirmed::Disconnect => self.disconnect(),
                         Confirmed::Window => self.open_window(),
+                        Confirmed::Keys => self.reset_keys(),
                         Confirmed::Art { kind, moment, file } => self.delete_art(*kind, *moment, file),
                     }
                     return true;
@@ -848,13 +898,15 @@ impl App {
     /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada; `None`, nunca.
     pub fn next_update(&self, now: Instant) -> Option<Duration> {
         let volume = self.volume_until.and_then(|until| until.checked_duration_since(now)).filter(|w| !w.is_zero());
+        let beat = self.next_beat(now);
+        if self.is_moving() {
+            // Lo demás sale en el fotograma siguiente: así no hay dibujos entre medias, que se ven como tirones.
+            return beat;
+        }
         let all = [
+            beat,
             self.player.next_update(now),
-            self.next_frame(now),
-            self.next_tick(now),
             self.next_background(now),
-            self.next_scene(now),
-            self.next_transition(now),
             self.next_studio(now),
             self.next_question(now),
             self.next_verse(now),
@@ -866,10 +918,6 @@ impl App {
     /// Si se ve el volumen en grande.
     pub fn shows_volume(&self, now: Instant) -> bool {
         self.volume_until.is_some_and(|until| now < until)
-    }
-
-    fn next_transition(&self, now: Instant) -> Option<Duration> {
-        self.stage.borrow().next(self.config.transitions.fps, now)
     }
 
     /// Si se está pasando de una cosa a otra.
@@ -898,6 +946,7 @@ impl App {
                 match &self.dialog {
                     Some(Dialog::Look { look, .. }) => look.place().0.hash(h),
                     Some(Dialog::Section { what, .. }) => what.key().hash(h),
+                    Some(Dialog::Keys(keyboard)) => keyboard.group.hash(h),
                     Some(Dialog::Studio(studio)) => studio.kind.folder().hash(h),
                     _ => {}
                 }
@@ -907,31 +956,18 @@ impl App {
         }
     }
 
-    /// Las barras se mueven mientras suena algo y, después, hasta que han bajado.
-    fn next_frame(&self, now: Instant) -> Option<Duration> {
-        let spectrum = self.spectrum.as_ref().filter(|_| self.room.get() > 0)?;
-        let moving = self.player.is_playing() || !spectrum.is_flat();
-        moving.then(|| spectrum.next_frame(now))
+    /// Si hay que oír la música: las barras se mueven mientras suena algo y, después, hasta que han bajado.
+    fn hears(&self) -> bool {
+        let spectrum = self.spectrum.as_ref().filter(|_| self.room.get() > 0);
+        spectrum.is_some_and(|spectrum| self.player.is_playing() || !spectrum.is_flat())
     }
 
-    /// Si hay algo en pantalla que se dibuja muchas veces por segundo.
-    pub fn is_moving(&self, now: Instant) -> bool {
-        let next = [self.next_frame(now), self.next_tick(now), self.next_scene(now), self.next_transition(now)];
-        next.iter().any(Option::is_some) || self.studio_moves(now)
-    }
-
-    /// Calcula los fotogramas que ya tocan. `listen` da el sonido y sus muestras por segundo, para
+    /// Calcula el fotograma siguiente, si ya toca. `listen` da el sonido y sus muestras por segundo, para
     /// el visualizador. Devuelve si hay algo que volver a dibujar.
     pub fn animate(&mut self, now: Instant, listen: impl FnOnce(&mut [f32]) -> u32) -> bool {
-        let due = self.next_frame(now).is_some_and(|wait| wait.is_zero());
-        let period = Duration::from_secs(1) / self.ears_fps();
-        if let Some(spectrum) = self.spectrum.as_mut().filter(|_| due) {
-            spectrum.update(self.room.get(), period, now, listen);
-        }
         self.ask_words(now);
         // Todos, aunque ya se sepa que hay que dibujar.
-        let seen = due && self.config.visualizer.enabled;
-        self.tick(now) | self.move_background(now) | self.move_scene(now) | self.watch_studio(now) | seen
+        self.beat(now, listen) | self.move_background(now) | self.watch_studio(now)
     }
 
     /// Atiende un aviso del motor de audio. Devuelve si hay algo que volver a dibujar.
@@ -1492,6 +1528,10 @@ impl App {
             Naming::Trait(what, part) => Input::new(&self.written_trait(*what, *part)),
             Naming::Entry(entry) => Input::new(self.config.sections.name(*entry)),
             Naming::Icon(entry) => Input::new(self.config.sections.own_icon(*entry)),
+            Naming::Shortcut(key) => {
+                let own = self.config.keys.orders().iter().find(|(own, _)| own == key);
+                Input::new(own.map_or("/", |(_, order)| order))
+            }
             _ => Input::default(),
         };
         self.dialog = Some(Dialog::Name { input, what, track });
@@ -1518,6 +1558,7 @@ impl App {
                 self.open_entries(*entry);
                 return Ok(());
             }
+            Naming::Shortcut(key) => return self.write_shortcut(*key, name),
             Naming::Value(look) => {
                 self.write(*look, name)?;
                 if *look == Look::Background {

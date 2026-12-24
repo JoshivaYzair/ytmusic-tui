@@ -9,6 +9,7 @@ use toml::{Table, Value};
 use unicode_width::UnicodeWidthStr;
 
 use crate::art::{self, Kind};
+use crate::command;
 use crate::design::map::What;
 use crate::keys::{Action, Key, KeyMap};
 use crate::layout::{Animations, Bars, Layout, Lyrics, Pick, Scene, Symbols, Transitions, Volume, check_characters};
@@ -64,11 +65,21 @@ struct Raw {
     font: Font,
     cache: Cache,
     keys: Table,
+    shortcuts: Shortcuts,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Shortcuts {
+    /// Cada una, una tecla y su orden: `f5 = /play rock r`.
+    list: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ui {
+    /// Fotogramas por segundo de todo lo que se mueve.
+    pub fps: u32,
     pub show_covers: bool,
     /// Filas que ocupa cada canción en una lista, con su portada al lado; 0, una y sin portada.
     pub list_covers: u16,
@@ -128,7 +139,6 @@ pub struct Visualizer {
     pub height: u16,
     pub bar_width: u16,
     pub bar_gap: u16,
-    pub fps: u32,
 }
 
 /// La imagen que se ve detrás de todo.
@@ -213,6 +223,7 @@ impl Config {
         let mut table: Table = DEFAULT.parse().map_err(|e| format!("default.toml: {e}"))?;
         let mut user = parse_toml(&text).map_err(here)?;
         forget_old(&mut user);
+        keep_frames(&mut user);
         let chosen = |table: &Table| Some(table.get("theme")?.get("name")?.as_str()?.to_owned());
         let name = chosen(&user).or_else(|| chosen(&table)).unwrap_or_default();
         let mut read: Vec<_> = path.iter().map(|path| (path.to_path_buf(), text.clone())).collect();
@@ -223,7 +234,7 @@ impl Config {
         let (raw, theme, sections) = check(table).map_err(here)?;
         Ok(Self {
             theme,
-            keys: key_map(&raw.keys, &keys).map_err(here)?,
+            keys: key_map(&raw.keys, &keys, &raw.shortcuts.list).map_err(here)?,
             layout: raw.layout,
             sections,
             symbols: raw.symbols,
@@ -426,6 +437,7 @@ impl Config {
         let _ = add_theme(&mut table, &self.theme.name, path, path, &mut Vec::new());
         let mut own = self.text.parse().unwrap_or_default();
         forget_old(&mut own);
+        keep_frames(&mut own);
         merge_look(&mut table, own);
         fn plain(value: &Value) -> String {
             match value {
@@ -611,6 +623,9 @@ fn add_theme(
 fn own_theme(text: &str) -> Result<(Table, String), String> {
     let mut look = parse_toml(text)?;
     forget_old(&mut look);
+    if let Some(Value::Table(bars)) = look.get_mut("visualizer") {
+        bars.remove("fps");
+    }
     if let Some(other) = look.keys().find(|key| !LOOK.contains(&key.as_str())) {
         return Err(format!("{other}: en un tema solo puede haber [{}]", LOOK.join("], [")));
     }
@@ -630,13 +645,28 @@ fn own_theme(text: &str) -> Result<(Table, String), String> {
 
 /// Quita las opciones de otras versiones que ya no hay, para que no den error.
 fn forget_old(table: &mut Table) {
-    for (section, key) in [("cache", "max_mb"), ("animations", "lists")] {
+    for (section, key) in [("cache", "max_mb"), ("animations", "lists"), ("transitions", "fps"), ("scene", "fps")] {
         if let Some(Value::Table(section)) = table.get_mut(section) {
             section.remove(key);
         }
     }
+    if let Some(Value::Table(animations)) = table.get_mut("animations")
+        && let Some(speed) = animations.remove("fps")
+    {
+        animations.entry("symbols_speed").or_insert(speed);
+    }
     if let Some(Value::Table(layout)) = table.get_mut("layout") {
         move_old(layout);
+    }
+}
+
+/// Hasta la 0.16, cada cosa tenía sus fotogramas por segundo. Ahora hay unos para todo: si se habían pedido más de
+/// los de siempre para las barras, se respetan.
+fn keep_frames(table: &mut Table) {
+    let Some(Value::Table(bars)) = table.get_mut("visualizer") else { return };
+    let Some(frames) = bars.remove("fps").filter(|frames| frames.as_integer().is_some_and(|n| n > 60)) else { return };
+    if let Value::Table(ui) = table.entry("ui").or_insert(Value::Table(Table::new())) {
+        ui.entry("fps").or_insert(frames);
     }
 }
 
@@ -712,10 +742,8 @@ fn check(table: Table) -> Result<(Raw, Theme, Sections), String> {
     for (name, ok, range) in [
         ("layout.sidebar_width", sidebar == 0 || (12..=80).contains(&sidebar), "12-80, o ser 0"),
         ("animations.titles_speed", (1..=40).contains(&raw.animations.titles_speed), "1-40"),
-        ("animations.fps", (1..=30).contains(&raw.animations.fps), "1-30"),
+        ("animations.symbols_speed", (1..=60).contains(&raw.animations.symbols_speed), "1-60"),
         ("transitions.duration", (50..=3000).contains(&raw.transitions.duration), "50-3000"),
-        ("transitions.fps", (5..=120).contains(&raw.transitions.fps), "5-120"),
-        ("scene.fps", (1..=60).contains(&raw.scene.fps), "1-60"),
         ("scene.strength", (5..=100).contains(&raw.scene.strength), "5-100"),
         ("scene.density", (1..=100).contains(&raw.scene.density), "1-100"),
         ("volume.width", (4..=40).contains(&raw.volume.width), "4-40"),
@@ -723,6 +751,7 @@ fn check(table: Table) -> Result<(Raw, Theme, Sections), String> {
         ("lyrics.offset", (-10_000..=10_000).contains(&raw.lyrics.offset), "-10000 y 10000"),
         ("window.opacity", (20..=100).contains(&raw.window.opacity), "20-100"),
         ("window.padding", raw.window.padding <= 60, "0-60"),
+        ("ui.fps", (10..=240).contains(&raw.ui.fps), "10-240"),
         ("ui.list_covers", raw.ui.list_covers == 0 || (2..=6).contains(&raw.ui.list_covers), "2-6, o ser 0"),
         ("search.width", (40..=160).contains(&raw.search.width), "40-160"),
         ("search.rows", (3..=20).contains(&raw.search.rows), "3-20"),
@@ -733,9 +762,8 @@ fn check(table: Table) -> Result<(Raw, Theme, Sections), String> {
         ("visualizer.height", (2..=20).contains(&v.height), "2-20"),
         ("visualizer.bar_width", (1..=8).contains(&v.bar_width), "1-8"),
         ("visualizer.bar_gap", v.bar_gap <= 4, "0-4"),
-        ("visualizer.fps", (5..=240).contains(&v.fps), "5-240"),
         ("background.strength", (5..=100).contains(&raw.background.strength), "5-100"),
-        ("background.fps", (1..=30).contains(&raw.background.fps), "1-30"),
+        ("background.fps", (1..=50).contains(&raw.background.fps), "1-50"),
         ("font.size", raw.font.size == 0 || (6..=72).contains(&raw.font.size), "6-72, o ser 0"),
         ("cache.pages", raw.cache.pages <= 200, "0-200"),
     ] {
@@ -1008,7 +1036,8 @@ fn merge(base: &mut Table, over: Table) {
 
 /// `own` son las que ha puesto la persona. Mandan sobre las demás: una versión nueva puede estrenar
 /// una tecla que ya usaba.
-fn key_map(table: &Table, own: &Table) -> Result<KeyMap, String> {
+/// `shortcuts` son las que dan una orden, y van por delante de las de siempre.
+fn key_map(table: &Table, own: &Table, shortcuts: &[String]) -> Result<KeyMap, String> {
     if let Some(name) = table.keys().find(|n| !Action::ALL.iter().any(|(_, a, _)| a == n)) {
         return Err(format!("keys.{name}: acción desconocida"));
     }
@@ -1016,7 +1045,12 @@ fn key_map(table: &Table, own: &Table) -> Result<KeyMap, String> {
     let is_own = |name: &str| own.contains_key(name);
     let first = Action::ALL.iter().filter(|(_, name, _)| is_own(name));
     let last = Action::ALL.iter().filter(|(_, name, _)| !is_own(name));
-    for (action, name, _) in first.chain(last) {
+    first.clone().for_each(|(action, ..)| map.owns(*action));
+    let count = first.clone().count();
+    for (i, (action, name, _)) in first.chain(last).enumerate() {
+        if i == count {
+            add_shortcuts(&mut map, shortcuts)?;
+        }
         let value = table.get(*name).ok_or_else(|| format!("keys.{name}: falta"))?;
         let keys = match value {
             Value::Array(list) => list.as_slice(),
@@ -1027,11 +1061,37 @@ fn key_map(table: &Table, own: &Table) -> Result<KeyMap, String> {
             let key = Key::parse(text).map_err(|e| format!("keys.{name}: {e}"))?;
             match map.bind(key, *action) {
                 Err(e) if is_own(name) => return Err(format!("keys: {e}")),
+                // La tiene un atajo o una acción que ha tocado la persona.
                 _ => {}
             }
         }
     }
+    if count == Action::ALL.len() {
+        add_shortcuts(&mut map, shortcuts)?;
+    }
     Ok(map)
+}
+
+fn add_shortcuts(map: &mut KeyMap, shortcuts: &[String]) -> Result<(), String> {
+    for text in shortcuts {
+        let bad = |why: &str| format!("shortcuts.list: «{text}»: {why}");
+        // La tecla también puede ser un igual.
+        let parts = text.split_once(" = ").or_else(|| text.split_once('='));
+        let (key, order) = parts.ok_or_else(|| bad("se escribe como \"f5 = /play rock r\""))?;
+        let key = Key::parse(key.trim()).map_err(|e| bad(&e))?;
+        let order = order.trim();
+        command::check(order).map_err(|e| bad(&e))?;
+        if order.is_empty() {
+            return Err(bad("falta la orden"));
+        }
+        map.order_with(key, order).map_err(|e| format!("shortcuts.list: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Un atajo tal como se escribe en la lista.
+pub fn shortcut(key: Key, order: &str) -> String {
+    format!("{} = {order}", key.text())
 }
 
 /// `%APPDATA%\ytmusic-tui\config.toml`, `~/Library/Application Support/...` o
@@ -1087,8 +1147,8 @@ mod tests {
         assert_eq!(value("animations.enabled", "Sí").unwrap(), "true");
         assert_eq!(value("keys.search", "ctrl+f /").unwrap(), "[\"ctrl+f\", \"/\"]");
         assert_eq!(value("theme.volume", "#ff0000, cyan").unwrap(), "[\"#ff0000\", \"cyan\"]");
-        assert_eq!(value("visualizer.fps", "144").unwrap(), "144");
-        assert!(value("visualizer.fps", "mucho").unwrap_err().contains("visualizer.fps: escribe un número"));
+        assert_eq!(value("ui.fps", "144").unwrap(), "144");
+        assert!(value("ui.fps", "mucho").unwrap_err().contains("ui.fps: escribe un número"));
         assert!(value("search.dim", "quizá").is_err());
         let config = Config::parse("[layout]\nborders = \"double\"").unwrap();
         assert_eq!(config.value(&find("layout.borders")), "double");
@@ -1280,10 +1340,10 @@ mod tests {
         assert_eq!(seen(&c).0, "fondos/b.png");
         // Lo que no vale no se queda.
         let before = fs::read_to_string(folder.0.join("themes/mi-tema.toml")).unwrap();
-        assert!(c.set_in_theme(&[Setting::new("scene", "fps", "0".into())]).unwrap_err().contains("scene.fps"));
+        assert!(c.set_in_theme(&[Setting::new("scene", "density", "0".into())]).unwrap_err().contains("scene.density"));
         assert_eq!(fs::read_to_string(folder.0.join("themes/mi-tema.toml")).unwrap(), before);
         c.set(&theme("claro")).unwrap();
-        assert!(c.set_in_theme(&[Setting::new("scene", "fps", "0".into())]).is_err());
+        assert!(c.set_in_theme(&[Setting::new("scene", "density", "0".into())]).is_err());
         assert!(!folder.0.join("themes/claro.toml").exists());
     }
 
@@ -1403,7 +1463,7 @@ mod tests {
             ("[player]\nvolumen = 3", "volumen"),
             ("[player]\ninitial_volume = 101", "initial_volume"),
             ("[player]\nrefresh_ms = 10", "refresh_ms"),
-            ("[visualizer]\nfps = 0", "visualizer.fps"),
+            ("[ui]\nfps = 0", "ui.fps"),
             ("[scene]\nname = \"lluvia\"", "matrix"),
             ("[transitions]\ntab = \"nada\"", "dissolve"),
             ("[transitions]\nduration = 10", "transitions.duration"),

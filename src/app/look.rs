@@ -25,7 +25,6 @@ pub enum Look {
     Scene,
     SceneStrength,
     SceneDensity,
-    SceneFrames,
     SceneAlways,
     Cover,
     ListCovers,
@@ -37,6 +36,8 @@ pub enum Look {
     Search,
     Suggestions,
     Mouse,
+    /// Abre el cuadro de las teclas.
+    Keys,
     Screen,
     Deck,
     /// Una sección de la pantalla, que se abre en su cuadro.
@@ -66,6 +67,7 @@ pub enum Look {
     Loading,
     Border,
     Titles,
+    Smooth,
     Window,
     Font,
     FontSize,
@@ -133,7 +135,6 @@ impl Look {
                 (Self::Scene, "Dibujo que se mueve"),
                 (Self::SceneStrength, "Cuánto se nota el dibujo"),
                 (Self::SceneDensity, "Cuánto hay"),
-                (Self::SceneFrames, "Fotogramas por segundo"),
                 (Self::SceneAlways, "Se mueve también sin música"),
             ],
         ),
@@ -152,6 +153,7 @@ impl Look {
                 (Self::Search, "Barra fija para buscar"),
                 (Self::Suggestions, "Sugerencias de YouTube Music"),
                 (Self::Mouse, "Ratón"),
+                (Self::Keys, "Cambiar las teclas…"),
             ],
         ),
         (
@@ -199,13 +201,14 @@ impl Look {
                 (Self::Visualizer, "Visualizador"),
                 (Self::Bars, "Forma de las barras"),
                 (Self::BarsHeight, "Altura de las barras"),
-                (Self::Frames, "Fotogramas por segundo"),
             ],
         ),
         (
             "Animación",
             &[
                 (Self::Animations, "Animaciones"),
+                (Self::Frames, "Fotogramas por segundo de todo"),
+                (Self::Smooth, "Colores y barras, poco a poco"),
                 (Self::Studio, "Crear y probar animaciones…"),
                 (Self::Loader, "Mientras carga"),
                 (Self::Passing(Moment::Section), "Al abrir una sección"),
@@ -271,7 +274,6 @@ const GRADIENTS: [&str; 4] =
     ["#ff5a50, #fabd2f", "#7aa2f7, #cba6f7, #ff79c6", "#88c0d0, #5e81ac", "#1db954, #fabd2f, #ff5a50"];
 
 /// Lo que recorren las flechas en lo demás.
-const SCENE_FRAMES: [u32; 7] = [4, 8, 10, 15, 20, 30, 60];
 const VOLUME_WIDTHS: [u16; 7] = [6, 8, 10, 16, 24, 32, 40];
 const DURATIONS: [u32; 8] = [150, 250, 350, 500, 750, 1000, 1500, 2500];
 const TITLES: [u32; 7] = [2, 4, 6, 8, 12, 20, 40];
@@ -291,7 +293,7 @@ const OPACITIES: [u8; 7] = [40, 50, 60, 70, 80, 90, 100];
 const PADDINGS: [u16; 6] = [0, 4, 8, 16, 24, 40];
 
 /// Los fotogramas por segundo que recorren las flechas; escribiéndolos vale cualquiera hasta 240.
-const FRAMES: [u32; 9] = [15, 24, 30, 45, 60, 90, 120, 144, 240];
+const FRAMES: [u32; 8] = [30, 60, 75, 90, 120, 144, 165, 240];
 /// Los tamaños de letra que recorren las flechas; el 0 es el que traiga la ventana.
 const SIZES: [u16; 14] = [0, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 20, 24, 28];
 /// Lo que ocupa una canción en una lista con portadas; en el archivo puede ser más.
@@ -330,7 +332,6 @@ impl App {
             },
             Look::SceneStrength => format!("{} %", self.config.scene.strength),
             Look::SceneDensity => format!("{} %", self.config.scene.density),
-            Look::SceneFrames => self.config.scene.fps.to_string(),
             Look::SceneAlways => yes(self.config.scene.always),
             Look::Cover => yes(self.config.ui.show_covers),
             Look::ListCovers => {
@@ -349,6 +350,7 @@ impl App {
             Look::Center => yes(self.config.search.center),
             Look::Search => self.side_of(What::Search).map_or("no", Side::text).into(),
             Look::Mouse => yes(self.config.ui.mouse),
+            Look::Keys => String::new(),
             Look::Screen => layout.screen.text().into(),
             Look::Deck => layout.player.text().into(),
             Look::Suggestions => yes(self.config.search.online),
@@ -358,9 +360,9 @@ impl App {
             Look::Bars => bars.style.text().into(),
             Look::BarsHeight => format!("{} filas", bars.height),
             // Los que se ven de verdad pueden ser menos: depende del equipo.
-            Look::Frames => match self.spectrum.as_ref().map(Spectrum::frames_per_second) {
-                Some(seen) if seen > 0 && self.player.is_playing() => format!("{} (salen {seen})", bars.fps),
-                _ => bars.fps.to_string(),
+            Look::Frames => match self.frames_per_second() {
+                seen if seen > 0 && self.is_moving() => format!("{} (salen {seen})", self.config.ui.fps),
+                _ => self.config.ui.fps.to_string(),
             },
             Look::Ground if self.config.theme.background == Color::Reset => "el de la terminal".into(),
             Look::Ground => "el del tema".into(),
@@ -400,6 +402,7 @@ impl App {
             Look::Retro => yes(self.config.window.retro),
             Look::Padding => format!("{} puntos", self.config.window.padding),
             Look::Animations => yes(self.config.animations.enabled),
+            Look::Smooth => yes(self.config.animations.smooth),
             Look::Loader => self.config.animations.loader.text().into(),
             Look::Passing(moment) => moment.of(&self.config.transitions).text().into(),
             Look::Duration => format!("{} ms", self.config.transitions.duration),
@@ -502,6 +505,7 @@ impl App {
                 Look::Lyrics if self.player.track().is_none() => self.nothing_plays(),
                 Look::Lyrics => self.open_lyrics(),
                 Look::Studio => self.open_studio(Kind::Transition, None, None),
+                Look::Keys => self.open_keyboard(None),
                 Look::Passing(moment) => self.open_studio(Kind::Transition, Some(moment), None),
                 Look::Scene => self.open_studio(Kind::Scene, None, None),
                 Look::Loader => self.open_studio(Kind::Loader, None, None),
@@ -516,7 +520,6 @@ impl App {
                 | Look::FontSize
                 | Look::SceneStrength
                 | Look::SceneDensity
-                | Look::SceneFrames
                 | Look::VolumeWidth
                 | Look::Duration
                 | Look::Playing
@@ -571,7 +574,6 @@ impl App {
                 | Look::Scene
                 | Look::SceneStrength
                 | Look::SceneDensity
-                | Look::SceneFrames
                 | Look::SceneAlways
         );
         if look.needs_window() && !self.has_window(look) {
@@ -629,7 +631,6 @@ impl App {
             Look::SceneDensity => {
                 set("scene", "density", near(&STRENGTHS, self.config.scene.density, forward).to_string())
             }
-            Look::SceneFrames => set("scene", "fps", near(&SCENE_FRAMES, self.config.scene.fps, forward).to_string()),
             Look::SceneAlways => toggle("scene", "always", self.config.scene.always),
             Look::Cover => toggle("ui", "show_covers", self.config.ui.show_covers),
             Look::ListCovers => {
@@ -665,6 +666,7 @@ impl App {
             }
             Look::Center => toggle("search", "center", self.config.search.center),
             Look::Mouse => toggle("ui", "mouse", self.config.ui.mouse),
+            Look::Keys => return self.open_keyboard(None),
             Look::Screen => self.with_player(next(&layout.screen, self.config.arts(Kind::Screen), forward)),
             Look::Deck => set("layout", "player", next(&layout.player, self.config.arts(Kind::Player), forward)),
             Look::Search => self.next_row(What::Search, forward),
@@ -678,7 +680,7 @@ impl App {
                 let height = if forward { (height + 1).min(20) } else { (height - 1).max(2) };
                 set("visualizer", "height", height.to_string())
             }
-            Look::Frames => set("visualizer", "fps", near(&FRAMES, self.config.visualizer.fps, forward).to_string()),
+            Look::Frames => set("ui", "fps", near(&FRAMES, self.config.ui.fps, forward).to_string()),
             Look::Volume => set("volume", "style", next(&Pick::Known(self.config.volume.style), Vec::new(), forward)),
             Look::VolumeWidth => {
                 set("volume", "width", near(&VOLUME_WIDTHS, self.config.volume.width, forward).to_string())
@@ -700,6 +702,7 @@ impl App {
                 set("lyrics", "offset", offset.clamp(-10_000, 10_000).to_string())
             }
             Look::Animations => toggle("animations", "enabled", self.config.animations.enabled),
+            Look::Smooth => toggle("animations", "smooth", self.config.animations.smooth),
             Look::Loader => {
                 let own = self.config.arts(Kind::Loader);
                 let loader = next(&self.config.animations.loader, own.clone(), forward);
@@ -831,13 +834,12 @@ impl App {
     /// Lo que vale una fila que se puede escribir, tal como se escribe.
     pub(super) fn written(&self, look: Look) -> String {
         match look {
-            Look::Frames => self.config.visualizer.fps.to_string(),
+            Look::Frames => self.config.ui.fps.to_string(),
             Look::FontSize => self.config.font.size.to_string(),
             Look::Strength => self.config.background.strength.to_string(),
             Look::Background => self.config.background.image.clone(),
             Look::SceneStrength => self.config.scene.strength.to_string(),
             Look::SceneDensity => self.config.scene.density.to_string(),
-            Look::SceneFrames => self.config.scene.fps.to_string(),
             Look::VolumeWidth => self.config.volume.width.to_string(),
             Look::Duration => self.config.transitions.duration.to_string(),
             Look::Playing => self.config.animations.playing.join(" "),
@@ -872,14 +874,13 @@ impl App {
         Ok(match look {
             Look::Playing => Setting::new("animations", "playing", array(text)),
             Look::Loading => Setting::new("animations", "loading", array(text)),
-            Look::Frames => Setting::new("visualizer", "fps", number()?),
+            Look::Frames => Setting::new("ui", "fps", number()?),
             Look::FontSize => Setting::new("font", "size", number()?),
             Look::Strength => Setting::new("background", "strength", number()?),
             // El Explorador de Windows copia las rutas entre comillas.
             Look::Background => Setting::new("background", "image", quoted(text.trim_matches('"'))),
             Look::SceneStrength => Setting::new("scene", "strength", number()?),
             Look::SceneDensity => Setting::new("scene", "density", number()?),
-            Look::SceneFrames => Setting::new("scene", "fps", number()?),
             Look::VolumeWidth => Setting::new("volume", "width", number()?),
             Look::Duration => Setting::new("transitions", "duration", number()?),
             Look::LyricsOffset => {
@@ -996,36 +997,6 @@ impl App {
         if let Err(e) = self.paint(part, all[turn(at, all.len(), forward)]) {
             self.notice = Some(e);
         }
-    }
-
-    /// Cuánto falta para el próximo fotograma de las animaciones, si hay algo moviéndose en pantalla.
-    pub(super) fn next_tick(&self, now: Instant) -> Option<Duration> {
-        let period = Duration::from_secs(1) / self.config.animations.fps;
-        let next = |last: Instant| (last + period).saturating_duration_since(now);
-        self.lively.get().then(|| self.ticked.map_or(Duration::ZERO, next))
-    }
-
-    /// Pasa al fotograma siguiente si ya toca. Devuelve si hay algo que volver a dibujar.
-    pub(super) fn tick(&mut self, now: Instant) -> bool {
-        let due = self.next_tick(now).is_some_and(|wait| wait.is_zero());
-        if due {
-            self.frame += 1;
-            let id = self.player.track().map(|t| &*t.id);
-            if id != self.song.as_deref() {
-                self.song = id.map(Box::from);
-                self.song_frame = self.frame;
-            }
-        }
-        // Lo que empiece a moverse ahora espera un fotograma entero.
-        if due || !self.lively.get() {
-            self.ticked = Some(now);
-        }
-        due
-    }
-
-    /// Fotogramas desde que empezó la canción que suena.
-    pub fn song_frame(&self) -> usize {
-        self.frame - self.song_frame
     }
 }
 

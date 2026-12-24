@@ -1,4 +1,4 @@
-//! El dibujo que se mueve detrás de todo: cuál es y qué fotograma toca.
+//! El dibujo que se mueve detrás de todo: cuál es y por dónde va.
 
 use super::*;
 use crate::art::{Art, Kind};
@@ -19,7 +19,6 @@ pub struct Backdrop {
     from: Option<layout::Scene>,
     /// Lo que lleva moviéndose, sin las pausas.
     time: Duration,
-    last: Option<Instant>,
 }
 
 impl Backdrop {
@@ -35,12 +34,6 @@ impl App {
 
     pub fn scene_time(&self) -> f32 {
         self.backdrop.time.as_secs_f32()
-    }
-
-    /// Los fotogramas por segundo del que hay: uno de la persona puede decir los suyos.
-    pub fn scene_fps(&self) -> u32 {
-        let own = if let Some(Moving::Own(art)) = &self.backdrop.scene { art.fps } else { None };
-        own.unwrap_or(self.config.scene.fps)
     }
 
     /// Prepara el que dice la configuración, si ha cambiado. Uno de la persona se lee otra vez siempre que
@@ -66,28 +59,14 @@ impl App {
         changed
     }
 
-    /// Cuánto falta para el fotograma siguiente. Sin música, parado, salvo que se pida lo contrario.
-    pub(super) fn next_scene(&self, now: Instant) -> Option<Duration> {
-        let moves = self.backdrop.scene.is_some() && (self.player.is_playing() || self.config.scene.always);
-        let period = Duration::from_secs(1) / self.scene_fps();
-        let next = |last: Instant| (last + period).saturating_duration_since(now);
-        moves.then(|| self.backdrop.last.map_or(Duration::ZERO, next))
+    /// Si se está moviendo. Sin música se para, salvo que se pida lo contrario.
+    pub fn scene_moves(&self) -> bool {
+        self.backdrop.scene.is_some() && (self.player.is_playing() || self.config.scene.always)
     }
 
-    /// Pasa al fotograma siguiente si ya toca. Devuelve si hay que volver a dibujar.
-    pub(super) fn move_scene(&mut self, now: Instant) -> bool {
-        let Some(wait) = self.next_scene(now) else {
-            // Después de una pausa sigue por donde iba.
-            self.backdrop.last = None;
-            return false;
-        };
-        if !wait.is_zero() {
-            return false;
+    pub(super) fn move_scene(&mut self, gone: Duration) {
+        if self.scene_moves() {
+            self.backdrop.time += gone;
         }
-        let period = Duration::from_secs(1) / self.scene_fps();
-        let gone = self.backdrop.last.map_or(period, |last| now.saturating_duration_since(last));
-        self.backdrop.time += gone.min(period * 3);
-        self.backdrop.last = Some(now);
-        true
     }
 }

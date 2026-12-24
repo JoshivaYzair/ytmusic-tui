@@ -79,7 +79,6 @@ pub struct Stage {
     /// Dónde estaba el último cuadro.
     dialog: Rect,
     seed: u32,
-    drawn: Option<Instant>,
     /// El que se quiere ver ya.
     asked: Option<Pick<Transition>>,
 }
@@ -152,7 +151,7 @@ impl Stage {
         }
         let (spent, whole) = (now.saturating_duration_since(running.start), running.effect.duration(app));
         // El primer dibujo ya se mueve.
-        let done = (spent + period(app.config.transitions.fps)).as_secs_f32() / whole.as_secs_f32();
+        let done = (spent + app.period()).as_secs_f32() / whole.as_secs_f32();
         if done >= 1.0 || running.area.is_empty() || running.area != running.area.intersection(buf.area) {
             self.running.remove(at);
             return;
@@ -162,13 +161,15 @@ impl Stage {
     }
 
     /// Guarda lo que se ha dibujado para el próximo cambio.
-    pub fn end(&mut self, buf: &Buffer, app: &App, now: Instant) {
+    pub fn end(&mut self, buf: &Buffer, app: &App) {
         if !app.config.animations.enabled {
             return;
         }
-        self.drawn = Some(now);
         // Lo que no se ha llegado a dibujar no puede quedarse esperando.
         self.running.retain(|running| !running.old.is_empty());
+        if !self.running.is_empty() {
+            app.flows(Duration::ZERO);
+        }
         if self.screen.area != buf.area {
             self.screen = buf.clone();
             return;
@@ -185,16 +186,6 @@ impl Stage {
     pub fn moving(&self) -> impl Iterator<Item = Rect> {
         self.running.iter().map(|running| running.area)
     }
-
-    /// Cuánto falta para el siguiente fotograma, si hay algo cambiando.
-    pub fn next(&self, fps: u32, now: Instant) -> Option<Duration> {
-        let drawn = self.drawn.filter(|_| !self.running.is_empty())?;
-        Some((drawn + period(fps)).saturating_duration_since(now))
-    }
-}
-
-fn period(fps: u32) -> Duration {
-    Duration::from_secs(1) / fps.max(1)
 }
 
 /// Lo que se ve en una celda a medio camino.
@@ -210,9 +201,6 @@ enum Seen {
     /// Una letra con los colores de lo nuevo.
     Letter(char),
 }
-
-/// Los cuadros por segundo de un dibujo que no dice los suyos.
-const FRAMES: u32 = 12;
 
 /// Quién decide lo que se ve en cada celda.
 enum By<'a> {
@@ -233,6 +221,8 @@ struct Mix<'a> {
     characters: &'a str,
     running: &'a Running,
     now: Now<'a>,
+    /// Los cuadros por segundo del dibujo de la persona.
+    speed: u32,
 }
 
 impl<'a> Mix<'a> {
@@ -240,7 +230,8 @@ impl<'a> Mix<'a> {
         let mut moment = app.moment(done, bars);
         moment.seconds = done * running.effect.duration(app).as_secs_f32();
         let ink = app.config.theme.accent();
-        Self { done, ink, characters: &app.config.transitions.characters, running, now: moment }
+        let speed = if let Effect::Own(art) = &running.effect { app.speed_of(art) } else { 0 };
+        Self { done, ink, characters: &app.config.transitions.characters, running, now: moment, speed }
     }
 
     fn draw(&self, buf: &mut Buffer) {
@@ -255,9 +246,7 @@ impl<'a> Mix<'a> {
         let index = |x: u16, y: u16| usize::from(y) * usize::from(area.width) + usize::from(x);
         let mut by = match &self.running.effect {
             Effect::Known(effect) => By::Known(*effect),
-            Effect::Own(art) => {
-                By::Own(Box::new(art.at((area.width, area.height), art.fps.unwrap_or(FRAMES), self.now)))
-            }
+            Effect::Own(art) => By::Own(Box::new(art.at((area.width, area.height), self.speed, self.now))),
         };
         let paint = |cell: &mut Cell, symbol: char, style: Style| {
             // Sin lo que tuviera: puede ser una fila con los colores al revés.
@@ -436,7 +425,7 @@ mod tests {
                     Running { part: Part::Content, effect: effect.clone(), start: Instant::now(), seed: 7, area, old };
                 let mut buf = screen("b");
                 let now = Now { time: done, seconds: done, ..Now::default() };
-                Mix { done, ink: Style::new(), characters: "", running: &running, now }.draw(&mut buf);
+                Mix { done, ink: Style::new(), characters: "", running: &running, now, speed: 12 }.draw(&mut buf);
                 // Fuera de su zona no toca nada.
                 let outside = buf.area.positions().filter(|at| !area.contains(*at));
                 assert!(outside.into_iter().all(|at| buf[at].symbol() == "b"), "{name}");

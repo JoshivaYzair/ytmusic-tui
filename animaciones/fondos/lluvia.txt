@@ -3,10 +3,12 @@ characters = "|:."
 define = """
 lane = x + floor(y / 3)
 long = 2 + 3 * rand(lane, 12)
-around = h * (1 + rand(lane, 13))
-head = floor((t * (18 + 14 * rand(lane, 14)) + rand(lane, 15) * around) % around)
+around = h * (1 + rand(lane, 13)) + long + 1
+head = (t * (18 + 14 * rand(lane, 14)) + rand(lane, 15) * around) % around - 1
 behind = head - y
+part = max(behind, 0) / long
+soft = (1 - min(behind, 0) ^ 2) * min(long - behind, 1)
 """
-level = "if(rand(lane, 11) < density and behind >= 0 and behind < long, 1 - behind / long * 0.7, 0)"
-letter = "behind / long"
+level = "if(rand(lane, 11) < density and behind > -1 and behind < long, (1 - 0.7 * part) * soft, 0)"
+letter = "part"
 color = "1 - v"

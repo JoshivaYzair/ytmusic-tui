@@ -9,8 +9,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
 use super::dialog::{modal, touch_hint};
+use super::glow::Look;
 use super::{Hit, field, fill, framed, put, scene, scroll};
 use crate::app::{App, Palette};
+use crate::shades::mix;
 use crate::sixel::UNDER;
 
 /// Filas de la explicación de una orden, como mucho.
@@ -19,9 +21,6 @@ const MAX_HELP: usize = 4;
 /// Dibuja el buscador y devuelve dónde va el cursor.
 pub fn draw(area: Rect, buf: &mut Buffer, app: &App, palette: &Palette) -> Position {
     let (theme, options) = (&app.config.theme, &app.config.search);
-    if options.dim {
-        dim(area, buf, app);
-    }
     let width = (options.width + 2).min(area.width.saturating_sub(4));
     let inside = width - 4;
     let help = Help::new(app, palette, inside);
@@ -171,12 +170,15 @@ fn rule(inner: Rect, y: u16, buf: &mut Buffer, app: &App, borders: border::Set) 
     }
 }
 
-/// Apaga lo que queda detrás, para que el cuadro destaque. Las imágenes se quedan como están.
-fn dim(area: Rect, buf: &mut Buffer, app: &App) {
+/// Apaga lo que queda detrás, para que el cuadro destaque; a la parte `share` del camino, si se está apagando. Las
+/// imágenes se quedan como están.
+pub fn dim(area: Rect, buf: &mut Buffer, app: &App, share: f32) {
     let (ground, dim) = (scene::ground(app), app.config.theme.dim());
+    let known = Look::new(dim, ground).colors(&app.shades).filter(|_| share < 1.0);
     let behind = app.background().is_some();
     for at in area.positions() {
         let cell = &mut buf[at];
+        let was = known.and_then(|to| Some((Look::of(cell).colors(&app.shades)?, to)));
         let marked = cell.modifier.contains(Modifier::REVERSED) || cell.bg != ground;
         // Tocar las celdas de una imagen nítida la borraría.
         if cell.symbol() == UNDER || is_picture(cell, ground) {
@@ -193,6 +195,13 @@ fn dim(area: Rect, buf: &mut Buffer, app: &App) {
         }
         cell.modifier.remove(Modifier::BOLD);
         cell.set_style(dim);
+        if let Some(([ink, back], to)) = was {
+            cell.modifier.remove(Modifier::DIM);
+            cell.set_fg(mix(ink, to[0], share));
+            if marked && !behind {
+                cell.set_bg(mix(back, to[1], share));
+            }
+        }
     }
 }
 

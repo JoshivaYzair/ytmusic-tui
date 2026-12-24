@@ -170,7 +170,9 @@ menu = "☼"
 
 [animations]
 enabled = false             # solo hay movimiento mientras algo suena, carga o cambia; en pausa no gasta nada
-fps = 12                    # fotogramas por segundo (1-30)
+smooth = true               # los colores cambian poco a poco (la fila elegida, el borde…) y las barras no van a saltos
+symbols_speed = 12          # a cuántos cuadros por segundo pasan los símbolos y los dibujos hechos por cuadros
+                            # (1-60), si uno tuyo no dice otra cosa
 playing = ["▁", "▃", "▅", "▇", "▅", "▃"]  # junto a la canción que suena; [] deja el símbolo quieto
 loading = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 border = true               # da vueltas el degradado de border_active, si tiene uno
@@ -197,10 +199,11 @@ dialog = "iris"             # al abrir, cambiar y cerrar un cuadro
 song = "glitch"             # al cambiar de canción, en el reproductor
 theme = "dissolve"          # al cambiar de tema, en toda la pantalla
 duration = 350              # milisegundos (50-3000)
-fps = 30                    # fotogramas por segundo (5-120)
 characters = ""             # las letras de "wipe", "decode", "rain"…; vacío, las de cada uno
 
 [ui]
+fps = 60                    # fotogramas por segundo de todo lo que se mueve (10-240): con más, va más suave y gasta
+                            # más CPU. La terminal no enseña más de los que da la pantalla
 show_covers = true          # la portada de lo que suena, debajo de la barra lateral si no está ya en otro sitio
 list_covers = 3             # la portada de cada canción, en las listas: las filas que ocupa (2-6); 0, ninguna.
                             # Va donde estaría el número
@@ -240,8 +243,6 @@ style = "bars"              # "bars", "mirror" (desde el centro), "leds" (segmen
 height = 6                  # filas que ocupa (2-20)
 bar_width = 2               # celdas de cada barra (1-8)
 bar_gap = 1                 # celdas entre barras (0-4)
-fps = 60                    # fotogramas por segundo (5-240): con más, gasta más CPU. La terminal no enseña
-                            # más de los que da la pantalla
 
 [volume]
 # "stairs" (cada línea, más alta que la anterior), "bars" (líneas), "blocks" (bloques), "slider" (con un mando),
@@ -275,7 +276,7 @@ silence = "♪"               # lo que se ve donde no se canta
 # se guarda en el archivo del tema, así que cada tema tiene la suya; la que pongas aquí vale para todos.
 image = ""                  # vacío, ninguna
 strength = 35               # cuánto se nota (5-100): con mucho, cuesta más leer lo que hay encima
-fps = 10                    # fotogramas por segundo de un GIF, como mucho (1-30). Solo se mueve con la música
+fps = 25                    # fotogramas por segundo de un GIF, como mucho (1-50). Solo se mueve con la música
 native = true               # en la ventana propia la pinta Windows Terminal, con toda su calidad (y un GIF se
                             # mueve siempre). Con false, y en las demás terminales, se hace con caracteres
 
@@ -284,7 +285,6 @@ native = true               # en la ventana propia la pinta Windows Terminal, co
 # "fire", "plasma", "bubbles", "notes" o un archivo tuyo, como fondos/gato.txt. Se hacen en el taller: tecla o,
 # Animación. También va con cada tema.
 name = ""                   # vacío, ninguno
-fps = 10                    # fotogramas por segundo (1-60), si uno tuyo no dice otra cosa
 strength = 50               # cuánto se nota (5-100)
 density = 50                # cuánto hay (1-100)
 characters = ""             # sus letras; vacío, las de cada uno
@@ -345,3 +345,8 @@ theme = "t"
 customize = "o"
 help = "?"
 quit = ["q", "ctrl+c"]
+
+[shortcuts]
+# Teclas que dan una orden: la tecla, un igual y la orden, como se escribe en el buscador. Por ejemplo,
+# ["f5 = /play rock r", "ctrl+n = /tema nord"]. Desde la aplicación: tecla ?, Enter, grupo Tuyas.
+list = []

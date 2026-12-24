@@ -237,7 +237,9 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, theme):
             let total = above + (at.start..lines.len()).map(tall).sum::<usize>() - gap;
             let height = usize::from(area.height);
             let middle = (above + here / 2).saturating_sub((height - 1) / 2);
+            // Pasa por las filas de en medio, no salta de una línea a la siguiente.
             let first = middle.min(total.saturating_sub(height));
+            let first = app.karaoke.scroll.go(first as f32, 0.5, app).round() as usize;
             let mut row = 0;
             for (i, verse) in lines.iter().enumerate() {
                 let start = row;

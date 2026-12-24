@@ -35,6 +35,8 @@ pub struct Karaoke {
     chosen: Option<(usize, Instant)>,
     /// La primera fila que se ve de una sin tiempos; el dibujo la recorta.
     pub offset: Cell<usize>,
+    /// Por qué fila va la que sigue a la canción.
+    pub scroll: Slide,
 }
 
 /// En qué punto está la letra.

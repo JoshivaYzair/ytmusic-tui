@@ -133,6 +133,7 @@ impl App {
             Hit::Group(group) => {
                 let (at, len) = match &self.dialog {
                     Some(Dialog::Look { look, .. }) => (look.place().0, Look::GROUPS.len()),
+                    Some(Dialog::Keys(keyboard)) => (keyboard.group, KEY_GROUPS.len()),
                     Some(Dialog::Studio(studio)) => {
                         let all = art::Kind::ALL;
                         (all.iter().position(|kind| *kind == studio.kind).unwrap_or(0), all.len())
@@ -172,6 +173,8 @@ impl App {
             }
             Some(Dialog::Look { look, .. }) => look.place().1,
             Some(Dialog::Studio(studio)) => studio.selected,
+            // Mientras se espera una tecla no se elige otra fila.
+            Some(Dialog::Keys(keyboard)) if keyboard.wait.is_none() => keyboard.selected,
             Some(
                 Dialog::Pick { selected, .. }
                 | Dialog::Gallery { selected, .. }

@@ -251,8 +251,11 @@ impl Symbols {
 #[serde(deny_unknown_fields)]
 pub struct Animations {
     pub enabled: bool,
-    pub fps: u32,
-    /// Fotogramas de la canción que suena y de lo que está cargando; vacío, el símbolo de siempre.
+    /// Los colores cambian poco a poco, y las barras no van a saltos.
+    pub smooth: bool,
+    /// Los cuadros por segundo de los símbolos y de los dibujos hechos por cuadros.
+    pub symbols_speed: u32,
+    /// Los de la canción que suena y de lo que está cargando; vacío, el símbolo de siempre.
     pub playing: Vec<String>,
     pub loading: Vec<String>,
     /// El degradado del borde activo da vueltas.
@@ -539,7 +542,6 @@ pub struct Transitions {
     pub theme: Pick<Transition>,
     /// En milisegundos.
     pub duration: u32,
-    pub fps: u32,
     /// Los que usan los que dibujan con letras; vacío, los de cada uno.
     pub characters: String,
 }
@@ -603,7 +605,6 @@ pub struct Lyrics {
 pub struct Scene {
     /// Uno de `scene::ALL`, un archivo de texto o vacío, ninguno.
     pub name: String,
-    pub fps: u32,
     pub strength: u8,
     pub density: u8,
     /// Vacío, los de cada uno.
@@ -654,7 +655,7 @@ mod tests {
             ("[symbols]\nprogress = \"\"", "symbols.progress"),
             ("[symbols]\nlike = \"me gusta\"", "symbols.like"),
             ("[animations]\nplaying = [\"larguísimo\"]", "animations.playing"),
-            ("[animations]\nfps = 0", "animations.fps"),
+            ("[animations]\nsymbols_speed = 0", "animations.symbols_speed"),
             ("[visualizer]\nbar_width = 0", "visualizer.bar_width"),
         ] {
             let error = Config::parse(toml).unwrap_err();

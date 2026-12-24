@@ -48,12 +48,27 @@ pub struct Ink {
     pub tint: f32,
     /// El suyo, si no es el del tema.
     pub color: Option<Style>,
+    /// Lo que está entre dos celdas se ve en las dos, en cada una según lo cerca que esté. Esta es la más cercana:
+    /// la única, si no se puede pintar más o menos claro.
+    pub nearest: bool,
 }
 
 impl Ink {
-    fn new(symbol: char, light: f32, tint: f32) -> Self {
-        Self { symbol, light, tint, color: None }
+    fn new(symbol: char, light: f32, tint: f32) -> Option<Self> {
+        (light > LEAST).then_some(Self { symbol, light, tint, color: None, nearest: true })
     }
+
+    fn near(self, nearest: bool) -> Self {
+        Self { nearest, ..self }
+    }
+}
+
+/// Con menos luz no se distingue del fondo.
+const LEAST: f32 = 0.02;
+
+/// Cuánto se ve en una celda algo que está a esa distancia. A mitad de camino, lo mismo en las dos.
+fn share(away: f32) -> f32 {
+    (1.0 - away * away).max(0.0)
 }
 
 /// Un dibujo listo para enseñarse.
@@ -82,97 +97,198 @@ impl Scene {
         Self { name: name.into(), density, characters }
     }
 
-    /// Lo que hay en la celda (`x`, `y`) de una pantalla de `size` cuando han pasado `time` segundos.
-    pub fn at(&self, (x, y): (u16, u16), size: (u16, u16), time: f32) -> Option<Ink> {
+    /// El dibujo en una pantalla de `size` cuando han pasado `time` segundos.
+    pub fn at(&self, size: (u16, u16), time: f32) -> Moment<'_> {
         let (w, h) = (f32::from(size.0), f32::from(size.1));
+        let lanes = match &*self.name {
+            "matrix" => (0..size.0.into())
+                .map(|x| {
+                    let long = 4.0 + unit(x, 3) * h * 0.6;
+                    let around = h + long + 1.0 + unit(x, 5) * h * 0.5;
+                    // Empieza una fila por encima, para asomar poco a poco.
+                    let at = (time * (5.0 + 13.0 * unit(x, 2)) + unit(x, 4) * around) % around - 1.0;
+                    Lane { shown: unit(x, 1) <= 0.15 + self.density * 0.85, at, long, x: 0.0 }
+                })
+                .collect(),
+            "rain" => (0..u32::from(size.0) + u32::from(size.1) / LEAN)
+                .map(|x| {
+                    let long = 2.0 + 3.0 * unit(x, 12);
+                    let around = h * (1.0 + unit(x, 13)) + long + 1.0;
+                    let at = (time * (18.0 + 14.0 * unit(x, 14)) + unit(x, 15) * around) % around - 1.0;
+                    Lane { shown: unit(x, 11) <= self.density, at, long, x: 0.0 }
+                })
+                .collect(),
+            "snow" => self.floating(size, time, (1.2, 3.0), false),
+            "bubbles" => self.floating(size, time, (2.0, 5.0), true),
+            "notes" => self.floating(size, time, (1.5, 3.5), true),
+            "waves" => {
+                let sea = h * (1.0 - 0.75 * self.density);
+                let top = |layer: f32, x: u16| {
+                    let long = 0.05 + 0.03 * layer;
+                    let up = (f32::from(x) * long + time * (0.6 + 0.5 * layer)).sin() * h * 0.05;
+                    Lane { shown: true, at: sea + layer * h * 0.12 + up, long: 0.0, x: 0.0 }
+                };
+                (0..size.0).flat_map(|x| [0.0, 1.0, 2.0].map(|layer| top(layer, x))).collect()
+            }
+            _ => Vec::new(),
+        };
+        Moment { scene: self, w, h, time, lanes }
+    }
+
+    /// Cosas sueltas que suben o caen meciéndose, a tantas filas por segundo.
+    fn floating(&self, size: (u16, u16), time: f32, (slow, fast): (f32, f32), up: bool) -> Vec<Lane> {
+        let h = f32::from(size.1);
+        let lane = |id: u32| {
+            // Entra y sale por fuera de la pantalla.
+            let around = h * (1.0 + 0.6 * unit(id, 32)) + 2.0;
+            let gone = (time * (slow + (fast - slow) * unit(id, 33)) + unit(id, 34) * around) % around - 1.0;
+            let sway = (time * 0.9 + unit(id, 35) * TAU).sin() * SWAY as f32;
+            let at = if up { h - 1.0 - gone } else { gone };
+            Lane { shown: unit(id, 31) <= self.density * 0.7, at, long: 0.0, x: id as f32 + sway }
+        };
+        (0..u32::from(size.0) + SWAY).map(lane).collect()
+    }
+}
+
+/// Las filas que cae la lluvia por cada columna que se va hacia un lado.
+const LEAN: u32 = 3;
+/// Las columnas que se aparta algo que se mece.
+const SWAY: u32 = 2;
+
+/// Un dibujo en un momento. Lo que es igual para toda una columna ya está calculado.
+#[derive(Debug)]
+pub struct Moment<'a> {
+    scene: &'a Scene,
+    w: f32,
+    h: f32,
+    time: f32,
+    lanes: Vec<Lane>,
+}
+
+/// Lo que baja, o sube, por una columna.
+#[derive(Debug, Clone, Copy)]
+struct Lane {
+    shown: bool,
+    /// En qué fila va, y cuántas ocupa detrás.
+    at: f32,
+    long: f32,
+    /// En qué columna, si no se queda en la suya.
+    x: f32,
+}
+
+impl Moment<'_> {
+    /// Lo que hay en una celda, si hay algo.
+    pub fn at(&self, x: u16, y: u16) -> Option<Ink> {
+        let Self { scene: Scene { name, density, characters }, w, h, time, lanes } = self;
+        let (density, w, h, time) = (*density, *w, *h, *time);
         let (column, row) = (f32::from(x), f32::from(y));
         let (cx, cy) = (u32::from(x), u32::from(y));
-        let letter = |n: u32| self.characters[n as usize % self.characters.len()];
+        let letter = |n: u32| characters[n as usize % characters.len()];
         // De menos a más, según `level`, de 0 a 1.
         let shade = |level: f32| {
-            let last = self.characters.len() - 1;
-            self.characters[((level.clamp(0.0, 1.0) * last as f32).round() as usize).min(last)]
+            let last = characters.len() - 1;
+            characters[((level.clamp(0.0, 1.0) * last as f32).round() as usize).min(last)]
         };
-        match &*self.name {
+        match &**name {
             "matrix" => {
-                if unit(cx, 1) > 0.15 + self.density * 0.85 {
+                let lane = lanes.get(usize::from(x)).filter(|lane| lane.shown)?;
+                let behind = lane.at - row;
+                if behind <= -1.0 || behind >= lane.long {
                     return None;
                 }
-                let long = 4.0 + unit(cx, 3) * h * 0.6;
-                let around = h + long + unit(cx, 5) * h * 0.5;
-                let head = (time * (5.0 + 13.0 * unit(cx, 2)) + unit(cx, 4) * around) % around;
-                let behind = head.floor() - row;
                 // Cada letra cambia de vez en cuando, y no todas a la vez.
                 let change = (time * 2.0 + unit(cx, cy) * 7.0) as u32;
-                (0.0..long).contains(&behind).then(|| {
-                    let light = 1.0 - behind / long;
-                    Ink::new(letter(hash(cx * 31 + change, cy)), light, light)
-                })
+                let tint = 1.0 - behind.max(0.0) / lane.long;
+                let ink = Ink::new(letter(hash(cx * 31 + change, cy)), tint * share(behind.min(0.0)), tint)?;
+                Some(ink.near(behind >= -0.5))
             }
             "rain" => {
                 // Cae un poco de lado.
-                let lane = cx + cy / 3;
-                if unit(lane, 11) > self.density {
+                let lane = lanes.get((cx + cy / LEAN) as usize).filter(|lane| lane.shown)?;
+                let behind = lane.at - row;
+                if behind <= -1.0 || behind >= lane.long {
                     return None;
                 }
-                let (long, around) = (2.0 + 3.0 * unit(lane, 12), h * (1.0 + unit(lane, 13)));
-                let head = (time * (18.0 + 14.0 * unit(lane, 14)) + unit(lane, 15) * around) % around;
-                let behind = head.floor() - row;
-                (0.0..long).contains(&behind).then(|| {
-                    let part = behind / long;
-                    let last = self.characters.len() as f32;
-                    Ink::new(letter((part * last) as u32), 1.0 - part * 0.7, 1.0 - row / h)
-                })
+                let part = behind.max(0.0) / lane.long;
+                let light = (1.0 - part * 0.7) * share(behind.min(0.0)) * (lane.long - behind).min(1.0);
+                let ink = Ink::new(letter((part * characters.len() as f32) as u32), light, 1.0 - row / h)?;
+                Some(ink.near(behind >= -0.5))
             }
-            "snow" => self.float((column, row), h, time, (1.2, 3.0), false),
-            "bubbles" => self.float((column, row), h, time, (2.0, 5.0), true),
-            "notes" => self.float((column, row), h, time, (1.5, 3.5), true),
+            "snow" | "bubbles" | "notes" => {
+                // La que está aquí puede haber salido de una columna de al lado.
+                let ids = usize::from(x).saturating_sub(SWAY as usize + 1)..=usize::from(x) + SWAY as usize + 1;
+                let near = ids.filter_map(|id| Some((id as u32, lanes.get(id).filter(|lane| lane.shown)?)));
+                let seen = near.filter_map(|(id, lane)| {
+                    let (down, aside) = (lane.at - row, lane.x - column);
+                    let here = share(down) * share(aside);
+                    let symbol = letter(hash(id, 36));
+                    let ink = Ink::new(symbol, here * (0.45 + 0.55 * unit(id, 37)), unit(id, 38))?;
+                    Some(ink.near(lane.at.round() == row && lane.x.round() == column))
+                });
+                seen.max_by(|a, b| a.light.total_cmp(&b.light))
+            }
             "stars" => {
-                if unit(cx + 7, cy + 13) > self.density * 0.08 {
+                if unit(cx + 7, cy + 13) > density * 0.08 {
                     return None;
                 }
                 let own = unit(cy, cx);
                 let light = 0.5 + 0.5 * (time * (0.6 + 2.0 * own) + own * TAU).sin();
-                (light > 0.1).then(|| Ink::new(shade(light), light, own))
+                Ink::new(shade(light), light, own)
             }
             "warp" => {
                 // Una celda es el doble de alta que de ancha.
                 let (dx, dy) = (column - w / 2.0, (row - h / 2.0) * 2.0);
                 let (far, most) = (dx.hypot(dy), w.hypot(h * 2.0) / 2.0);
                 let ray = ((dy.atan2(dx) / TAU + 0.5) * 180.0) as u32;
-                if unit(ray, 23) > self.density {
+                if unit(ray, 23) > density || far <= 1.0 {
                     return None;
                 }
                 let part = (time * (0.15 + 0.25 * unit(ray, 21)) + unit(ray, 22)) % 1.0;
-                let at = part * part * most;
                 let long = 0.8 + 6.0 * part * part;
-                (far > 1.0 && (at - long..=at).contains(&far)).then(|| Ink::new(shade(part), 0.25 + 0.75 * part, part))
+                // Una estela que se apaga por detrás y asoma poco a poco por delante.
+                let behind = part * part * most - far;
+                let here = if behind < 0.0 { share(behind) } else { share(behind / (long + 1.0)) };
+                let ink = Ink::new(shade(part), (0.25 + 0.75 * part) * here, part)?;
+                (behind > -1.0 && behind <= long + 1.0).then(|| ink.near((0.0..=long).contains(&behind)))
             }
             "waves" => {
-                let sea = h * (1.0 - 0.75 * self.density);
-                let mut seen = None;
+                let mut seen: Option<Ink> = None;
                 // La de delante tapa a las de detrás.
-                for (i, layer) in [0.0f32, 1.0, 2.0].into_iter().enumerate() {
-                    let long = 0.05 + 0.03 * layer;
-                    let top = sea + layer * h * 0.12 + (column * long + time * (0.6 + 0.5 * layer)).sin() * h * 0.05;
-                    let deep = row - top;
-                    if deep >= 0.0 {
-                        let crest = deep < 1.0;
-                        let symbol = if crest { letter(0) } else { letter(1 + i as u32 % 2) };
-                        let light = if crest { 1.0 } else { (0.55 - deep / h).max(0.12) };
-                        // El agua no se llena entera: se mueven los huecos.
-                        let shown = crest || unit(cx + (time * (2.0 + layer)) as u32, cy) < 0.35;
-                        seen = shown.then_some(Ink::new(symbol, light, layer / 2.0));
+                for (i, lane) in (0..).zip(lanes.get(usize::from(x) * 3..)?.iter().take(3)) {
+                    let (deep, layer) = (row - lane.at, i as f32);
+                    if deep <= -1.0 {
+                        continue;
                     }
+                    let crest = share(deep);
+                    if deep < 0.0 {
+                        let foam = Ink::new(letter(0), crest, layer / 2.0).map(|ink| ink.near(deep >= -0.5));
+                        seen = foam.filter(|foam| seen.is_none_or(|back| foam.light > back.light)).or(seen);
+                        continue;
+                    }
+                    // El agua no se llena entera: se mueven los huecos.
+                    let flow = time * (2.0 + layer);
+                    let (step, gone) = (flow as u32, flow.fract());
+                    let drop = |at: u32, away: f32| if unit(cx + at, cy) < 0.35 { share(away) } else { 0.0 };
+                    let (this, next) = (drop(step, gone), drop(step + 1, 1.0 - gone));
+                    let water = (0.55 - deep / h).max(0.12) * this.max(next);
+                    seen = match crest > water {
+                        true => Ink::new(letter(0), crest, layer / 2.0).map(|ink| ink.near(deep < 0.5)),
+                        false => Ink::new(letter(1 + i % 2), water, layer / 2.0)
+                            .map(|ink| ink.near(if gone < 0.5 { this > 0.0 } else { next > 0.0 })),
+                    };
                 }
                 seen
             }
             "fire" => {
-                let up = (h - row) / (h * (0.25 + 0.75 * self.density));
+                let up = (h - row) / (h * (0.25 + 0.75 * density));
+                // Tan arriba no llega ninguna llama.
+                if up > 1.45 {
+                    return None;
+                }
                 let turbulence = noise(column * 0.18, row * 0.35 + time * 5.0) * 0.7
                     + noise(column * 0.4 + 50.0, row * 0.6 + time * 9.0) * 0.3;
                 let heat = 1.05 - up + (turbulence - 0.55) * 0.9;
-                (heat > 0.12).then(|| Ink::new(shade(heat), heat.clamp(0.15, 1.0), heat.min(1.0)))
+                Ink::new(shade(heat), heat.min(1.0), heat.clamp(0.0, 1.0))
             }
             _ => {
                 let (dx, dy) = (column - w / 2.0, (row - h / 2.0) * 2.0);
@@ -181,36 +297,11 @@ impl Scene {
                     + ((column + row * 2.0) * 0.07 + time * 0.5).sin()
                     + (dx.hypot(dy) * 0.16 - time * 1.3).sin();
                 let level = sum / 8.0 + 0.5;
-                let least = 0.75 - 0.7 * self.density;
-                (level > least).then(|| {
-                    let light = (level - least) / (1.0 - least);
-                    Ink::new(shade(light), 0.2 + 0.8 * light, level)
-                })
+                let least = 0.75 - 0.7 * density;
+                let light = (level - least) / (1.0 - least);
+                Ink::new(shade(light), light, level)
             }
         }
-    }
-
-    /// Cosas sueltas que suben o caen meciéndose, a tantas filas por segundo.
-    fn float(&self, (x, y): (f32, f32), h: f32, time: f32, (slow, fast): (f32, f32), up: bool) -> Option<Ink> {
-        const SWAY: i32 = 2;
-        (-SWAY..=SWAY).find_map(|away| {
-            // La que está aquí puede haber salido de una columna de al lado.
-            let from = x as i32 + away;
-            let id = u32::try_from(from).ok()?;
-            if unit(id, 31) > self.density * 0.7 {
-                return None;
-            }
-            let around = h * (1.0 + 0.6 * unit(id, 32));
-            let gone = (time * (slow + (fast - slow) * unit(id, 33)) + unit(id, 34) * around) % around;
-            let at = if up { h - 1.0 - gone } else { gone };
-            let sway = (time * 0.9 + unit(id, 35) * TAU).sin() * SWAY as f32;
-            let here = at.floor() == y && (from as f32 + sway).round() == x;
-            here.then(|| {
-                let kind = hash(id, 36);
-                let symbol = self.characters[kind as usize % self.characters.len()];
-                Ink::new(symbol, 0.45 + 0.55 * unit(id, 37), unit(id, 38))
-            })
-        })
     }
 }
 
@@ -245,7 +336,40 @@ mod tests {
 
     /// Lo que se ve en toda la pantalla.
     fn screen(scene: &Scene, time: f32) -> Vec<Option<Ink>> {
-        (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))).map(|at| scene.at(at, SIZE, time)).collect()
+        let now = scene.at(SIZE, time);
+        (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y))).map(|(x, y)| now.at(x, y)).collect()
+    }
+
+    /// De un fotograma a otro nada aparece ni desaparece de golpe, menos lo que cambia de letra o da la vuelta.
+    #[test]
+    fn nothing_jumps_from_one_frame_to_the_next() {
+        for (name, _) in ALL {
+            let scene = Scene::new(name, 50, "");
+            let light = |ink: &Option<Ink>| ink.map_or(0.0, |ink| ink.light);
+            let mut jumps = [0, 0];
+            for frame in 0..60 {
+                let time = 41.0 + frame as f32 / 60.0;
+                let (old, new) = (screen(&scene, time), screen(&scene, time + 1.0 / 60.0));
+                for (old, new) in old.iter().zip(&new) {
+                    let step = (light(old) - light(new)).abs();
+                    jumps[0] += u32::from(step > 0.0);
+                    jumps[1] += u32::from(step > 0.5);
+                }
+            }
+            // La lluvia y el viaje van a más de media celda por fotograma: es su velocidad.
+            let most = if ["rain", "warp"].contains(&name) { 5 } else { 100 };
+            assert!(jumps[1] * most <= jumps[0], "{name}: {jumps:?}");
+        }
+    }
+
+    #[test]
+    fn what_is_between_two_cells_is_in_both() {
+        for name in ["snow", "bubbles", "notes"] {
+            let scene = Scene::new(name, 20, "");
+            let seen: Vec<Ink> = screen(&scene, 12.34).into_iter().flatten().collect();
+            let nearest = seen.iter().filter(|ink| ink.nearest).count();
+            assert!(nearest > 5 && seen.len() > nearest * 2 && seen.len() <= nearest * 5, "{name}: {}", seen.len());
+        }
     }
 
     #[test]

@@ -1,10 +1,19 @@
 # Burbujas que suben meciéndose.
 characters = ".oO"
 define = """
-lane = x + round(2 * sin(t * 0.9 + y / 5))
-around = h * (1 + 0.6 * rand(lane, 32))
-gone = floor((t * (2 + 3 * rand(lane, 33)) + rand(lane, 34) * around) % around)
+at = x + 2 * sin(t * 0.9 + y / 5)              # se mecen: aquí están entre dos columnas
+row = h - 1 - y
+one = floor(at)
+two = one + 1
+around1 = h * (1 + 0.6 * rand(one, 32)) + 2
+far1 = (t * (2 + 3 * rand(one, 33)) + rand(one, 34) * around1) % around1 - 1 - row
+light1 = if(rand(one, 31) < density * 0.7 and abs(far1) < 1, (1 - far1 ^ 2) * (1 - (at - one) ^ 2), 0)
+around2 = h * (1 + 0.6 * rand(two, 32)) + 2
+far2 = (t * (2 + 3 * rand(two, 33)) + rand(two, 34) * around2) % around2 - 1 - row
+light2 = if(rand(two, 31) < density * 0.7 and abs(far2) < 1, (1 - far2 ^ 2) * (1 - (two - at) ^ 2), 0)
+lane = if(light1 > light2, one, two)
 """
-level = "if(rand(lane, 31) < density * 0.7 and gone == h - 1 - y, 0.45 + 0.55 * rand(lane, 37), 0)"
+# Entre dos celdas se ve en las dos, en cada una según lo cerca que esté: así no va a saltos.
+level = "max(light1, light2) * (0.45 + 0.55 * rand(lane, 37))"
 letter = "rand(lane, 36)"
 color = "rand(lane, 38)"

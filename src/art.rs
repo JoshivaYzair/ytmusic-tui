@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::formula::{Code, Compiler, SLOTS, Slots};
 use crate::layout::check_characters;
-use crate::scene::{self, Ink, Scene, unit};
+use crate::scene::{self, Ink, Moment, Scene, unit};
 use crate::theme::Gradient;
 pub use library::{Included, blank, guide, included, known};
 
@@ -157,6 +157,9 @@ mod slot {
 /// Los que solo se saben escuchando la música.
 const HEARD: [&str; 7] = ["music", "bass", "mid", "high", "bar", "i", "n"];
 
+/// Los que cambian solos, sin saltos.
+const FLOWING: [&str; 3] = ["t", "s", "song"];
+
 /// Lo que cambia de un momento a otro.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Now<'a> {
@@ -219,6 +222,8 @@ struct Needs {
     angle: bool,
     chance: bool,
     music: bool,
+    /// Cambia sin saltos: usa el tiempo o algo que se mueve con él.
+    time: bool,
 }
 
 /// Dos son iguales si se escriben igual.
@@ -409,13 +414,14 @@ impl Art {
             solid: !table.contains_key("solid") || yes("solid")?,
             stretch,
             text: yes("text")?,
-            behind,
             needs: Needs {
                 distance: names.uses("d"),
                 angle: names.uses("a"),
                 chance: names.uses("r"),
                 music: HEARD.iter().any(|name| names.uses(name)),
+                time: behind.is_some() || FLOWING.iter().chain(&HEARD).any(|name| names.uses(name)),
             },
+            behind,
             codes,
             frames,
         })
@@ -424,6 +430,11 @@ impl Art {
     /// Si hace falta escuchar la música.
     pub fn listens(&self) -> bool {
         self.needs.music
+    }
+
+    /// Si cambia en cada fotograma, y no solo al pasar de un cuadro a otro.
+    pub fn flows(&self) -> bool {
+        self.needs.time
     }
 
     /// Prepara un momento en una zona de `size`. `fps` son los cuadros por segundo del dibujo.
@@ -449,7 +460,18 @@ impl Art {
         };
         let left = run(&self.codes.left, &mut slots).unwrap_or(middle(size.0, self.drawn.0));
         let top = run(&self.codes.top, &mut slots).unwrap_or(middle(size.1, self.drawn.1));
-        Live { art: self, slots, now, size, frame, left: left.floor() as i32, top: top.floor() as i32, bar: None }
+        let behind = self.behind.as_ref().map(|scene| scene.at(size, now.time));
+        Live {
+            art: self,
+            slots,
+            now,
+            behind,
+            size,
+            frame,
+            left: left.floor() as i32,
+            top: top.floor() as i32,
+            bar: None,
+        }
     }
 }
 
@@ -514,6 +536,7 @@ pub struct Live<'a> {
     art: &'a Art,
     slots: Slots,
     now: Now<'a>,
+    behind: Option<Moment<'a>>,
     size: (u16, u16),
     frame: usize,
     left: i32,
@@ -604,12 +627,11 @@ impl Live<'_> {
             }),
         };
         let Some((symbol, light, tint)) = ink else {
-            let behind = self.art.behind.as_ref()?;
-            return behind.at((x, y), self.size, self.now.time);
+            return self.behind.as_ref()?.at(x, y);
         };
         let light = self.run(&codes.light).unwrap_or(light).clamp(0.0, 1.0);
         let tint = self.run(&codes.color).unwrap_or(tint).clamp(0.0, 1.0);
-        (light > 0.0).then(|| Ink { symbol, light, tint, color: self.color(symbol, tint) })
+        (light > 0.0).then(|| Ink { symbol, light, tint, color: self.color(symbol, tint), nearest: true })
     }
 
     /// Las celdas que vengan son de esta barra, midan lo que midan.
@@ -902,7 +924,8 @@ mod tests {
             let (copy, known) = (parse(Kind::Scene, art.text), Scene::new(like, 50, ""));
             let count = |time: f32| {
                 let cells = (0..SIZE.1).flat_map(|y| (0..SIZE.0).map(move |x| (x, y)));
-                let known = cells.filter(|at| known.at(*at, SIZE, time).is_some()).count() as f32;
+                let now = known.at(SIZE, time);
+                let known = cells.filter(|(x, y)| now.at(*x, *y).is_some()).count() as f32;
                 (inks(&copy, SIZE, time).iter().flatten().count() as f32, known)
             };
             let all = [1.0, 5.0, 20.0, 90.0, 300.0].map(count);
@@ -920,5 +943,18 @@ mod tests {
         for name in NAMES {
             assert!(words.contains(&name), "falta {name}");
         }
+    }
+
+    #[test]
+    fn the_ball_of_the_guide_slides() {
+        let guide = guide(Kind::Scene).1;
+        let (_, ball) = guide.split_once("  define = \"bola").unwrap();
+        let art = parse(Kind::Scene, &format!("define = \"bola{}", ball.split("\n\n").next().unwrap()));
+        let rows = |time| -> Vec<(usize, f32)> {
+            let seen = inks(&art, (5, 12), time);
+            (0..12).filter_map(|y| Some((y, (seen[y * 5 + 2]?.light * 10.0).round()))).collect()
+        };
+        assert!(art.flows() && inks(&art, (5, 12), 0.5).iter().flatten().count() == 1);
+        assert_eq!((rows(0.5), rows(0.55)), (vec![(3, 10.0)], vec![(3, 7.0), (4, 3.0)]));
     }
 }

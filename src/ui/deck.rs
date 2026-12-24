@@ -349,7 +349,8 @@ impl Desk<'_> {
         let app = self.app;
         match field {
             Field::Progress => {
-                player::bar(place, buf, (app, self.theme), self.song.done(), self.deck.color(field));
+                let done = if self.sample { self.song.done() } else { app.bar.go(self.song.done(), 0.01, app) };
+                player::bar(place, buf, (app, self.theme), done, self.deck.color(field));
                 if !self.sample {
                     app.touch(place, Hit::Progress);
                 }
@@ -485,7 +486,7 @@ impl Desk<'_> {
             app.bars()
         };
         if app.player.is_playing() && !self.sample {
-            app.lively.set(true);
+            app.flows(Duration::ZERO);
         }
         for i in 0..place.width {
             let at = usize::from(i) * bars.len() / usize::from(place.width);

@@ -320,16 +320,24 @@ impl Screen {
     }
 }
 
-/// Pregunta a la terminal si sabe pintar imágenes y cuánto mide una celda. Hay que hacerlo antes de
-/// empezar a leer el teclado, porque contesta por ahí.
-pub fn ask() -> Option<CellSize> {
-    understand(&question("\x1b[16t")?)
+/// Lo que hay que preguntarle para saber cuánto mide una celda.
+pub const QUESTION: &str = "\x1b[16t";
+
+/// Le pregunta algo a la terminal y espera a que conteste.
+pub fn question(text: &str) -> Option<String> {
+    ask(text).ok()?;
+    answer()
 }
 
-/// Le pregunta algo a la terminal. A lo segundo contestan todas: después ya no hay que esperar más.
-pub fn question(text: &str) -> Option<String> {
+/// Le pregunta algo sin esperar. A lo segundo contestan todas: después ya no dirán nada más.
+pub fn ask(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
-    write!(out, "{text}\x1b[c").and_then(|()| out.flush()).ok()?;
+    write!(out, "{text}\x1b[c")?;
+    out.flush()
+}
+
+/// Lo que ha contestado. Hay que leerlo antes de empezar a leer el teclado, porque llega por ahí.
+pub fn answer() -> Option<String> {
     let (start, mut answer) = (Instant::now(), Vec::new());
     loop {
         let text = String::from_utf8_lossy(&answer);
@@ -347,7 +355,8 @@ fn abilities(answer: &str) -> Option<&str> {
     after.split_once('c').map(|(list, _)| list)
 }
 
-fn understand(answer: &str) -> Option<CellSize> {
+/// Lo que mide una celda, si la terminal sabe pintar imágenes.
+pub fn understand(answer: &str) -> Option<CellSize> {
     // El primero es el modelo; de los demás, el 4 son las imágenes.
     let sixel = abilities(answer)?.split(';').skip(1).any(|n| n == "4");
     // Sin saber lo que mide una celda no se puede acertar con el tamaño: `ESC [ 6 ; alto ; ancho t`.
@@ -616,7 +625,7 @@ mod tests {
             WriteConsoleInputW(input, keys.as_ptr(), keys.len() as u32, &mut written)
         };
         assert!(ok != 0 && written as usize == keys.len());
-        assert_eq!(ask(), Some((10, 20)));
+        assert_eq!(question(QUESTION).and_then(|answer| understand(&answer)), Some((10, 20)));
         let mut next = Vec::new();
         while next.is_empty() {
             listen(PATIENCE, &mut next).unwrap();

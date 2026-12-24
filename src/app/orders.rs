@@ -57,6 +57,7 @@ impl App {
             Kind::Visualizer if rest.is_empty() => return action(self, Action::Visualizer),
             Kind::Customize if rest.is_empty() => return action(self, Action::Customize),
             Kind::Lyrics if rest.is_empty() => return action(self, Action::Lyrics),
+            Kind::Keys => self.open_keyboard(None),
             Kind::Next => {
                 let queue = &self.player.queue;
                 let left = queue.len().saturating_sub(queue.position() + 1);

@@ -1,5 +1,4 @@
 # Anillos que salen del centro con los graves y chispas con los agudos.
-fps = 20
 characters = " .:-=+*#"
 define = """
 ring = 0.5 + 0.5 * sin(d * 20 - t * 4)
