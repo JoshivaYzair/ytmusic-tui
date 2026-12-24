@@ -94,7 +94,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             let hint = format!("←→: cambiar · {}: elegir · {next}: siguiente grupo", key(Action::Select));
             // Todos miden lo mismo: al pasar de uno a otro no cambia de tamaño.
             let most = Look::GROUPS.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0) as u16;
-            let inner = popup(area, buf, app, (80, most + 2), "Personalizar", &hint);
+            let inner = popup(area, buf, app, (88, most + 2), "Personalizar", &hint);
             tabs(inner, buf, app, group, Look::GROUPS.iter().map(|(name, _)| *name));
             let under = 2.min(inner.height);
             let inner = Rect { y: inner.y + under, height: inner.height - under, ..inner };

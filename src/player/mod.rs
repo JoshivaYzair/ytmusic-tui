@@ -9,14 +9,14 @@ mod queue;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::audio::{Command, Event, Reply};
+use crate::audio::{Command, Event, Next, Reply};
 use crate::config;
 use crate::model::Track;
 pub use queue::{Queue, any};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Repeat {
     Off,
@@ -56,6 +56,10 @@ pub struct Player {
     asked: bool,
     /// Última orden que tiene respuesta: los avisos de las anteriores ya no valen.
     id: u32,
+    /// El último número que se ha dado, a una orden o a la canción que va detrás.
+    last_id: u32,
+    /// La que el motor sabe que va detrás.
+    next: Option<Next>,
     /// Posición al empezar a contar desde `since`, que está vacío cuando no suena nada.
     base: Duration,
     since: Option<Instant>,
@@ -78,6 +82,8 @@ impl Player {
             paused: false,
             asked: false,
             id: 0,
+            last_id: 0,
+            next: None,
             base: Duration::ZERO,
             since: None,
             length: None,
@@ -129,6 +135,14 @@ impl Player {
         self.begin(at);
     }
 
+    /// Deja la canción actual de la cola cargada y en pausa en `at`. No se pide hasta que se reanuda.
+    pub fn wait_at(&mut self, at: Duration) {
+        self.reset();
+        self.base = at;
+        self.loaded = !self.queue.is_empty();
+        self.paused = true;
+    }
+
     pub fn jump(&mut self, at: usize) {
         self.queue.jump(at);
         self.start();
@@ -157,6 +171,7 @@ impl Player {
     fn stop(&mut self) {
         self.reset();
         self.loaded = false;
+        self.next = None;
         self.outbox.push(Command::Stop);
     }
 
@@ -164,9 +179,35 @@ impl Player {
     fn ask(&mut self) {
         let Some(track) = self.track() else { return };
         let video = track.id.clone();
-        self.id = self.id.wrapping_add(1);
+        self.id = self.new_id();
+        self.next = None;
         self.asked = true;
         self.outbox.push(Command::Play { id: self.id, video, at: self.base });
+    }
+
+    fn new_id(&mut self) -> u32 {
+        self.last_id = self.last_id.wrapping_add(1);
+        self.last_id
+    }
+
+    /// La canción que suena cuando acabe esta.
+    fn upcoming(&self) -> Option<&Arc<Track>> {
+        match self.repeat {
+            Repeat::One => self.track(),
+            _ => self.queue.after(self.repeat == Repeat::All),
+        }
+    }
+
+    /// Le dice al motor cuál va detrás de la que suena, si ha cambiado, para que la tenga preparada.
+    pub fn look_ahead(&mut self) {
+        if !self.asked {
+            return;
+        }
+        let video = self.upcoming().map(|track| track.id.clone());
+        if self.next.as_ref().map(|next| &next.video) != video.as_ref() {
+            self.next = video.map(|video| Next { id: self.new_id(), video });
+            self.outbox.push(Command::Follow(self.next.clone()));
+        }
     }
 
     pub fn toggle(&mut self, now: Instant) {
@@ -228,9 +269,11 @@ impl Player {
     fn seek_to(&mut self, at: Duration) {
         self.base = at;
         self.since = None;
-        if self.asked {
-            self.id = self.id.wrapping_add(1);
-            self.outbox.push(Command::Seek { id: self.id, at });
+        if let Some(track) = self.track().filter(|_| self.asked) {
+            let video = track.id.clone();
+            self.id = self.new_id();
+            self.next = None;
+            self.outbox.push(Command::Seek { id: self.id, video, at });
         }
     }
 
@@ -259,8 +302,25 @@ impl Player {
 
     /// Atiende un aviso del motor. Devuelve si cambia algo en pantalla.
     pub fn receive(&mut self, reply: Reply, now: Instant) -> bool {
-        if reply.id != self.id || !self.asked {
+        // Los números crecen, y vuelven a empezar por 0 al acabarse.
+        let newer = reply.id.wrapping_sub(self.id);
+        if !self.asked || newer > u32::MAX / 2 {
             return false;
+        }
+        if newer > 0 {
+            // El motor ya ha pasado a la siguiente.
+            let next = self.next.take().filter(|next| next.id == reply.id).map(|next| next.video);
+            if next.is_none() || next.as_ref() != self.upcoming().map(|track| &track.id) {
+                // La que iba detrás ha cambiado mientras llegaba el aviso.
+                self.ended();
+                return true;
+            }
+            if self.repeat != Repeat::One {
+                self.queue.advance(self.repeat == Repeat::All);
+            }
+            let paused = self.paused;
+            self.reset();
+            (self.id, self.asked, self.paused) = (reply.id, true, paused);
         }
         match reply.event {
             Event::Playing { at, length } => {
@@ -275,9 +335,7 @@ impl Player {
                 self.base = self.position(now);
                 self.since = None;
             }
-            Event::Ended if self.repeat == Repeat::One => self.seek_to(Duration::ZERO),
-            Event::Ended if self.queue.advance(self.repeat == Repeat::All) => self.start(),
-            Event::Ended => self.stop(),
+            Event::Ended => self.ended(),
             // No se pasa a la siguiente: si falla por la red o porque YouTube no quiere,
             // fallarían todas, una petición detrás de otra.
             Event::Failed(why) => {
@@ -289,6 +347,17 @@ impl Player {
             }
         }
         true
+    }
+
+    /// Lo que toca cuando se acaba la canción.
+    fn ended(&mut self) {
+        if self.repeat == Repeat::One {
+            self.seek_to(Duration::ZERO);
+        } else if self.queue.advance(self.repeat == Repeat::All) {
+            self.start();
+        } else {
+            self.stop();
+        }
     }
 
     /// Cuánto falta para que cambie algo en pantalla sin que nadie pulse nada. `None` si no
@@ -347,6 +416,21 @@ mod tests {
         Command::Play { id, video: video.into(), at }
     }
 
+    fn goes(id: u32, video: &str, at: Duration) -> Command {
+        Command::Seek { id, video: video.into(), at }
+    }
+
+    /// Lo que se le dice al motor de la que va detrás.
+    fn follows(p: &mut Player) -> Vec<Command> {
+        p.outbox.clear();
+        p.look_ahead();
+        std::mem::take(&mut p.outbox)
+    }
+
+    fn next(id: u32, video: &str) -> Vec<Command> {
+        vec![Command::Follow(Some(Next { id, video: video.into() }))]
+    }
+
     #[test]
     fn the_clock_runs_only_while_there_is_sound() {
         let (mut p, t) = player(&[100]);
@@ -396,6 +480,89 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_knows_what_comes_next() {
+        let (mut p, t) = player(&[10, 20, 30]);
+        assert_eq!(follows(&mut p), next(2, "1"));
+        assert_eq!(follows(&mut p), []);
+        // Después de un salto, el motor lo ha olvidado.
+        p.seek(true, t);
+        assert_eq!(p.outbox, [goes(3, "0", 10 * S)]);
+        assert_eq!(follows(&mut p), next(4, "1"));
+        p.repeat = Repeat::One;
+        assert_eq!(follows(&mut p), next(5, "0"));
+        p.repeat = Repeat::Off;
+        p.remove(1);
+        assert_eq!(follows(&mut p), next(6, "2"));
+        p.remove(1);
+        assert_eq!(follows(&mut p), [Command::Follow(None)]);
+        p.repeat = Repeat::All;
+        assert_eq!(follows(&mut p), next(7, "0"));
+        // En pausa y sin haberla pedido no hay nada que preparar.
+        p.toggle(t);
+        p.next();
+        assert_eq!(follows(&mut p), []);
+    }
+
+    #[test]
+    fn a_song_follows_another_without_asking_for_it() {
+        let (mut p, t) = player(&[10, 20]);
+        sounds(&mut p, Duration::ZERO, t);
+        p.look_ahead();
+        p.outbox.clear();
+        let passes = |id| Reply { id, event: Event::Playing { at: S / 100, length: Some(21 * S) } };
+        assert!(p.receive(passes(2), t + 10 * S));
+        assert_eq!((p.queue.position(), p.length(), p.position(t + 11 * S)), (1, Some(21 * S), S + S / 100));
+        assert!(p.outbox.is_empty() && p.is_playing());
+        // Un aviso de la anterior ya no dice nada.
+        assert!(!p.receive(Reply { id: 1, event: Event::Ended }, t + 11 * S));
+        assert_eq!(follows(&mut p), []);
+        // La misma otra vez.
+        p.repeat = Repeat::One;
+        assert_eq!(follows(&mut p), next(3, "1"));
+        assert!(p.receive(passes(3), t + 31 * S));
+        assert_eq!((p.queue.position(), p.position(t + 32 * S)), (1, S + S / 100));
+        assert!(p.outbox.is_empty());
+    }
+
+    #[test]
+    fn what_comes_next_can_change_at_the_last_moment() {
+        let passes = |id| Reply { id, event: Event::Playing { at: Duration::ZERO, length: None } };
+        // Se quita la que iba detrás justo cuando empieza a sonar.
+        let (mut p, t) = player(&[10, 20, 30]);
+        sounds(&mut p, Duration::ZERO, t);
+        assert_eq!(follows(&mut p), next(2, "1"));
+        p.remove(1);
+        assert!(p.receive(passes(2), t + 10 * S));
+        assert_eq!((p.queue.position(), &p.outbox[..]), (1, &[plays(3, "2", Duration::ZERO)][..]));
+        // Lo mismo, después de decírselo al motor.
+        let (mut p, t) = player(&[10, 20, 30]);
+        sounds(&mut p, Duration::ZERO, t);
+        p.look_ahead();
+        p.remove(1);
+        assert_eq!(follows(&mut p), next(3, "2"));
+        assert!(p.receive(passes(2), t + 10 * S));
+        assert_eq!((p.queue.position(), &p.outbox[..]), (1, &[plays(4, "2", Duration::ZERO)][..]));
+        // Un salto gana al cambio: se sigue en la misma.
+        let (mut p, t) = player(&[10, 20]);
+        sounds(&mut p, Duration::ZERO, t);
+        p.look_ahead();
+        p.seek(false, t + 9 * S);
+        assert!(!p.receive(passes(2), t + 9 * S));
+        assert_eq!(p.queue.position(), 0);
+        // En pausa cambia, pero no arranca el reloj.
+        let (mut p, t) = player(&[10, 20]);
+        sounds(&mut p, Duration::ZERO, t);
+        p.look_ahead();
+        p.toggle(t + 10 * S);
+        assert!(p.receive(passes(2), t + 10 * S));
+        assert!(p.is_paused() && !p.is_playing());
+        assert_eq!((p.queue.position(), p.position(t + 60 * S)), (1, Duration::ZERO));
+        p.outbox.clear();
+        p.toggle(t + 60 * S);
+        assert_eq!(p.outbox, [Command::Resume]);
+    }
+
+    #[test]
     fn the_real_length_wins_over_the_listed_one() {
         let (mut p, t) = player(&[0]);
         sounds(&mut p, Duration::ZERO, t);
@@ -412,7 +579,7 @@ mod tests {
         p.outbox.clear();
         tell(&mut p, Event::Ended, t);
         // La canción ya está en el motor: basta con volver al principio.
-        assert_eq!(p.outbox, [Command::Seek { id: 2, at: Duration::ZERO }]);
+        assert_eq!(p.outbox, [goes(2, "0", Duration::ZERO)]);
         p.next();
         assert_eq!(p.queue.position(), 1);
         p.repeat = Repeat::All;
@@ -429,7 +596,7 @@ mod tests {
         p.seek(true, t + S);
         p.seek(true, t + S);
         assert_eq!(p.position(t + 9 * S), 15 * S);
-        assert_eq!(p.outbox.last(), Some(&Command::Seek { id: 4, at: 15 * S }));
+        assert_eq!(p.outbox.last(), Some(&goes(4, "0", 15 * S)));
         assert!(!p.receive(Reply { id: 3, event: Event::Ended }, t + S));
         assert!(p.track().is_some());
     }

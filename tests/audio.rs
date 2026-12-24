@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use ytmusic_tui::audio::{Broken, Command, Engine, Event, Fill, Format, Output, Reply};
+use ytmusic_tui::audio::{Broken, Command, Engine, Event, Fill, Format, Next, Output, Reply};
 use ytmusic_tui::youtube::Client;
 
 /// 30 segundos: 440 Hz los diez primeros, luego 880 y luego 1320.
@@ -23,6 +23,8 @@ const LONG: Duration = Duration::from_secs(20);
 #[derive(Default)]
 struct Server {
     refuse: AtomicBool,
+    /// Lo que tarda en decir dónde está una canción, en milisegundos.
+    slow: AtomicUsize,
     /// Los próximos trozos de audio responden con estos errores.
     errors: Mutex<Vec<u16>>,
     /// A partir de este byte responde 403.
@@ -78,6 +80,7 @@ impl Server {
             input.read_exact(&mut body).ok()?;
             let (code, answer) = if line.starts_with("POST /player") {
                 self.players.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+                thread::sleep(Duration::from_millis(self.slow.load(Relaxed) as u64));
                 (200, self.player(base).to_string().into_bytes())
             } else if let Some(page) = line.strip_prefix("GET /parts/") {
                 (200, self.part(page.split(' ').next().unwrap(), base))
@@ -240,6 +243,27 @@ impl Bench {
         self.engine.run(Command::Play { id, video: "abc".into(), at });
     }
 
+    /// Dice qué canción va detrás.
+    fn follow(&self, id: u32, video: &str) {
+        self.engine.run(Command::Follow(Some(Next { id, video: video.into() })));
+    }
+
+    /// Las canciones que se han pedido.
+    fn asked(&self) -> Vec<String> {
+        self.server.players.lock().unwrap().iter().map(|v| v["videoId"].as_str().unwrap().into()).collect()
+    }
+
+    /// Espera a que se haya pedido la canción número `n` y a que pueda estar preparada.
+    #[track_caller]
+    fn prepared(&self, n: usize) {
+        let limit = Instant::now() + LONG;
+        while self.asked().len() < n {
+            assert!(Instant::now() < limit, "no se prepara");
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+
     #[track_caller]
     fn event(&self, id: u32) -> Event {
         let reply = self.events.recv_timeout(LONG).expect("falta un aviso");
@@ -315,21 +339,21 @@ fn seeking_lands_on_the_right_second() {
     b.play(1, Duration::ZERO);
     b.starts(1);
     for (id, to, hertz) in [(2, 25, 1320.0), (3, 3, 440.0), (4, 17, 880.0)] {
-        b.engine.run(Command::Seek { id, at: to * S });
+        b.engine.run(Command::Seek { id, video: "abc".into(), at: to * S });
         let at = b.starts(id);
         assert!(at >= to * S && at < to * S + S / 10, "{at:?}");
         assert_tone(&b.listen(0.5), hertz);
     }
     // El cambio de tono está en el segundo 20: se mide cuánto tarda en llegar.
-    b.engine.run(Command::Seek { id: 5, at: 19 * S });
+    b.engine.run(Command::Seek { id: 5, video: "abc".into(), at: 19 * S });
     b.starts(5);
     let sound = b.listen(2.0);
     assert_tone(&sound[..RATE * 8 / 10], 880.0);
     assert_tone(&sound[RATE * 11 / 10..], 1320.0);
-    b.engine.run(Command::Seek { id: 6, at: 30 * S });
+    b.engine.run(Command::Seek { id: 6, video: "abc".into(), at: 30 * S });
     while b.event(6) != Event::Ended {}
     // Y desde el final se puede volver.
-    b.engine.run(Command::Seek { id: 7, at: Duration::ZERO });
+    b.engine.run(Command::Seek { id: 7, video: "abc".into(), at: Duration::ZERO });
     assert!(b.starts(7) < S / 10);
     assert_eq!(b.server.players.lock().unwrap().len(), 1);
 }
@@ -459,13 +483,137 @@ fn a_cut_song_goes_on_by_parts() {
     assert_eq!(b.server.players.lock().unwrap().len(), 2);
 
     // La siguiente ya no pierde tiempo en pedir otra dirección, y se puede saltar a cualquier punto.
-    b.play(2, 22 * S);
+    b.engine.run(Command::Play { id: 2, video: "def".into(), at: 22 * S });
     assert!(b.starts(2).abs_diff(22 * S) < S / 10);
     assert_tone(&b.listen(0.5), 1320.0);
-    b.engine.run(Command::Seek { id: 3, at: 12 * S });
+    b.engine.run(Command::Seek { id: 3, video: "def".into(), at: 12 * S });
     assert!(b.starts(3).abs_diff(12 * S) < S / 10);
     assert_tone(&b.listen(0.5), 880.0);
     assert_eq!(b.server.players.lock().unwrap().len(), 3);
+}
+
+/// El silencio más largo que hay entre lo primero y lo último que suena, en segundos.
+fn longest_gap(sound: &[f32]) -> f64 {
+    let quiet = |x: &f32| x.abs() < 0.001;
+    let first = sound.iter().position(|x| !quiet(x)).unwrap();
+    let last = sound.iter().rposition(|x| !quiet(x)).unwrap();
+    let (mut longest, mut run) = (0, 0);
+    for x in &sound[first..last] {
+        run = if quiet(x) { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    longest as f64 / RATE as f64
+}
+
+#[test]
+fn a_song_follows_another_without_a_silence() {
+    let b = Bench::new(5);
+    b.play(1, 20 * S);
+    b.follow(2, "def");
+    b.starts(1);
+    // Con la siguiente ya preparada, la actual sigue siendo la de antes.
+    assert!(b.starts(2) < S / 10);
+    b.follow(3, "ghi");
+    assert_tone(&b.listen(0.5), 440.0);
+    assert_eq!(b.asked(), ["abc", "def"]);
+    // La misma otra vez no se vuelve a pedir.
+    b.engine.run(Command::Seek { id: 4, video: "def".into(), at: 25 * S });
+    b.follow(5, "def");
+    assert!(b.starts(4) >= 25 * S);
+    b.heard.lock().unwrap().clear();
+    assert!(b.starts(5) < S / 10);
+    b.engine.run(Command::Follow(None));
+    b.listen(1.0);
+    assert_eq!(b.asked(), ["abc", "def"]);
+}
+
+#[test]
+fn the_silence_between_two_songs_is_short() {
+    let b = Bench::new(5);
+    b.play(1, 24 * S);
+    b.follow(2, "def");
+    b.starts(1);
+    b.starts(2);
+    let limit = Instant::now() + LONG;
+    while b.heard.lock().unwrap().len() < 8 * RATE {
+        assert!(Instant::now() < limit);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let sound = b.heard.lock().unwrap().clone();
+    let gap = longest_gap(&sound);
+    println!("silencio: {:.1} ms", gap * 1000.0);
+    assert!(gap < 0.07, "{gap} s");
+    let first = sound.iter().position(|x| x.abs() > 0.001).unwrap();
+    assert_tone(&sound[first + RATE..first + 5 * RATE], 1320.0);
+    assert_tone(&sound[first + 13 * RATE / 2..first + 7 * RATE], 440.0);
+}
+
+#[test]
+fn what_follows_can_change_when_it_is_already_prepared() {
+    let b = Bench::new(2);
+    b.play(1, 26 * S);
+    b.follow(2, "def");
+    b.starts(1);
+    b.prepared(2);
+    // Otra en su lugar: la primera no llega a sonar.
+    b.follow(3, "ghi");
+    b.starts(3);
+    assert_eq!(b.asked(), ["abc", "def", "ghi"]);
+
+    // Ninguna: acaba y ya está.
+    let b = Bench::new(2);
+    b.play(1, 27 * S);
+    b.follow(2, "def");
+    b.starts(1);
+    b.prepared(2);
+    b.engine.run(Command::Follow(None));
+    assert_eq!(b.event(1), Event::Ended);
+
+    // Volver atrás en la que suena, aunque ya esté la otra: no hay que pedirla.
+    let b = Bench::new(2);
+    b.play(1, 26 * S);
+    b.follow(2, "def");
+    b.starts(1);
+    b.prepared(2);
+    b.engine.run(Command::Seek { id: 3, video: "abc".into(), at: 12 * S });
+    assert!(b.starts(3).abs_diff(12 * S) < S / 10);
+    assert_tone(&b.listen(0.5), 880.0);
+    // Y pasar a ella tampoco.
+    b.engine.run(Command::Play { id: 4, video: "def".into(), at: Duration::ZERO });
+    b.starts(4);
+    assert_eq!(b.asked(), ["abc", "def"]);
+}
+
+#[test]
+fn a_song_that_cannot_be_prepared_is_explained_in_its_turn() {
+    let b = Bench::new(5);
+    b.play(1, 24 * S);
+    b.starts(1);
+    b.server.refuse.store(true, Relaxed);
+    b.follow(2, "def");
+    // La que suena llega a su final.
+    assert_eq!(b.event(1), Event::Ended);
+    b.engine.run(Command::Play { id: 3, video: "def".into(), at: Duration::ZERO });
+    assert!(matches!(b.event(3), Event::Failed(why) if why.contains("no eres un bot")));
+    // Lo que YouTube ha contestado no se pregunta dos veces, salvo que se vuelva a pulsar.
+    assert_eq!(b.asked(), ["abc", "def"]);
+    b.server.refuse.store(false, Relaxed);
+    b.engine.run(Command::Play { id: 4, video: "def".into(), at: Duration::ZERO });
+    b.starts(4);
+}
+
+#[test]
+fn a_slow_answer_is_used_when_it_arrives() {
+    let b = Bench::new(20);
+    b.play(1, 24 * S);
+    b.starts(1);
+    b.server.slow.store(1500, Relaxed);
+    b.follow(2, "def");
+    assert_eq!(b.event(1), Event::Ended);
+    b.engine.run(Command::Play { id: 3, video: "def".into(), at: Duration::ZERO });
+    b.starts(3);
+    // Se pide una sola vez: la que se estaba preparando es la que suena.
+    assert_eq!(b.asked(), ["abc", "def"]);
 }
 
 #[test]
@@ -541,7 +689,7 @@ fn the_real_device() {
     thread::sleep(S);
     engine.run(Command::Resume);
     next(1);
-    engine.run(Command::Seek { id: 2, at: 25 * S });
+    engine.run(Command::Seek { id: 2, video: "abc".into(), at: 25 * S });
     next(2);
     thread::sleep(S);
     assert!(events.try_recv().is_err());

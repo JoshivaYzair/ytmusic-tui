@@ -6,7 +6,7 @@ use std::mem;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::{Event, Reply};
+use super::{Event, Next, Reply};
 
 /// Audio ya decodificado que se guarda: cubre un corte corto de la red y deja dormir varios
 /// segundos seguidos al hilo que lo prepara.
@@ -25,15 +25,33 @@ impl Format {
     fn samples(self, time: Duration) -> usize {
         (time.as_micros() * u128::from(self.rate) / 1_000_000) as usize * usize::from(self.channels)
     }
+
+    fn frames(self, samples: usize) -> u64 {
+        (samples / usize::from(self.channels.max(1))) as u64
+    }
 }
 
 /// Lo próximo que tiene que hacer el hilo que prepara el audio. Una orden nueva sustituye a
 /// la anterior, así que saltar muchas canciones seguidas solo pide la última.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Order {
-    Song { video: Box<str>, at: Duration },
-    Seek(Duration),
+    /// Que suene una canción desde `at`, sea otra o la misma.
+    Song {
+        video: Box<str>,
+        at: Duration,
+    },
     Stop,
+}
+
+/// Dónde acaba en `ring` la canción que suena y empieza la siguiente.
+#[derive(Debug)]
+struct Seam {
+    /// Muestras que faltan para llegar.
+    left: usize,
+    /// Lo que vale desde ahí.
+    id: u32,
+    start: Duration,
+    length: Option<Duration>,
 }
 
 /// Lo que oye el usuario.
@@ -54,15 +72,21 @@ pub struct State {
     pub broken: bool,
     pub format: Format,
     ring: VecDeque<i16>,
-    /// No va a llegar más audio de esta canción.
+    /// No va a llegar más audio detrás del que hay.
     pub finished: bool,
+    /// La canción que va detrás de la que suena, y si ya se ha preparado o no se ha podido.
+    next: Option<Next>,
+    tried: bool,
+    seam: Option<Seam>,
+    /// Cambia cuando lo que llega a `ring` es de otra canción: lo de la anterior ya no vale.
+    tail: u32,
     /// Principio de lo que hay en `ring` y lo que ha sonado desde entonces.
     start: Duration,
     frames: u64,
     length: Option<Duration>,
     sound: Sound,
-    /// Lo último que se pudo avisar.
-    told: Sound,
+    /// Lo último que se pudo avisar de la canción que suena.
+    told: Option<Sound>,
     pub volume: f32,
     /// Volumen que se está aplicando: se acerca a `volume` poco a poco para que no chasquee.
     gain: f32,
@@ -73,13 +97,25 @@ impl State {
     pub fn clear(&mut self, at: Duration) {
         self.ring.clear();
         self.finished = false;
+        self.seam = None;
         (self.start, self.frames) = (at, 0);
-        (self.sound, self.told) = (Sound::Silent, Sound::Silent);
+        (self.sound, self.told) = (Sound::Silent, Some(Sound::Silent));
+    }
+
+    /// Cambia la canción que va detrás. Lo que ya se hubiera preparado de otra no llega a sonar.
+    pub fn follow(&mut self, next: Option<Next>) {
+        (self.next, self.tried) = (next, false);
+        if let Some(seam) = self.seam.take() {
+            self.ring.truncate(seam.left);
+            self.finished = true;
+            self.tail = self.tail.wrapping_add(1);
+        }
     }
 
     /// Prepara el sitio para una canción.
-    pub fn begin(&mut self, format: Format, length: Option<Duration>, at: Duration) {
+    fn begin(&mut self, format: Format, length: Option<Duration>, at: Duration) {
         self.clear(at);
+        self.tail = self.tail.wrapping_add(1);
         self.length = length;
         self.format = format;
         // Memoria fija: no crece mientras suena.
@@ -95,7 +131,7 @@ impl State {
 
     /// Al reanudar vuelve a avisar, para que el reloj de la pantalla se ponga en hora.
     pub fn announce(&mut self) {
-        self.told = Sound::Silent;
+        self.told = Some(Sound::Silent);
     }
 
     fn is_low(&self) -> bool {
@@ -127,7 +163,18 @@ impl State {
         }
         self.gain = self.volume;
         out[n..].fill(0.0);
-        self.frames += (n / usize::from(self.format.channels.max(1))) as u64;
+        self.frames += self.format.frames(n);
+        match &mut self.seam {
+            Some(seam) if n < seam.left => seam.left -= n,
+            // Ya suena la siguiente, sin un silencio entre medias.
+            Some(seam) => {
+                (self.id, self.start, self.length) = (seam.id, seam.start, seam.length);
+                self.frames = self.format.frames(n - seam.left);
+                self.told = None;
+                self.seam = None;
+            }
+            None => {}
+        }
         if self.sound == Sound::Playing && n < out.len() {
             self.sound = if self.finished { Sound::Ended } else { Sound::Silent };
         }
@@ -150,7 +197,7 @@ impl State {
 
     /// El aviso que falta por dar, si ha cambiado lo que se oye.
     fn news(&self) -> Option<Event> {
-        (self.sound != self.told).then(|| match self.sound {
+        (Some(self.sound) != self.told).then(|| match self.sound {
             Sound::Silent => Event::Buffering,
             Sound::Playing => Event::Playing { at: self.position(), length: self.length },
             Sound::Ended => Event::Ended,
@@ -173,11 +220,15 @@ impl Shared {
             format: Format { rate: 0, channels: 0 },
             ring: VecDeque::new(),
             finished: false,
+            next: None,
+            tried: false,
+            seam: None,
+            tail: 0,
             start: Duration::ZERO,
             frames: 0,
             length: None,
             sound: Sound::Silent,
-            told: Sound::Silent,
+            told: Some(Sound::Silent),
             volume,
             gain: volume,
         };
@@ -206,32 +257,76 @@ impl Shared {
         !self.changed.wait_timeout_while(self.lock(), time, waiting).expect("sin pánicos").1.timed_out()
     }
 
+    /// Prepara el sitio para una canción, que da sus primeras muestras después. Devuelve con qué se
+    /// guardan, o `None` si ya hay otra orden.
+    pub fn begin(&self, format: Format, length: Option<Duration>, at: Duration) -> Option<u32> {
+        let mut s = self.lock();
+        if s.order.is_some() {
+            return None;
+        }
+        s.begin(format, length, at);
+        Some(s.tail)
+    }
+
+    /// Lo mismo para la que va detrás, sin tocar lo que queda por sonar. También es `None` si ya no es la
+    /// que toca o si no puede seguir por la misma salida: entonces se pide cuando acabe la actual.
+    pub fn join(&self, id: u32, format: Format, length: Option<Duration>, at: Duration) -> Option<u32> {
+        let mut s = self.lock();
+        let wanted = s.order.is_none() && s.next.as_ref().is_some_and(|next| next.id == id);
+        if !wanted || s.format != format || s.sound == Sound::Ended {
+            return None;
+        }
+        s.seam = Some(Seam { left: s.ring.len(), id, start: at, length });
+        s.finished = false;
+        s.tail = s.tail.wrapping_add(1);
+        Some(s.tail)
+    }
+
     /// Guarda audio y espera, si no cabe, a que se haya gastado la mitad.
-    pub fn push(&self, samples: &[i16]) -> Wake {
+    pub fn push(&self, tail: u32, samples: &[i16]) -> Wake {
         let mut s = self.lock();
         if !s.fits(samples.len()) {
-            s = self.changed.wait_while(s, |s| s.order.is_none() && !s.broken && !s.is_low()).expect("sin pánicos");
+            let waiting = |s: &mut State| s.order.is_none() && s.tail == tail && !s.broken && !s.is_low();
+            s = self.changed.wait_while(s, waiting).expect("sin pánicos");
         }
         // Una orden deja sin sentido lo que se iba a guardar; una salida rota, no.
         if s.order.is_some() {
             return Wake::Order;
         }
+        if s.tail != tail {
+            return Wake::Changed;
+        }
         s.ring.extend(samples);
         if s.broken { Wake::Broken } else { Wake::Space }
     }
 
+    /// Ya no hay más audio de la canción que se estaba guardando.
+    pub fn finish(&self, tail: u32) {
+        let mut s = self.lock();
+        if s.order.is_none() && s.tail == tail {
+            s.finished = true;
+        }
+    }
+
     /// Espera a que suene lo que queda preparado. Devuelve `false` si antes hay otra cosa que hacer.
-    pub fn drain(&self) -> bool {
-        let waiting = |s: &mut State| s.order.is_none() && !s.broken && s.is_heard();
+    pub fn drain(&self, tail: u32) -> bool {
+        let waiting = |s: &mut State| s.order.is_none() && s.tail == tail && !s.broken && s.is_heard();
         let s = self.changed.wait_while(self.lock(), waiting).expect("sin pánicos");
-        s.order.is_none()
+        s.order.is_none() && s.tail == tail
     }
 
     /// Con la canción entera preparada, espera a que haga falta otra cosa.
     pub fn idle(&self) -> Wake {
-        let waiting = |s: &mut State| s.order.is_none() && !s.broken;
-        let s = self.changed.wait_while(self.lock(), waiting).expect("sin pánicos");
-        if s.order.is_some() { Wake::Order } else { Wake::Broken }
+        let waiting = |s: &mut State| s.order.is_none() && !s.broken && (s.tried || s.next.is_none());
+        let mut s = self.changed.wait_while(self.lock(), waiting).expect("sin pánicos");
+        if s.order.is_some() {
+            return Wake::Order;
+        }
+        if s.broken {
+            return Wake::Broken;
+        }
+        s.tried = true;
+        Wake::Next(s.next.clone().expect("hay una"))
     }
 
     /// Lo que llama la salida de sonido. Si `send` no puede dar un aviso, se intenta en la
@@ -243,7 +338,7 @@ impl Shared {
         if let Some(event) = s.news()
             && send(Reply { id: s.id, event })
         {
-            s.told = s.sound;
+            s.told = Some(s.sound);
         }
         if (!was_low && s.is_low()) || (was_heard && !s.is_heard()) {
             mem::drop(s);
@@ -257,6 +352,10 @@ pub enum Wake {
     Space,
     Order,
     Broken,
+    /// Hay que preparar la canción que va detrás.
+    Next(Next),
+    /// Lo que se estaba guardando era de una canción que ya no va detrás.
+    Changed,
 }
 
 #[cfg(test)]
@@ -282,7 +381,7 @@ mod tests {
         s.fill(&mut out);
         assert!(out.iter().all(|x| *x == 0.5));
         assert_eq!(s.news(), Some(Event::Playing { at: Duration::from_millis(5100), length: None }));
-        s.told = s.sound;
+        s.told = Some(s.sound);
         s.fill(&mut out);
         assert_eq!(s.news(), None);
         s.fill(&mut out);
@@ -315,13 +414,13 @@ mod tests {
     #[test]
     fn a_full_buffer_does_not_grow() {
         let shared = Shared::new(1.0);
-        shared.update(|s| s.begin(MONO, None, Duration::ZERO));
+        let tail = shared.begin(MONO, None, Duration::ZERO).unwrap();
         let size = shared.lock().ring.capacity();
         while shared.lock().fits(100) {
-            assert_eq!(shared.push(&[0; 100]), Wake::Space);
+            assert_eq!(shared.push(tail, &[0; 100]), Wake::Space);
         }
         shared.update(|s| s.order = Some(Order::Stop));
-        assert_eq!(shared.push(&[0; 100]), Wake::Order);
+        assert_eq!(shared.push(tail, &[0; 100]), Wake::Order);
         assert_eq!(shared.lock().ring.capacity(), size);
         assert!(shared.wait_for_orders(Duration::from_secs(9)));
         assert_eq!(shared.next_order(), Order::Stop);

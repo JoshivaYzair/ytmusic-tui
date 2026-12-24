@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Collection, CollectionKind, Track};
+use crate::player::Repeat;
 
 /// Canciones que admite una lista.
 const MAX_SONGS: usize = 5000;
@@ -31,6 +32,8 @@ const FADE: f32 = 0.97;
 const LIKED: &str = "liked.jsonl";
 const HISTORY: &str = "history.jsonl";
 const SAVED: &str = "saved.jsonl";
+const QUEUE: &str = "queue.jsonl";
+const SESSION: &str = "session.json";
 
 /// Una playlist creada en la aplicación. Sus canciones están en el archivo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +53,25 @@ struct Id {
 #[derive(Serialize, Deserialize)]
 struct Header {
     name: Box<str>,
+}
+
+/// Por dónde se iba, para seguir ahí al volver a abrir. Las canciones de la cola están en su archivo, que
+/// solo se escribe cuando cambian.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// El puesto en la cola de la canción que sonaba.
+    pub at: usize,
+    /// Los milisegundos que llevaba; `None` si no sonaba ninguna.
+    pub played: Option<u64>,
+    pub volume: u8,
+    pub shuffled: bool,
+    pub repeat: Repeat,
+}
+
+/// La primera línea del archivo de la cola: en qué orden suenan sus canciones, si no es el suyo.
+#[derive(Serialize, Deserialize)]
+struct Order {
+    order: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -129,6 +151,45 @@ impl Library {
         }
         self.last = track.id.clone();
         append(&self.dir()?.join(HISTORY), track)
+    }
+
+    /// La canción que ya se apuntó la última vez y sigue siendo la actual.
+    pub fn resumed(&mut self, track: &Track) {
+        self.last = track.id.clone();
+    }
+
+    /// Si hay dónde guardar.
+    pub fn is_saved(&self) -> bool {
+        self.dir.is_some()
+    }
+
+    pub fn keep_queue(&self, songs: &[Arc<Track>], order: &[u32]) -> io::Result<()> {
+        let order = json(&Order { order: order.into() })?;
+        replace(&self.dir()?.join(QUEUE), std::iter::once(Ok(order)).chain(songs.iter().map(|t| json(&**t))))
+    }
+
+    pub fn keep_session(&self, session: &Session) -> io::Result<()> {
+        replace(&self.dir()?.join(SESSION), std::iter::once(json(session)))
+    }
+
+    /// La cola que había, en qué orden sonaba y por dónde iba.
+    pub fn session(&self) -> Option<(Vec<Arc<Track>>, Vec<u32>, Session)> {
+        let dir = self.dir().ok()?;
+        let session = serde_json::from_slice(&fs::read(dir.join(SESSION)).ok()?).ok()?;
+        let path = dir.join(QUEUE);
+        let mut first = String::new();
+        // Puede no haber habido ninguna cola.
+        let _ = File::open(&path).and_then(|file| BufReader::new(file).read_line(&mut first));
+        let order = serde_json::from_str(&first).map_or(Vec::new(), |header: Order| header.order);
+        Some((read(&path).unwrap_or_default(), order, session))
+    }
+
+    /// Borra lo que se guardó de la última vez, si se había guardado.
+    pub fn forget_session(&self) {
+        if let Ok(dir) = self.dir() {
+            let _ = fs::remove_file(dir.join(SESSION));
+            let _ = fs::remove_file(dir.join(QUEUE));
+        }
     }
 
     /// Lo último que ha sonado, sin repetir canciones.
@@ -423,6 +484,28 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().len() < BIG_HISTORY / 10);
         assert_eq!((before.len(), &*before[0].id), (MAX_HISTORY, "8999"));
         assert_eq!(dir.open().history(), before);
+    }
+
+    #[test]
+    fn the_queue_and_its_place_survive_a_restart() {
+        let dir = Dir::new("session");
+        let l = dir.open();
+        assert_eq!(l.session(), None);
+        let songs: Vec<_> = ["a", "b", "c"].map(song).into();
+        let session = Session { at: 2, played: Some(61_250), volume: 40, shuffled: true, repeat: Repeat::All };
+        l.keep_queue(&songs, &[2, 0, 1]).unwrap();
+        assert_eq!(l.session(), None);
+        l.keep_session(&session).unwrap();
+        assert_eq!(dir.open().session(), Some((songs.clone(), vec![2, 0, 1], session.clone())));
+        // Con un archivo dañado se pierde lo que falta, no el resto.
+        let whole = fs::read_to_string(dir.0.join(QUEUE)).unwrap();
+        fs::write(dir.0.join(QUEUE), whole.replacen("order", "orden", 1)).unwrap();
+        assert_eq!(l.session(), Some((songs, vec![], session)));
+        fs::write(dir.0.join(SESSION), "{\"at\":").unwrap();
+        assert_eq!(l.session(), None);
+        l.forget_session();
+        assert!(!dir.0.join(QUEUE).exists() && !dir.0.join(SESSION).exists());
+        assert!(Library::open(None).session().is_none());
     }
 
     #[test]

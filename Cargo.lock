@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "ytmusic-tui"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "base64",
  "cpal",
@@ -2061,10 +2061,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "signal-hook",
  "symphonia",
  "toml",
  "unicode-width",
  "ureq",
+ "windows",
  "windows-sys 0.61.2",
  "zune-jpeg",
 ]

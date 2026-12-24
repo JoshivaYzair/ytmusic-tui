@@ -226,7 +226,10 @@ bar = false                 # la barra se ve siempre, en el lado de "search" en 
 
 [player]
 similar = true              # detrás de una canción suelta puesta desde el buscador, otras parecidas
-initial_volume = 70         # 0-100
+resume = true               # al abrir, la cola, la canción y su segundo, el volumen y los modos de la última vez, en pausa
+media_keys = true           # las teclas multimedia del teclado y de los auriculares, también con otra ventana delante
+                            # (solo en Windows)
+initial_volume = 70         # 0-100; con resume, solo la primera vez, igual que shuffle y repeat
 volume_step = 5
 seek_seconds = 10
 refresh_ms = 1000           # cada cuánto avanza la barra de progreso (250-5000)

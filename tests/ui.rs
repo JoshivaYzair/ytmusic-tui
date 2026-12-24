@@ -33,6 +33,8 @@ mod keyboard;
 mod lyrics;
 #[path = "ui/sections.rs"]
 mod sections;
+#[path = "ui/session.rs"]
+mod session;
 
 fn song(title: &str, secs: u64) -> Item {
     Item::Track(Arc::new(Track {
@@ -211,12 +213,12 @@ impl Screen {
         let mut at = None;
         for command in std::mem::take(&mut self.app.player.outbox) {
             match command {
-                Command::Play { id, at: start, .. } | Command::Seek { id, at: start } => {
+                Command::Play { id, at: start, .. } | Command::Seek { id, at: start, .. } => {
                     (self.audio, at) = (id, Some(start));
                 }
                 Command::Resume => at = Some(self.app.player.position(self.now)),
                 Command::Pause | Command::Stop => at = None,
-                Command::Volume(_) => {}
+                Command::Volume(_) | Command::Follow(_) => {}
             }
         }
         let at = at.expect("no se ha pedido que suene nada");
@@ -560,7 +562,7 @@ fn likes_and_history_are_still_there_after_a_restart() {
     s.go(RECENT).shows(&["♥ Faro", "Recently Played"]);
     s.restart().go(RECENT).shows(&["♥ Faro"]);
     s.go(LIKED).shows(&["♥ Faro", "Marea Alta", "3:07"]).write("l").shows(&["Ya no te gusta: Faro"]);
-    s.restart().go(LIKED).hides("Faro");
+    s.restart().go(LIKED).shows(&["Todavía no has marcado canciones"]);
 }
 
 #[test]

@@ -8,6 +8,7 @@ use crate::art::Kind;
 use crate::config::{colors, quoted};
 use crate::layout::{Borders, Decks, Listed, Loader, Pick, Screens, Side, Transition, Transitions, file_name};
 use crate::lyrics::Lyrics as Found;
+use crate::media;
 use crate::scene;
 use crate::theme::{BASIC, PARTS};
 use crate::window::{self, Place};
@@ -43,6 +44,9 @@ pub enum Look {
     Deck,
     /// Una sección de la pantalla, que se abre en su cuadro.
     Section(What),
+    /// Seguir al abrir donde se dejó.
+    Resume,
+    MediaKeys,
     Volume,
     VolumeWidth,
     VolumePercent,
@@ -117,7 +121,7 @@ impl Moment {
 type Group = (&'static str, &'static [(Look, &'static str)]);
 
 impl Look {
-    pub const GROUPS: [Group; 9] = [
+    pub const GROUPS: [Group; 10] = [
         (
             "Tema",
             &[
@@ -175,6 +179,7 @@ impl Look {
                 (Self::Section(What::Words), What::Words.name()),
             ],
         ),
+        ("Música", &[(Self::Resume, "Al abrir, seguir donde lo dejaste"), (Self::MediaKeys, "Teclas multimedia")]),
         (
             "Volumen",
             &[
@@ -369,6 +374,9 @@ impl App {
             },
             Look::Ground if self.config.theme.background == Color::Reset => "el de la terminal".into(),
             Look::Ground => "el del tema".into(),
+            Look::Resume => yes(self.config.player.resume),
+            Look::MediaKeys if !media::SUPPORTED => "solo en Windows".into(),
+            Look::MediaKeys => yes(self.config.player.media_keys),
             Look::Volume => self.config.volume.style.text().into(),
             Look::VolumeWidth => format!("{} celdas", self.config.volume.width),
             Look::VolumePercent => yes(self.config.volume.percent),
@@ -686,6 +694,12 @@ impl App {
                 set("visualizer", "height", height.to_string())
             }
             Look::Frames => set("ui", "fps", near(&FRAMES, self.config.ui.fps, forward).to_string()),
+            Look::Resume => toggle("player", "resume", self.config.player.resume),
+            Look::MediaKeys if !media::SUPPORTED => {
+                self.notice = Some("Las teclas multimedia solo están en Windows".into());
+                return;
+            }
+            Look::MediaKeys => toggle("player", "media_keys", self.config.player.media_keys),
             Look::Volume => set("volume", "style", next(&Pick::Known(self.config.volume.style), Vec::new(), forward)),
             Look::VolumeWidth => {
                 set("volume", "width", near(&VOLUME_WIDTHS, self.config.volume.width, forward).to_string())
@@ -909,6 +923,7 @@ impl App {
     /// Pone al día lo que no lee la configuración en cada dibujo.
     pub(super) fn configured(&mut self) {
         self.player.configure(&self.config.player);
+        self.forget_place();
         self.set_scene(false);
         self.set_arts(false);
         self.set_designs(false);

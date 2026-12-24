@@ -220,6 +220,20 @@ Todo está en la carpeta `library`, junto al archivo de configuración: un archi
 lista, con una línea JSON por elemento. Para hacer una copia de seguridad, copia la carpeta. Cada
 lista admite 5000 canciones, y el historial muestra las 200 últimas.
 
+### Seguir donde lo dejaste
+
+Al abrir la aplicación están la cola, la canción, su segundo, el volumen y los modos de la última vez. Empieza en
+pausa: `Espacio` sigue. Se guarda al cambiar de canción, al pausar y al cerrar, también con la X de la ventana; si
+el programa se corta de golpe o se apaga el equipo, sigue por el principio de esa canción o por la última pausa. Con `resume = false`
+en `[player]`, o en el menú (`o`, «Música»), no se guarda nada y se borra lo que hubiera.
+
+### Teclas multimedia
+
+En Windows, las teclas de reproducir, pausar, siguiente y anterior funcionan también con otra ventana delante, igual
+que los botones de unos auriculares, y la canción sale en el panel multimedia del sistema. Las reparte Windows, que
+las manda al último programa que haya sonado: la aplicación no lee el teclado. Si las prefieres para otro programa,
+se apagan en el mismo sitio o con `media_keys = false`. En Linux y macOS todavía no están.
+
 ### Tu cuenta de YouTube
 
 Es opcional y usa la [API oficial de Google](https://developers.google.com/youtube/v3). Google pide
@@ -588,9 +602,14 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `audio/`: el motor, en su propio hilo. Descarga la canción en bloques de 256 KB, la decodifica
   (Symphonia, AAC) y guarda 8 segundos de sonido como mucho, que la salida del sistema (cpal) va
   gastando. Para saltar a otro punto usa el índice del archivo y pide solo ese fragmento. Si falla la
-  red, insiste durante algo más de un minuto antes de dar la canción por perdida.
+  red, insiste durante algo más de un minuto antes de dar la canción por perdida. Cuando ya ha decodificado
+  entera la que suena, entre 4 y 8 segundos antes de que acabe, pide la que va detrás y la pone a continuación
+  en el mismo sitio: no hay silencio entre las dos ni gasta más memoria.
 - `library.rs`: la biblioteca del PC. Lee cada lista al abrirla; en memoria solo quedan los nombres
   de las playlists y qué canciones tienen «me gusta».
+- `app/session.rs`: guarda por dónde se iba y lo recupera. `closing.rs` avisa de que se cierra la ventana.
+- `media.rs`: los controles multimedia de Windows, en un hilo que duerme hasta que se pulsa un botón o cambia lo
+  que suena.
 - `account/`: la cuenta de YouTube, en un hilo que solo existe si se usa. `oauth.rs` pide el permiso
   (OAuth 2.0 con PKCE), `data.rs` habla con la API y `secret.rs` guarda la sesión en el sistema.
 - `spectrum.rs`: el visualizador. Analiza el audio que está a punto de sonar, que ya está en
@@ -760,6 +779,12 @@ Con la 0.17.1, los fotogramas que salen de verdad mientras suena algo, contados 
 En la 0.16.0, la lluvia de código iba a 22 por segundo con un 2,6 % de un núcleo, y con las barras a 60 salían 105
 dibujos por segundo, a destiempo, con un 8,0 %. Bajar sin parar por una lista gasta un 3,4 % sin animaciones y un 7,4 %
 con los colores poco a poco. La RAM no pasa de 26,5 MB en ningún caso.
+
+Con la 0.18.0, preparar la canción siguiente mientras acaba la actual gasta un 1,3 % de un núcleo durante esos doce
+segundos, en vez del 1,2 % de siempre, y 0,4 MB más de RAM. El silencio entre las dos es de 1,6 ms. En pausa, o recién
+abierta con la canción de la última vez, 0,00 % y ningún despertar. La primera pantalla tarda 6,6 ms sin nada guardado,
+6,5 ms con 50 canciones en la cola y 9,9 ms con 5000; cerrar, de 3 a 4 ms. El ejecutable ocupa 4442 KB en Linux y
+4346 KB en Windows.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

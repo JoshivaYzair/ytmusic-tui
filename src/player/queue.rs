@@ -15,6 +15,8 @@ pub struct Queue {
     shuffled: bool,
     /// Cambia con cada lista nueva: lo que se pidió para la anterior ya no vale.
     pub stamp: u32,
+    /// Cambia con cualquier cambio en las canciones o en su orden.
+    pub version: u32,
 }
 
 impl Queue {
@@ -27,13 +29,33 @@ impl Queue {
         self.order = (0..tracks.len() as u32).collect();
         self.tracks = tracks;
         self.stamp = self.stamp.wrapping_add(1);
+        self.version = self.version.wrapping_add(1);
         self.pos = start.min(self.tracks.len().saturating_sub(1));
         if self.shuffled {
             self.shuffle();
         }
     }
 
+    /// Deja la cola como estaba al cerrar la aplicación. Si `order` no es el de estas canciones, suenan
+    /// en el suyo.
+    pub fn restore(&mut self, tracks: Vec<Arc<Track>>, order: Vec<u32>, at: usize, shuffled: bool) {
+        self.replace(tracks, 0);
+        let mut seen = vec![false; self.tracks.len()];
+        let once = |i: &u32| seen.get_mut(*i as usize).is_some_and(|seen| !std::mem::replace(seen, true));
+        if shuffled && order.len() == self.tracks.len() && order.iter().all(once) {
+            self.order = order;
+        }
+        self.shuffled = shuffled;
+        self.jump(at);
+    }
+
+    /// Las canciones, en el orden en que se añadieron, y en cuál suenan si no es el mismo.
+    pub fn parts(&self) -> (&[Arc<Track>], &[u32]) {
+        (&self.tracks, if self.shuffled { &self.order } else { &[] })
+    }
+
     pub fn push(&mut self, track: Arc<Track>) {
+        self.version = self.version.wrapping_add(1);
         self.order.push(self.tracks.len() as u32);
         self.tracks.push(track);
     }
@@ -53,6 +75,7 @@ impl Queue {
         if at >= self.order.len() {
             return false;
         }
+        self.version = self.version.wrapping_add(1);
         let gone = self.order.remove(at);
         self.tracks.remove(gone as usize);
         for i in &mut self.order {
@@ -93,16 +116,21 @@ impl Queue {
         }
     }
 
-    /// Pasa a la siguiente; al final, vuelve al principio solo con `wrap`.
+    /// Dónde está la siguiente; al final, vuelve al principio solo con `wrap`.
+    fn following(&self, wrap: bool) -> Option<usize> {
+        let at = self.pos + 1;
+        if at < self.order.len() { Some(at) } else { (wrap && !self.is_empty()).then_some(0) }
+    }
+
+    pub fn after(&self, wrap: bool) -> Option<&Arc<Track>> {
+        self.get(self.following(wrap)?)
+    }
+
+    /// Pasa a la siguiente, si hay.
     pub fn advance(&mut self, wrap: bool) -> bool {
-        if self.pos + 1 < self.order.len() {
-            self.pos += 1;
-        } else if wrap && !self.order.is_empty() {
-            self.pos = 0;
-        } else {
-            return false;
-        }
-        true
+        let next = self.following(wrap);
+        self.pos = next.unwrap_or(self.pos);
+        next.is_some()
     }
 
     pub fn go_back(&mut self, wrap: bool) -> bool {
@@ -123,6 +151,7 @@ impl Queue {
     /// Cambia el modo aleatorio sin cambiar la canción que suena.
     pub fn set_shuffled(&mut self, on: bool) {
         self.shuffled = on;
+        self.version = self.version.wrapping_add(1);
         if on {
             self.shuffle();
         } else if let Some(&current) = self.order.get(self.pos) {
@@ -214,6 +243,30 @@ mod tests {
         q.set_shuffled(false);
         assert_eq!(ids(&q), (0..50).collect::<Vec<_>>());
         assert_eq!(q.position(), 20);
+    }
+
+    #[test]
+    fn a_queue_can_be_put_back_as_it_was() {
+        let mut q = Queue::new(false);
+        q.replace(tracks(20), 3);
+        q.set_shuffled(true);
+        q.jump(7);
+        let again = |tracks: &[Arc<Track>], order: Vec<u32>| {
+            let mut new = Queue::new(false);
+            new.restore(tracks.to_vec(), order, q.position(), true);
+            new
+        };
+        let (songs, order) = q.parts();
+        let mut new = again(songs, order.to_vec());
+        assert_eq!((ids(&new), new.position()), (ids(&q), 7));
+        let current = ids(&q)[7];
+        new.set_shuffled(false);
+        assert_eq!((ids(&new), new.position()), ((0..20).collect(), current));
+        assert!(new.parts().1.is_empty());
+        // Un orden que no es de esta lista no la estropea.
+        for wrong in [vec![0; 20], vec![1, 2], (1..21).collect()] {
+            assert_eq!(ids(&again(songs, wrong)), (0..20).collect::<Vec<_>>());
+        }
     }
 
     #[test]

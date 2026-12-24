@@ -14,10 +14,12 @@ use ratatui::crossterm::terminal::SetTitle;
 use ytmusic_tui::account::{self, Google, Service, browser};
 use ytmusic_tui::app::{App, Dialog};
 use ytmusic_tui::audio::{self, Engine};
+use ytmusic_tui::closing;
 use ytmusic_tui::config::{self, Config};
 use ytmusic_tui::ground::Ground;
 use ytmusic_tui::library::Library;
 use ytmusic_tui::lyrics;
+use ytmusic_tui::media;
 use ytmusic_tui::output::Output;
 use ytmusic_tui::picker;
 use ytmusic_tui::pictures;
@@ -114,7 +116,11 @@ fn start() -> Result<(), String> {
                 let _ = watch_mouse(false);
                 hook(info);
             }));
-            let result = watch_focus(true).and_then(|()| run(app));
+            let result = watch_focus(true).and_then(|()| run(&mut app));
+            if result.is_err() {
+                // La terminal puede haberse ido sin avisar.
+                app.keep_now(Instant::now());
+            }
             let _ = watch_mouse(false);
             let _ = watch_focus(false);
             let _ = margin::reset();
@@ -171,13 +177,17 @@ enum Message {
     Account(account::Reply),
     Picture(pictures::Reply),
     Lyrics(lyrics::Reply),
+    /// Un botón multimedia, del teclado o de los auriculares.
+    Media(media::Press),
+    /// Se va a cerrar la ventana de la terminal.
+    Closing,
     /// La imagen que se ha elegido en el equipo, si se ha elegido alguna.
     Browsed(io::Result<Option<PathBuf>>),
 }
 
 /// Duerme hasta que llega un evento o, si algo suena, hasta que cambia el tiempo mostrado o toca
 /// otro fotograma del visualizador. Parado o en pausa no despierta nunca por su cuenta.
-fn run(mut app: App) -> io::Result<()> {
+fn run(app: &mut App) -> io::Result<()> {
     let mut out = Output::default();
     let mut terminal = Terminal::new(CrosstermBackend::new(out.clone()))?;
     let mut background = app.config.theme.background;
@@ -185,7 +195,7 @@ fn run(mut app: App) -> io::Result<()> {
     sixel::ask(&format!("{}{}", sixel::QUESTION, Shades::question()))?;
     margin::set(background)?;
     // Lo primero, que se vea algo; la respuesta puede tardar.
-    out.frame(|_| terminal.draw(|frame| ui::draw(frame, &app, Instant::now())).map(drop))?;
+    out.frame(|_| terminal.draw(|frame| ui::draw(frame, app, Instant::now())).map(drop))?;
     if let Some(answer) = sixel::answer() {
         app.pictures.cell = sixel::understand(&answer);
         app.shades = Shades::new(&answer);
@@ -203,9 +213,13 @@ fn run(mut app: App) -> io::Result<()> {
     let mut service: Option<Service> = None;
     // El de las imágenes, también.
     let mut pictures = None;
+    // El de las teclas multimedia, con la primera canción. Lo último es lo que se le ha dicho.
+    let (mut controls, mut on_air) = (None, None);
     // Y el de las letras.
     let mut singer = None;
     let images = client.clone();
+    let last = tx.clone();
+    closing::watch(move || drop(last.send(Message::Closing)))?;
     let news = tx.clone();
     app.account = account::is_connected(&Google::default());
     let (pages, replies) = (app.config.cache.pages, tx.clone());
@@ -231,6 +245,8 @@ fn run(mut app: App) -> io::Result<()> {
     let mut mouse = false;
     let mut timer = Timer::default();
     let mut redraw = true;
+    // La música sigue en otra ventana.
+    let mut moved = false;
     loop {
         if mem::take(&mut app.restyle)
             && let Err(e) = window::apply(app.place, &app.style())
@@ -239,10 +255,12 @@ fn run(mut app: App) -> io::Result<()> {
         }
         if mem::take(&mut app.reopen) {
             app.notice = Some("Abriendo la ventana…".into());
-            out.frame(|_| terminal.draw(|frame| ui::draw(frame, &app, Instant::now())).map(drop))?;
+            out.frame(|_| terminal.draw(|frame| ui::draw(frame, app, Instant::now())).map(drop))?;
             app.notice = None;
+            // La que se abre sigue por donde va esta.
+            app.keep_now(Instant::now());
             match window::open(&app.style()) {
-                Ok(opened) => app.quit |= opened,
+                Ok(opened) => (app.quit, moved) = (app.quit || opened, opened),
                 Err(e) => app.notice = Some(format!("No se ha podido abrir la ventana propia: {e}")),
             }
             redraw = true;
@@ -292,7 +310,7 @@ fn run(mut app: App) -> io::Result<()> {
         redraw |= app.animate(now, |out| engine.listen(out));
         if redraw {
             out.frame(|out| {
-                let drawn = terminal.draw(|frame| ui::draw(frame, &app, now))?;
+                let drawn = terminal.draw(|frame| ui::draw(frame, app, now))?;
                 images_shown.update(drawn.buffer, app.pictures.placed.take(), out)?;
                 ground.update(drawn.buffer, app.still_background(), app.is_changing(), now, out)
             })?;
@@ -329,6 +347,19 @@ fn run(mut app: App) -> io::Result<()> {
         for job in app.outbox.drain(..) {
             jobs.send(job).map_err(|_| io::ErrorKind::BrokenPipe)?;
         }
+        let now_on_air = app.on_air().filter(|_| media::SUPPORTED);
+        if now_on_air != on_air {
+            on_air.clone_from(&now_on_air);
+            let controls = match &mut controls {
+                Some(controls) => controls,
+                none => {
+                    let news = news.clone();
+                    none.insert(media::Controls::new(move |press| drop(news.send(Message::Media(press))))?)
+                }
+            };
+            controls.show(now_on_air);
+        }
+        app.player.look_ahead();
         app.player.outbox.drain(..).for_each(|command| engine.run(command));
         timer.set(app.is_moving());
         let wait = [app.next_update(now), ground.next(now)].into_iter().flatten().min();
@@ -351,6 +382,11 @@ fn run(mut app: App) -> io::Result<()> {
                 Message::Account(reply) => app.hear_account(reply),
                 Message::Picture(reply) => app.picture(reply),
                 Message::Lyrics(reply) => app.sing(reply),
+                Message::Media(press) => app.media(press, Instant::now()),
+                Message::Closing => {
+                    app.quit = true;
+                    false
+                }
                 Message::Browsed(image) => {
                     match image {
                         Ok(Some(image)) => app.browsed(&image),
@@ -375,6 +411,9 @@ fn run(mut app: App) -> io::Result<()> {
         }
         // Una tecla sin efecto no puede tapar un cambio de tiempo que ya tocaba.
         redraw |= wait.is_some_and(|w| now.elapsed() >= w);
+    }
+    if !moved {
+        app.keep_now(Instant::now());
     }
     // Un cambio en la cuenta pedido justo antes de salir también llega.
     if let Some(service) = service {

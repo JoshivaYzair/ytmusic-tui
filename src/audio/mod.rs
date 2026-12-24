@@ -8,7 +8,7 @@ mod device;
 mod remote;
 mod state;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use std::{io, thread};
 
@@ -26,15 +26,27 @@ pub enum Command {
         video: Box<str>,
         at: Duration,
     },
+    /// Va a otro punto de `video`, que es la que suena.
     Seek {
         id: u32,
+        video: Box<str>,
         at: Duration,
     },
+    /// La canción que va detrás de la que suena: se prepara cuando ya está decodificada la actual, para que
+    /// no haya un silencio entre las dos. Se olvida con `Play`, `Seek` y `Stop`.
+    Follow(Option<Next>),
     Pause,
     Resume,
     Stop,
     /// De 0 a 100.
     Volume(u8),
+}
+
+/// Una canción que va detrás de otra. Cuando empieza a sonar, los avisos llevan su `id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Next {
+    pub id: u32,
+    pub video: Box<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,19 +126,18 @@ impl Engine {
                     s.id = id;
                     s.paused = false;
                     s.clear(at);
+                    s.follow(None);
                     s.order = Some(Order::Song { video, at });
                 });
                 self.resume();
             }
-            Command::Seek { id, at } => self.shared.update(|s| {
+            Command::Seek { id, video, at } => self.shared.update(|s| {
                 s.id = id;
                 s.clear(at);
-                match &mut s.order {
-                    // Todavía no ha empezado con la canción: que empiece ahí.
-                    Some(Order::Song { at: start, .. }) => *start = at,
-                    order => *order = Some(Order::Seek(at)),
-                }
+                s.follow(None);
+                s.order = Some(Order::Song { video, at });
             }),
+            Command::Follow(next) => self.shared.update(|s| s.follow(next)),
             Command::Pause => {
                 self.shared.update(|s| s.paused = true);
                 self.pause();
@@ -141,6 +152,7 @@ impl Engine {
             Command::Stop => {
                 self.shared.update(|s| {
                     s.clear(Duration::ZERO);
+                    s.follow(None);
                     s.order = Some(Order::Stop);
                 });
                 self.pause();
@@ -185,55 +197,46 @@ struct Worker {
     open: Open,
 }
 
+/// Lo que se guarda de las canciones abiertas.
+#[derive(Default)]
+struct Songs {
+    /// Las dos últimas: volver a una no hace esperar a que YouTube diga otra vez dónde está.
+    open: Vec<Arc<Mutex<Remote>>>,
+    /// La que YouTube no quiso dar al prepararla, y por qué: no se le pregunta otra vez para decirlo.
+    refused: Option<(Box<str>, Error)>,
+}
+
 impl Worker {
     fn run(self) {
-        let mut last = Box::default();
+        let mut songs = Songs::default();
         loop {
-            let (video, at) = match self.shared.next_order() {
-                Order::Song { video, at } => (video, at),
-                // La canción falló justo antes de este salto: se vuelve a intentar desde ahí.
-                Order::Seek(at) => (last, at),
-                Order::Stop => (Box::default(), Duration::ZERO),
+            let Order::Song { video, at } = self.shared.next_order() else {
+                songs = Songs::default();
+                continue;
             };
-            if !video.is_empty()
-                && let Err(why) = self.song(&video, at)
-            {
+            if let Err(why) = self.song(&mut songs, &video, at) {
+                songs = Songs::default();
                 self.fail(&why);
             }
-            last = video;
         }
     }
 
-    /// Hace sonar una canción hasta que llega la orden de otra cosa.
-    fn song(&self, video: &str, mut at: Duration) -> Result<(), String> {
+    /// Hace sonar una canción, y las que se diga que van detrás, hasta que llega una orden.
+    fn song(&self, songs: &mut Songs, video: &str, at: Duration) -> Result<(), String> {
         let text = |e: Error| e.to_string();
-        let remote = Remote::open(self.client.clone(), self.shared.clone(), video.into()).map_err(text)?;
-        let length = remote.stream.duration;
-        let remote = Arc::new(Mutex::new(remote));
-        // Cada vuelta empieza en un punto distinto de la canción.
-        loop {
-            let mut decoder = Decoder::open(&remote, at).map_err(text)?;
-            self.shared.update(|s| {
-                if s.order.is_none() {
-                    s.begin(decoder.format, length, decoder.at);
-                    // Un salto al final no deja nada que sonar.
-                    s.finished = decoder.samples.is_empty();
-                }
-            });
-            self.ensure_output(decoder.format)?;
-            match self.feed(&mut decoder)? {
-                Some(to) => at = to,
-                None => return Ok(()),
-            }
+        if let Some((_, why)) = songs.refused.take().filter(|(refused, _)| **refused == *video) {
+            return Err(text(why));
         }
-    }
-
-    /// Entrega audio hasta que llega una orden. Devuelve a dónde saltar, si es un salto.
-    fn feed(&self, decoder: &mut Decoder) -> Result<Option<Duration>, String> {
+        let (mut decoder, length) = self.open(songs, video, at).map_err(text)?;
+        let Some(mut tail) = self.shared.begin(decoder.format, length, decoder.at) else { return Ok(()) };
+        self.ensure_output(decoder.format)?;
         let mut more = !decoder.samples.is_empty();
+        if !more {
+            // Un salto al final no deja nada que sonar.
+            self.shared.finish(tail);
+        }
         loop {
-            let wake = if more { self.shared.push(&decoder.samples) } else { self.shared.idle() };
-            match wake {
+            match if more { self.shared.push(tail, &decoder.samples) } else { self.shared.idle() } {
                 Wake::Space => {}
                 // Con una pausa, para que el sistema elija otro dispositivo y para no insistir
                 // sin parar si vuelve a fallar.
@@ -242,31 +245,65 @@ impl Worker {
                         self.ensure_output(decoder.format)?;
                     }
                 }
-                Wake::Order => {
-                    let mut s = self.shared.lock();
-                    return Ok(match s.order {
-                        Some(Order::Seek(at)) => {
-                            s.order = None;
-                            Some(at)
-                        }
-                        // La atiende `run`.
-                        _ => None,
-                    });
+                Wake::Next(next) => {
+                    if let Some(new) = self.prepare(songs, next) {
+                        (decoder, tail) = new;
+                        more = true;
+                        continue;
+                    }
                 }
+                Wake::Changed => more = false,
+                // La atiende `run`.
+                Wake::Order => return Ok(()),
             }
             if more {
                 more = match decoder.next() {
                     Ok(more) => more,
                     // Lo que ya había llegado se oye antes de dar la canción por perdida.
-                    Err(e) if self.shared.drain() => return Err(e.to_string()),
+                    Err(e) if self.shared.drain(tail) => return Err(text(e)),
                     // La orden que ha llegado se atiende en la próxima vuelta.
                     Err(_) => false,
                 };
                 if !more {
-                    self.shared.update(|s| s.finished = s.order.is_none());
+                    self.shared.finish(tail);
                 }
             }
         }
+    }
+
+    /// Abre la canción que va detrás y la pone a continuación. Si no puede, no dice nada: se pide cuando
+    /// acaba la actual, como cualquier otra, y es entonces cuando se explica.
+    fn prepare(&self, songs: &mut Songs, next: Next) -> Option<(Decoder, u32)> {
+        match self.open(songs, &next.video, Duration::ZERO) {
+            Ok((decoder, _)) if decoder.samples.is_empty() => None,
+            Ok((decoder, length)) => {
+                let tail = self.shared.join(next.id, decoder.format, length, decoder.at)?;
+                Some((decoder, tail))
+            }
+            Err(why) => {
+                songs.open.retain(|song| !lock(song).is(&next.video));
+                if matches!(why, Error::Refused(_)) {
+                    songs.refused = Some((next.video, why));
+                }
+                None
+            }
+        }
+    }
+
+    /// Una canción desde `at`, y lo que dura.
+    fn open(&self, songs: &mut Songs, video: &str, at: Duration) -> Result<(Decoder, Option<Duration>), Error> {
+        let song = match songs.open.iter().position(|song| lock(song).is(video)) {
+            Some(i) => songs.open.remove(i),
+            None => {
+                // De la otra solo se guarda dónde está: su audio ya no hace falta.
+                songs.open.iter().for_each(|song| lock(song).rest());
+                songs.open.truncate(1);
+                Arc::new(Mutex::new(Remote::open(self.client.clone(), self.shared.clone(), video.into())?))
+            }
+        };
+        songs.open.insert(0, song.clone());
+        let length = lock(&song).stream.duration;
+        Ok((Decoder::open(&song, at)?, length))
     }
 
     /// Abre la salida si no lo está, si se rompió o si la canción usa otro formato.
@@ -314,4 +351,8 @@ impl Worker {
             }
         }
     }
+}
+
+fn lock(song: &Mutex<Remote>) -> MutexGuard<'_, Remote> {
+    song.lock().expect("sin pánicos")
 }

@@ -12,6 +12,7 @@ mod orders;
 mod palette;
 mod pictures;
 mod scene;
+mod session;
 mod sides;
 mod studio;
 mod tailor;
@@ -55,6 +56,7 @@ pub use palette::{Icon, Offer, Palette, Target};
 pub use pictures::Pictures;
 use scene::Backdrop;
 pub use scene::Moving;
+use session::Kept;
 pub use studio::{Row as ArtRow, Sample, Studio};
 pub use tailor::Trait;
 
@@ -481,6 +483,8 @@ pub struct App {
     /// Las playlists de la cuenta entre las que se elige al guardar una canción.
     mine: Option<List>,
     last_id: u32,
+    /// Lo que se guardó por última vez para seguir ahí; `None` si no hay nada guardado.
+    kept: Option<Kept>,
 }
 
 impl App {
@@ -539,6 +543,7 @@ impl App {
             downloads: std::env::home_dir().map(|home| home.join("Downloads")),
             mine: None,
             last_id: 0,
+            kept: Some(Kept::default()),
         };
         app.set_scene(false);
         app.set_arts(false);
@@ -546,6 +551,7 @@ impl App {
         app.set_ears();
         app.open_section(Section::Home, Instant::now());
         app.settle_side();
+        app.resume();
         app
     }
 
@@ -1616,8 +1622,9 @@ impl App {
         self.push(view);
     }
 
-    /// Apunta en el historial la canción que acaba de empezar.
+    /// Guarda por dónde se va y apunta en el historial la canción que acaba de empezar.
     fn remember(&mut self) {
+        self.keep();
         let Some(track) = self.player.track().cloned() else { return };
         if let Err(e) = self.library.played(&track) {
             self.notice = Some(format!("No se ha podido guardar el historial: {e}"));

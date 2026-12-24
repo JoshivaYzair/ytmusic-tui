@@ -111,6 +111,15 @@ impl Remote {
         self.client.parts(self.stream.parts.as_deref().ok_or(Error::OnlyStart)?)
     }
 
+    pub fn is(&self, video: &str) -> bool {
+        *self.video == *video
+    }
+
+    /// Suelta lo que ocupa. Si se vuelve a leer, se pide.
+    pub fn rest(&mut self) {
+        self.block = Vec::new();
+    }
+
     /// Si la canción se está leyendo por trozos.
     pub fn is_split(&self) -> bool {
         self.parts.is_some()

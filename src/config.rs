@@ -109,6 +109,10 @@ pub struct Search {
 pub struct Player {
     /// Una canción suelta va seguida de otras parecidas.
     pub similar: bool,
+    /// Al abrir, todo sigue donde se dejó.
+    pub resume: bool,
+    /// Las teclas multimedia, también con otra ventana delante.
+    pub media_keys: bool,
     pub initial_volume: u8,
     pub volume_step: u8,
     pub seek_seconds: u32,
