@@ -8,6 +8,7 @@ use super::dialog::boxed;
 use super::put;
 use crate::app::App;
 use crate::layout::Meter;
+use crate::theme::Theme;
 
 /// Una celda, cada vez más llena: hacia arriba y hacia la derecha.
 const UP: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -25,8 +26,8 @@ pub fn width(app: &App) -> u16 {
 }
 
 /// Lo dibuja en una línea desde (`x`, `y`). Devuelve dónde se puede pulsar: las celdas que se encienden.
-pub fn draw(buf: &mut Buffer, app: &App, (x, y): (u16, u16)) -> Rect {
-    let (theme, options, volume) = (&app.config.theme, &app.config.volume, app.player.volume);
+pub fn draw(buf: &mut Buffer, (app, theme): (&App, &Theme), (x, y): (u16, u16)) -> Rect {
+    let (options, volume) = (&app.config.volume, app.player.volume);
     let color = theme.volume.at(f32::from(volume) / 100.0);
     if options.style == Meter::Text {
         put(buf, x, y, 9, &format!("Vol: {volume}%"), color);

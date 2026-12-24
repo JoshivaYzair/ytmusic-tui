@@ -35,6 +35,8 @@ pub enum Kind {
     /// La letra de la canción.
     Lyrics,
     Customize,
+    /// Una sección de la pantalla.
+    Section,
     Set,
     Account,
     Help,
@@ -140,6 +142,8 @@ orders! {
         "Enseña en grande la portada de lo que suena", "";
     Kind::Customize, "personalizar" ["customize", "o", "menu"], Maybe "volumen",
         "Abre el menú de colores, disposición y animaciones", "";
+    Kind::Section, "seccion" ["section", "sec"], Something "library",
+        "Cambia una sección: dónde va, su forma, su fondo, su borde…", "";
     Kind::Set, "poner" ["set", "config"], Something "layout.borders double",
         "Cambia cualquier opción de la configuración", "";
     Kind::Do(Action::QueueRemove), "quitar" ["remove", "d"], Nothing "",

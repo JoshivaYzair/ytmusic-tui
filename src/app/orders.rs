@@ -172,6 +172,15 @@ impl App {
                 self.customize();
                 self.open_look(rows[0].0);
             }
+            Kind::Section => {
+                let like = |(_, key, _, name): &&(What, &str, &str, &str)| {
+                    [key, name].into_iter().any(|own| likeness(&fold(own), &fold(rest)).is_some())
+                };
+                // Escrita entera manda sobre las que se parecen.
+                let exact = What::SECTIONS.iter().find(|(_, key, ..)| *key == fold(rest));
+                let (what, ..) = exact.or(What::SECTIONS.iter().find(like)).ok_or("No hay ninguna sección así")?;
+                self.open_section_look(*what, Trait::Place);
+            }
             Kind::Set => self.set_option(rest)?,
             Kind::Account if self.account => self.open_section(Section::Library, now),
             Kind::Account => self.menu(Menu::Connect),
@@ -284,7 +293,7 @@ impl App {
                         })
                         .collect(),
                 };
-                let name = view.title.clone();
+                let name = self.title().to_owned();
                 return self.start(songs, options, &name).map(|_| ());
             }
             Target::Queue => return self.start(self.queued(), options, "La cola").map(|_| ()),

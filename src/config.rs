@@ -9,10 +9,12 @@ use toml::{Table, Value};
 use unicode_width::UnicodeWidthStr;
 
 use crate::art::{self, Kind};
+use crate::design::map::What;
 use crate::keys::{Action, Key, KeyMap};
 use crate::layout::{Animations, Bars, Layout, Lyrics, Pick, Scene, Symbols, Transitions, Volume, check_characters};
 use crate::player::Repeat;
 use crate::scene;
+use crate::sections::Sections;
 use crate::theme::{self, BUILT_IN, Theme};
 
 pub const DEFAULT: &str = include_str!("../config/default.toml");
@@ -20,9 +22,12 @@ pub const DEFAULT: &str = include_str!("../config/default.toml");
 /// La carpeta de las imágenes de fondo, junto a la de los temas.
 pub const BACKGROUNDS: &str = "fondos";
 /// Las secciones que puede llevar un tema: todo lo que es aspecto.
-const LOOK: [&str; 12] = [
+const LOOK: [&str; 15] = [
     "theme",
     "layout",
+    "sections",
+    "names",
+    "icons",
     "symbols",
     "animations",
     "transitions",
@@ -40,6 +45,9 @@ const LOOK: [&str; 12] = [
 struct Raw {
     theme: Table,
     layout: Layout,
+    sections: Table,
+    names: Table,
+    icons: Table,
     symbols: Symbols,
     animations: Animations,
     transitions: Transitions,
@@ -81,7 +89,7 @@ pub struct Search {
     /// Pide sugerencias a YouTube Music mientras se escribe.
     pub online: bool,
     pub dim: bool,
-    /// La barra se ve siempre, donde diga `layout.rows`. Si no se busca en el centro, también.
+    /// La barra se ve siempre, en su lado de `[layout]`. Si no se busca en el centro, también.
     pub bar: bool,
 }
 
@@ -167,6 +175,7 @@ pub struct Cache {
 pub struct Config {
     pub theme: Theme,
     pub layout: Layout,
+    pub sections: Sections,
     pub symbols: Symbols,
     pub animations: Animations,
     pub transitions: Transitions,
@@ -210,12 +219,13 @@ impl Config {
         add_theme(&mut table, &name, path, path, &mut read)?;
         // Las teclas de la persona mandan sobre las de las acciones que no ha tocado.
         let keys = user.get("keys").and_then(Value::as_table).cloned().unwrap_or_default();
-        merge(&mut table, user);
-        let (raw, theme) = check(table).map_err(here)?;
+        merge_look(&mut table, user);
+        let (raw, theme, sections) = check(table).map_err(here)?;
         Ok(Self {
             theme,
             keys: key_map(&raw.keys, &keys).map_err(here)?,
             layout: raw.layout,
+            sections,
             symbols: raw.symbols,
             animations: raw.animations,
             transitions: raw.transitions,
@@ -271,9 +281,15 @@ impl Config {
     /// Cambia una opción, la guarda en el archivo y la aplica. Si solo falla guardarla, vale hasta
     /// cerrar la aplicación.
     pub fn set(&mut self, setting: &Setting) -> Result<(), String> {
+        self.set_all(std::slice::from_ref(setting))
+    }
+
+    /// Lo mismo con varias que solo valen juntas.
+    pub fn set_all(&mut self, settings: &[Setting]) -> Result<(), String> {
+        let unsaved = |config: &Self| settings.iter().fold(config.text.clone(), |text, setting| with(&text, setting));
         let path = self.path.clone();
         let Some(path) = path else {
-            *self = Self::build(with(&self.text, setting), None)?;
+            *self = Self::build(unsaved(self), None)?;
             return Ok(());
         };
         let save = || {
@@ -282,13 +298,14 @@ impl Config {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => template(),
                 text => text.map_err(|e| e.to_string())?,
             };
-            let new = Self::build(edit(&text, setting)?, Some(&path))?;
+            let text = settings.iter().try_fold(text, |text, setting| edit(&text, setting))?;
+            let new = Self::build(text, Some(&path))?;
             fs::write(&path, &new.text).map_err(|e| e.to_string())?;
             Ok(new)
         };
         let saved = save();
         let failed = saved.as_ref().err().cloned();
-        let mut new = saved.or_else(|_: String| Self::build(with(&self.text, setting), Some(&path)))?;
+        let mut new = saved.or_else(|_: String| Self::build(unsaved(self), Some(&path)))?;
         if failed.is_some() {
             // El archivo sigue como estaba.
             new.read[0].1.clone_from(&self.read[0].1);
@@ -407,7 +424,9 @@ impl Config {
         let mut table: Table = DEFAULT.parse().unwrap_or_default();
         let path = self.path.as_deref();
         let _ = add_theme(&mut table, &self.theme.name, path, path, &mut Vec::new());
-        merge(&mut table, self.text.parse().unwrap_or_default());
+        let mut own = self.text.parse().unwrap_or_default();
+        forget_old(&mut own);
+        merge_look(&mut table, own);
         fn plain(value: &Value) -> String {
             match value {
                 Value::String(text) => text.clone(),
@@ -417,7 +436,7 @@ impl Config {
                 _ => String::new(),
             }
         }
-        table.get(option.section).and_then(|section| section.get(option.key)).map(plain).unwrap_or_default()
+        table_at(&table, option.section).and_then(|section| section.get(option.key)).map(plain).unwrap_or_default()
     }
 
     /// El archivo del tema elegido, si no es uno de los incluidos.
@@ -436,9 +455,9 @@ impl Config {
     }
 
     /// Si el archivo de configuración pone esta opción.
-    fn has(&self, section: &str, key: &str) -> bool {
+    pub fn has(&self, section: &str, key: &str) -> bool {
         let table: Option<Table> = self.text.parse().ok();
-        table.is_some_and(|t| t.get(section).is_some_and(|section| section.get(key).is_some()))
+        table.is_some_and(|t| table_at(&t, section).is_some_and(|section| section.contains_key(key)))
     }
 
     /// Cambia opciones del tema que se está usando: así, cada uno tiene su fondo. Las de un tema
@@ -570,7 +589,7 @@ fn add_theme(
         let (look, base) = own_theme(&text).map_err(at)?;
         read.push((file.clone(), text));
         add_theme(table, &base, config, Some(&file), read)?;
-        merge(table, look);
+        merge_look(table, look);
         // Se comprueba aquí para que el error diga de qué archivo es.
         return check(table.clone()).map(|_| ()).map_err(at);
     }
@@ -616,6 +635,43 @@ fn forget_old(table: &mut Table) {
             section.remove(key);
         }
     }
+    if let Some(Value::Table(layout)) = table.get_mut("layout") {
+        move_old(layout);
+    }
+}
+
+/// Hasta la 0.15, las secciones iban en `rows` y `panels`; ahora, cada una en su lado de la lista.
+fn move_old(layout: &mut Table) {
+    let mut names = |key: &str| {
+        let Some(Value::Array(all)) = layout.remove(key) else { return None };
+        Some(all.iter().filter_map(|name| name.as_str().map(String::from)).collect::<Vec<_>>())
+    };
+    let (rows, panels) = (names("rows"), names("panels"));
+    let mut put = |side: &str, names: &[String]| {
+        let all = names.iter().map(|name| Value::from(name.as_str())).collect();
+        layout.entry(side).or_insert(Value::Array(all));
+    };
+    if let Some(rows) = rows {
+        let at = rows.iter().position(|row| row == "panels").unwrap_or(rows.len());
+        put("top", &rows[..at]);
+        put("bottom", rows.get(at + 1..).unwrap_or_default());
+    }
+    if let Some(panels) = panels {
+        let side = ["library", "playlists", "cover"].map(String::from);
+        let at = |name: &str| panels.iter().position(|panel| panel == name);
+        let (left, right) = match (at("sidebar"), at("content")) {
+            (None, _) => (&[][..], &[][..]),
+            (side_at, content) if side_at > content => (&[][..], &side[..]),
+            _ => (&side[..], &[][..]),
+        };
+        put("left", left);
+        put("right", right);
+    }
+}
+
+/// La tabla que se escribe `[uno.dos]`.
+fn table_at<'a>(table: &'a Table, name: &str) -> Option<&'a Table> {
+    name.split('.').try_fold(table, |table, part| table.get(part)?.as_table())
 }
 
 /// Si dos rutas llevan al mismo sitio.
@@ -639,9 +695,10 @@ pub fn read_toml(text: &str) -> Result<Table, (String, String)> {
 }
 
 /// Convierte la configuración ya mezclada y comprueba sus valores.
-fn check(table: Table) -> Result<(Raw, Theme), String> {
+fn check(table: Table) -> Result<(Raw, Theme, Sections), String> {
     let raw: Raw = table.try_into().map_err(|e: toml::de::Error| e.to_string().trim_end().replace('\n', " "))?;
     let theme = Theme::new(&raw.theme)?;
+    let sections = Sections::new(&raw.sections, &raw.names, &raw.icons)?;
     raw.layout.check()?;
     raw.symbols.check()?;
     raw.animations.check()?;
@@ -693,11 +750,11 @@ fn check(table: Table) -> Result<(Raw, Theme), String> {
     if raw.font.name.encode_utf16().count() > 31 || raw.font.name.contains(char::is_control) {
         return Err("font.name: debe ser el nombre de un tipo de letra".into());
     }
-    Ok((raw, theme))
+    Ok((raw, theme, sections))
 }
 
 /// Una opción cambiada dentro de la aplicación.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
     pub section: &'static str,
     pub key: &'static str,
@@ -734,8 +791,9 @@ pub fn entries() -> Vec<Entry> {
             start = at;
             continue;
         }
-        // Los colores que cada tema pone por su cuenta van comentados.
-        let option = line.strip_prefix("# ").filter(|_| section == "theme").unwrap_or(line);
+        // Los colores que cada tema pone por su cuenta van comentados, y lo que se puede decir de una sección.
+        let has_comments = section == "theme" || section.starts_with("sections.");
+        let option = line.strip_prefix("# ").filter(|_| has_comments).unwrap_or(line);
         let is_name = |key: &&str| !key.is_empty() && key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
         let key = option.split_once(" = ").filter(|(key, _)| is_name(key));
         if let Some((key, rest)) = key {
@@ -753,6 +811,21 @@ pub fn entries() -> Vec<Entry> {
             start = at;
         } else if line.is_empty() {
             start = at;
+        }
+    }
+    // Lo que se explica en la primera sección vale también para las demás.
+    let shared: Vec<Entry> = all.iter().filter(|entry| entry.section == What::Sections.table()).copied().collect();
+    for (what, _, table, _) in What::SECTIONS {
+        for entry in &shared {
+            let fits = match entry.key {
+                "items" => false,
+                "shape" => !what.shapes().is_empty(),
+                "icons" => what == What::Playlists || what.has_icon(),
+                _ => true,
+            };
+            if fits && !all.iter().any(|own| own.section == table && own.key == entry.key) {
+                all.push(Entry { section: table, ..*entry });
+            }
         }
     }
     all
@@ -810,7 +883,7 @@ impl Entry {
 
 /// Un texto tal como se escribe en TOML.
 pub fn quoted(text: &str) -> String {
-    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
 }
 
 /// Un color, o varios separados por comas, tal como se escriben en TOML.
@@ -826,7 +899,7 @@ fn edit(text: &str, setting: &Setting) -> Result<String, String> {
     let table = parse_toml;
     let Setting { section, key, value } = setting;
     let wanted = table(&value.as_ref().map_or(String::new(), |value| format!("{key} = {value}")))?;
-    if table(&new)?.get(*section).and_then(|s| s.get(key)) != wanted.get(*key) {
+    if table_at(&table(&new)?, section).and_then(|s| s.get(*key)) != wanted.get(*key) {
         return Err(format!("[{section}] está escrito de otra forma en el archivo"));
     }
     Ok(new)
@@ -905,6 +978,23 @@ fn new_theme(config: &Config) -> String {
     text
 }
 
+/// Los lados de la pantalla en los que se ponen las secciones.
+const SIDES: [&str; 4] = ["top", "left", "right", "bottom"];
+
+/// Mezcla un tema o la configuración. La sección que se pone en un lado deja el que tenía.
+fn merge_look(base: &mut Table, over: Table) {
+    let taken = |table: &Table, side: &str| table.get("layout")?.get(side)?.as_array().cloned();
+    let moved: Vec<Value> = SIDES.iter().filter_map(|side| taken(&over, side)).flatten().collect();
+    if let Some(Value::Table(layout)) = base.get_mut("layout") {
+        for side in SIDES {
+            if let Some(Value::Array(all)) = layout.get_mut(side) {
+                all.retain(|name| !moved.contains(name));
+            }
+        }
+    }
+    merge(base, over);
+}
+
 fn merge(base: &mut Table, over: Table) {
     for (key, value) in over {
         match (base.get_mut(&key), value) {
@@ -967,8 +1057,14 @@ mod tests {
         let all = entries();
         let table: Table = DEFAULT.parse().unwrap();
         for (section, options) in &table {
-            for key in options.as_table().unwrap().keys() {
-                assert!(all.iter().any(|e| e.section == section && e.key == key), "falta {section}.{key}");
+            for (key, value) in options.as_table().unwrap() {
+                let Some(own) = value.as_table() else {
+                    assert!(all.iter().any(|e| e.section == section && e.key == key), "falta {section}.{key}");
+                    continue;
+                };
+                let name = format!("{section}.{key}");
+                assert!(all.iter().any(|e| e.section == name), "falta {name}");
+                assert!(own.keys().all(|key| all.iter().any(|e| e.section == name && e.key == key)), "{name}");
             }
         }
         let find = |name: &str| *all.iter().find(|e| e.name() == name).unwrap_or_else(|| panic!("{name}"));
@@ -986,8 +1082,8 @@ mod tests {
         }
         let value = |name: &str, text: &str| find(name).setting(text).map(|s| s.value.unwrap());
         assert_eq!(value("layout.borders", "double").unwrap(), "\"double\"");
-        assert_eq!(value("layout.rows", "panels, player").unwrap(), "[\"panels\", \"player\"]");
-        assert_eq!(value("layout.rows", "[\"panels\"]").unwrap(), "[\"panels\"]");
+        assert_eq!(value("layout.top", "search, player").unwrap(), "[\"search\", \"player\"]");
+        assert_eq!(value("layout.top", "[\"search\"]").unwrap(), "[\"search\"]");
         assert_eq!(value("animations.enabled", "Sí").unwrap(), "true");
         assert_eq!(value("keys.search", "ctrl+f /").unwrap(), "[\"ctrl+f\", \"/\"]");
         assert_eq!(value("theme.volume", "#ff0000, cyan").unwrap(), "[\"#ff0000\", \"cyan\"]");
@@ -996,7 +1092,7 @@ mod tests {
         assert!(value("search.dim", "quizá").is_err());
         let config = Config::parse("[layout]\nborders = \"double\"").unwrap();
         assert_eq!(config.value(&find("layout.borders")), "double");
-        assert_eq!(config.value(&find("layout.panels")), "sidebar, content");
+        assert_eq!(config.value(&find("layout.left")), "library, playlists, cover");
         assert_eq!(config.value(&find("search.dim")), "sí");
     }
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
@@ -1327,13 +1423,42 @@ mod tests {
     }
 
     #[test]
+    fn sections_go_where_the_last_one_says() {
+        use What::*;
+        let sides = |text: &str| {
+            let layout = Config::parse(&format!("[layout]\n{text}")).unwrap().layout;
+            [layout.top, layout.left, layout.right, layout.bottom]
+        };
+        let bar = vec![Sections, Playlists, Cover];
+        assert_eq!(sides(""), [vec![Search], bar.clone(), vec![], vec![Visualizer, Player]]);
+        // Basta con decir dónde va: deja de estar donde venía.
+        assert_eq!(sides("top = [\"library\"]")[..2], [vec![Sections], vec![Playlists, Cover]]);
+        // Como se escribía antes.
+        let old = "rows = [\"player\", \"visualizer\", \"panels\", \"search\"]\npanels = [\"content\", \"sidebar\"]";
+        assert_eq!(sides(old), [vec![Player, Visualizer], vec![], bar.clone(), vec![Search]]);
+        assert_eq!(
+            sides("rows = [\"panels\", \"player\"]\npanels = [\"content\"]"),
+            [vec![], vec![], vec![], vec![Player]]
+        );
+        // Y con lo de ahora encima.
+        assert_eq!(sides(&format!("{old}\nright = []\nleft = [\"queue\"]"))[1..3], [vec![Queue], vec![]]);
+        let twice = Config::parse("[layout]\ntop = [\"queue\"]\nleft = [\"queue\"]").unwrap_err();
+        assert!(twice.contains("\"queue\" está en dos sitios"), "{twice}");
+        let other = Config::parse("[layout]\ntop = [\"list\"]").unwrap_err();
+        assert!(other.contains("no hay ninguna sección \"list\""), "{other}");
+    }
+
+    #[test]
     fn a_missing_file_is_created_and_read_back() {
         let dir = env::temp_dir().join(format!("ytmusic-tui-test-{}", std::process::id()));
         let path = dir.join("sub").join("config.toml");
         Config::load(&path).unwrap();
         let written = fs::read_to_string(&path).unwrap();
         assert!(written.contains("\n[player]\n") && written.contains("\n# initial_volume = 70"));
-        assert!(written.parse::<Table>().unwrap().values().all(|t| t.as_table().unwrap().is_empty()));
+        fn is_empty(value: &Value) -> bool {
+            value.as_table().is_some_and(|table| table.values().all(is_empty))
+        }
+        assert!(written.parse::<Table>().unwrap().values().all(is_empty));
         fs::write(&path, "\u{feff}[player]\ninitial_volume = 5\n").unwrap();
         assert_eq!(Config::load(&path).unwrap().player.initial_volume, 5);
         fs::remove_dir_all(&dir).unwrap();

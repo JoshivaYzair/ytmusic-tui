@@ -176,7 +176,12 @@ fn the_old_bar_can_be_used_to_search() {
     s.hides("Search ─").row(Look::Center).press(KeyCode::Right).press(KeyCode::Esc).shows(&["Search ─"]);
     s.row(Look::Search);
     assert_eq!(s.app.look(Look::Search), "arriba");
-    s.press(KeyCode::Right).press(KeyCode::Right).press(KeyCode::Right);
+    s.press(KeyCode::Right);
+    assert_eq!(s.app.look(Look::Search), "abajo");
+    // Sin sitio, solo sale mientras se escribe.
+    s.press(KeyCode::Right).hides("Search ─");
+    assert_eq!(s.app.look(Look::Search), "no");
+    s.press(KeyCode::Right).press(KeyCode::Right);
     assert_eq!(s.app.look(Look::Search), "abajo");
     s.row(Look::Center).press(KeyCode::Right).press(KeyCode::Esc).hides("Search ─");
 }

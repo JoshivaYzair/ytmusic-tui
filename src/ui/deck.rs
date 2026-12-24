@@ -5,15 +5,16 @@ use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
 use super::{Hit, cover_in, fill, framed, lyrics, player, put, scene, volume};
 use crate::app::App;
 use crate::design::deck::{Field, Own, Piece, Shape, share};
-use crate::design::{Align, Deck};
+use crate::design::{Align, Deck, Skin};
 use crate::model::clock;
 use crate::player::Repeat;
+use crate::theme::Theme;
 
 /// Lo que ocupan las barras si no se dice.
 const BARS: u16 = 16;
@@ -95,23 +96,26 @@ impl<'a> Song<'a> {
 }
 
 /// Lo pinta en `area`. En una muestra no se puede pulsar nada ni se pide la portada.
-pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant, deck: &Deck, sample: bool) {
-    let theme = &app.config.theme;
+pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (deck, skin): (&Deck, &Skin), sample: bool) {
+    let theme = skin.theme(&app.config.theme);
     let song = if sample && app.player.track().is_none() { Song::sample(app) } else { Song::of(app, now, deck) };
-    let back = deck.background.map(|ink| ink.color(theme));
+    // El que se ha pedido para el reproductor manda sobre el del diseño.
+    let own = deck.background.filter(|_| !skin.has_background).map(|ink| ink.color(theme));
+    let back = own.or(skin.has_background.then_some(theme.background));
     if let Some(back) = back {
         fill(area, buf, Style::new().fg(theme.text).bg(back));
     }
-    let inner = match &deck.borders {
+    let frame = deck.frame(skin);
+    let inner = match frame {
         None => area,
         Some(own) => {
-            let borders = own.as_ref().unwrap_or(&app.config.layout.borders).set();
-            framed(area, buf, app, borders, "", song.plays && !sample)
+            let borders = own.unwrap_or(&app.config.layout.borders).set();
+            framed(area, buf, app, theme, borders, song.plays && !sample)
         }
     };
-    let desk = Desk { app, deck, song: &song, sample, inner };
+    let desk = Desk { app, theme, deck, back, song: &song, sample, inner };
     let mut later = Vec::new();
-    if deck.borders.is_some() && area.width > 4 {
+    if frame.is_some() && area.width > 4 {
         let edge = |y| Rect { x: area.x + 1, y, width: area.width - 2, height: 1 };
         desk.line(&deck.title, edge(area.y), buf, true, &mut later, &mut None);
         desk.line(&deck.foot, edge(area.bottom() - 1), buf, true, &mut later, &mut None);
@@ -134,14 +138,17 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant, deck: &Deck, 
                 buf[at].set_symbol("░");
             }
         } else if song.is_there {
-            cover_in(place, buf, app);
+            cover_in(place, buf, app, back.unwrap_or(scene::ground(app)));
         }
     }
 }
 
 struct Desk<'a> {
     app: &'a App,
+    theme: &'a Theme,
     deck: &'a Deck,
+    /// El color de detrás, si es otro que el de la pantalla.
+    back: Option<Color>,
     song: &'a Song<'a>,
     sample: bool,
     inner: Rect,
@@ -170,7 +177,7 @@ impl Desk<'_> {
             match piece {
                 Piece::Gap(_) => {}
                 Piece::Text(text) => {
-                    let theme = &self.app.config.theme;
+                    let theme = self.theme;
                     let style = self.deck.text.map_or(theme.dim(), |ink| ink.style(theme));
                     if on_edge || !text.trim().is_empty() {
                         put(buf, place.x, place.y, width, text, style);
@@ -276,7 +283,7 @@ impl Desk<'_> {
     }
 
     fn style(&self, field: Field) -> Style {
-        let theme = &self.app.config.theme;
+        let theme = self.theme;
         match self.deck.color(field) {
             Some(ink) => ink.style(theme),
             None => match field {
@@ -342,7 +349,7 @@ impl Desk<'_> {
         let app = self.app;
         match field {
             Field::Progress => {
-                player::bar(place, buf, app, self.song.done(), self.deck.color(field));
+                player::bar(place, buf, (app, self.theme), self.song.done(), self.deck.color(field));
                 if !self.sample {
                     app.touch(place, Hit::Progress);
                 }
@@ -351,7 +358,7 @@ impl Desk<'_> {
                 let own = volume::width(app);
                 if place.width >= own {
                     let x = place.x + align.before(place.width - own);
-                    let line = volume::draw(buf, app, (x, place.y));
+                    let line = volume::draw(buf, (app, self.theme), (x, place.y));
                     if !self.sample {
                         app.touch(line, Hit::Volume);
                     }
@@ -362,8 +369,8 @@ impl Desk<'_> {
                 let tag = self.deck.is_tag(field);
                 if field == Field::Lyric && !tag && !self.sample {
                     let now = app.clock.get().unwrap_or_else(Instant::now);
-                    let ink = self.deck.color(field).map(|ink| ink.style(&app.config.theme));
-                    if lyrics::follow(place, buf, app, now, align, ink) {
+                    let ink = self.deck.color(field).map(|ink| ink.style(self.theme));
+                    if lyrics::follow(place, buf, app, now, (align, self.theme), ink) {
                         return;
                     }
                 }
@@ -387,8 +394,8 @@ impl Desk<'_> {
 
     /// Unas letras sobre un color: al revés, para que sirva también el fondo de la terminal.
     fn solid(&self, style: Style) -> Style {
-        let theme = &self.app.config.theme;
-        let back = self.deck.background.map_or(theme.background, |ink| ink.color(theme));
+        let theme = self.theme;
+        let back = self.back.unwrap_or(theme.background);
         style.bg(back).add_modifier(Modifier::REVERSED)
     }
 
@@ -464,8 +471,8 @@ impl Desk<'_> {
 
     /// Una celda con el fondo que tiene el reproductor.
     fn ink(&self, buf: &mut Buffer, at: (u16, u16), symbol: &str, style: Style) {
-        let theme = &self.app.config.theme;
-        let back = self.deck.background.map_or(scene::ground(self.app), |ink| ink.color(theme));
+        let theme = self.theme;
+        let back = self.back.unwrap_or(scene::ground(self.app));
         buf[at].set_symbol(symbol).set_style(Style::reset().fg(theme.text).bg(back).patch(style));
     }
 
@@ -485,8 +492,8 @@ impl Desk<'_> {
             let height = bars.get(at).copied().unwrap_or(0.0).clamp(0.0, 1.0);
             let level = ((height * 8.0).round() as usize).clamp(1, 8);
             let style = self.deck.color(Field::Bars).map_or_else(
-                || app.config.theme.visualizer.at(f32::from(i) / f32::from(place.width.max(2) - 1)),
-                |ink| ink.style(&app.config.theme),
+                || self.theme.visualizer.at(f32::from(i) / f32::from(place.width.max(2) - 1)),
+                |ink| ink.style(self.theme),
             );
             buf[(place.x + i, place.y)].set_symbol(LEVELS[level]).set_style(style);
         }

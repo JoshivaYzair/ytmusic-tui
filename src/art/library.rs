@@ -43,6 +43,7 @@ files! {
         "portada-grande" = "cover",
         "minima" = "minimal",
         "con-la-letra" = "lyrics",
+        "con-menu-arriba" = "nav",
     }
     Player "disenos" "reproductores" {
         "completo" = "full",

@@ -4,6 +4,7 @@
 //! solo se leen; los pinta `ui`. `disenos/guia.txt` lo explica.
 
 pub mod deck;
+pub mod dress;
 pub mod map;
 
 use std::fs;
@@ -16,6 +17,7 @@ use toml::{Table, Value};
 use crate::layout::Listed;
 use crate::theme::{PARTS, Theme};
 pub use deck::Deck;
+pub use dress::{Dress, Skin};
 pub use map::Map;
 
 /// Un color por su nombre en el tema, para que cambie con él, o uno cualquiera.
@@ -198,7 +200,7 @@ mod tests {
         for (letter, ..) in map::What::ALL.iter().filter(|(letter, ..)| !"yz".contains(*letter)) {
             assert!(guide.contains(&format!("\n    {letter}   ")), "falta {letter}");
         }
-        for name in deck::OPTIONS.iter().chain(&map::OPTIONS) {
+        for name in deck::OPTIONS.iter().chain(&dress::OPTIONS) {
             assert!(guide.contains(name), "falta {name}");
         }
         for (_, name) in deck::Shape::ALL {

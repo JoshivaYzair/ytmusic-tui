@@ -13,8 +13,8 @@ use super::stage::{self, Effect};
 use super::{deck, fill, framed, loader, put, scene, spectrum, split_x, split_y};
 use crate::app::{App, ArtRow, Look, Sample, Studio};
 use crate::art::Kind;
-use crate::design::Map;
-use crate::design::map::{Slot, What};
+use crate::design::map::{Room, What};
+use crate::design::{Dress, Map, Skin};
 use crate::keys::Action;
 use crate::layout::{Bars, Listed, Loader, Transition};
 use crate::scene::{Scene, hash};
@@ -61,7 +61,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
         return;
     }
     let (sample, below) = split_y(sample, sample.height - 2);
-    let room = framed(sample, buf, app, app.config.layout.borders.set(), "", false);
+    let room = framed(sample, buf, app, theme, app.config.layout.borders.set(), false);
     let title = if studio.kind == Kind::Transition {
         format!(" ← {} → ", studio.moment.map_or("En todos los cambios", |moment| Look::Passing(moment).name()))
     } else {
@@ -161,8 +161,10 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
         Kind::Player => {
             let Sample::Deck(deck) = &studio.sample else { return };
             let height = deck.height().min(area.height);
+            let plain = Skin::new(What::Player, &Dress::default(), &app.config.theme);
             let now = app.clock.get().unwrap_or_else(Instant::now);
-            deck::draw(Rect { y: area.y + (area.height - height) / 2, height, ..area }, buf, app, now, deck, true);
+            let area = Rect { y: area.y + (area.height - height) / 2, height, ..area };
+            deck::draw(area, buf, app, now, (deck, &plain), true);
         }
         Kind::Screen => {
             let Sample::Map(map) = &studio.sample else { return };
@@ -224,8 +226,8 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
             let height = app.config.visualizer.height.min(area.height);
             let area = Rect { y: area.y + (area.height - height) / 2, height, ..area };
             match own {
-                Some(art) => spectrum::own_bars(art, area, buf, app, &bars, time),
-                None => spectrum::bars(find(key).unwrap_or(Bars::Bars), area, buf, app, &bars),
+                Some(art) => spectrum::own_bars(art, area, buf, app, &app.config.theme, &bars, time),
+                None => spectrum::bars(find(key).unwrap_or(Bars::Bars), area, buf, app, &app.config.theme, &bars),
             }
         }
     }
@@ -236,7 +238,10 @@ fn draw_map(area: Rect, buf: &mut Buffer, app: &App, map: &Map) {
     let theme = &app.config.theme;
     // Como se vería en la pantalla que hay, encogido.
     let screen = Rect { x: 0, y: 0, width: buf.area.width, height: buf.area.height };
-    let places = map.place(screen, |slot: &Slot| match slot.what {
+    let skins: Vec<Skin> = map.slots.iter().map(|slot| Skin::new(slot.what, &slot.dress, theme)).collect();
+    let rooms: Vec<Room> =
+        skins.iter().map(|skin| Room { width: skin.width, height: skin.height, least: Some((1, 1)) }).collect();
+    let places = map.place(screen, &rooms, |at, _| match skins[at].what {
         // A escala, una fila no se vería.
         What::Player => Some(6),
         What::Visualizer | What::Search | What::Keys | What::Words | What::Now => Some(4),
@@ -246,29 +251,28 @@ fn draw_map(area: Rect, buf: &mut Buffer, app: &App, map: &Map) {
         return say(area, buf, app, "No cabe en una ventana de este tamaño: aquí se verá la de siempre.");
     };
     let scale = |at: u16, from: u16, to: u16| (u32::from(at) * u32::from(to) / u32::from(from.max(1))) as u16;
-    for (slot, place) in map.slots.iter().zip(places) {
+    for (skin, place) in skins.iter().zip(places) {
         let (x, right) = (scale(place.x, screen.width, area.width), scale(place.right(), screen.width, area.width));
         let (y, end) = (scale(place.y, screen.height, area.height), scale(place.bottom(), screen.height, area.height));
         let place = Rect { x: area.x + x, y: area.y + y, width: right - x, height: end - y };
         if place.width < 2 || place.height == 0 {
             continue;
         }
-        if let Some(back) = slot.background {
-            fill(place, buf, Style::new().fg(theme.text).bg(back.color(theme)));
+        let (theme, is_list) = (skin.theme(theme), skin.what == What::List);
+        if skin.has_background {
+            fill(place, buf, Style::new().fg(theme.text).bg(theme.background));
         }
         let inner = if place.height < 3 {
             place
         } else {
             // Las que van sin marco también se distinguen aquí.
-            let own = slot.borders.as_ref().unwrap_or(&app.config.layout.borders);
+            let own = skin.borders.as_ref().unwrap_or(&app.config.layout.borders);
             let set = if own.name == "none" { ratatui::symbols::border::PLAIN } else { own.set() };
-            framed(place, buf, app, set, "", slot.what == What::List)
+            framed(place, buf, app, theme, set, is_list)
         };
-        let name = slot.what.name();
-        let (width, style) = (
-            (name.width() as u16).min(inner.width),
-            if slot.what == What::List { theme.accent() } else { theme.dim() },
-        );
+        let name = skin.what.about();
+        let (width, style) =
+            ((name.width() as u16).min(inner.width), if is_list { theme.accent() } else { theme.dim() });
         let at = (inner.x + (inner.width - width) / 2, inner.y + inner.height.saturating_sub(1) / 2);
         put(buf, at.0, at.1, width, name, style);
     }

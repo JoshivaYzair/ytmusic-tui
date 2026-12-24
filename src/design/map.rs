@@ -5,14 +5,16 @@ use std::ops::Range;
 use std::path::Path;
 
 use ratatui::layout::Rect;
+use serde::Deserialize;
 use toml::{Table, Value};
-use unicode_width::UnicodeWidthStr;
 
-use super::{Align, Ink, Size, ink, known, parts, text};
-use crate::layout::{Borders, Listed};
+use super::dress::Dress;
+use super::{Size, parts, text};
+use crate::layout::{Borders, Icons, Shape};
 
 /// Una pieza de la pantalla.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
 pub enum What {
     /// La lista: resultados, canciones, álbumes…
     List,
@@ -55,8 +57,100 @@ impl What {
         ('z', Self::Words, "otro texto"),
     ];
 
-    pub fn name(self) -> &'static str {
+    /// Las secciones que se visten por separado: su nombre en la configuración, el de su tabla y el del menú.
+    pub const SECTIONS: [(Self, &str, &str, &str); 12] = [
+        (Self::Sections, "library", "sections.library", "Library"),
+        (Self::Playlists, "playlists", "sections.playlists", "Playlists"),
+        (Self::List, "list", "sections.list", "Lista de canciones"),
+        (Self::Player, "player", "sections.player", "Reproductor"),
+        (Self::Visualizer, "visualizer", "sections.visualizer", "Visualizador"),
+        (Self::Cover, "cover", "sections.cover", "Imagen de la portada"),
+        (Self::Lyrics, "lyrics", "sections.lyrics", "Letra de la canción"),
+        (Self::Queue, "queue", "sections.queue", "Cola"),
+        (Self::Now, "now", "sections.now", "Nombre de lo que suena"),
+        (Self::Search, "search", "sections.search", "Barra para buscar"),
+        (Self::Keys, "keys", "sections.keys", "Ayuda: las teclas"),
+        (Self::Words, "text", "sections.text", "Un texto tuyo"),
+    ];
+
+    /// Lo que es, con la letra de un plano.
+    pub fn about(self) -> &'static str {
         Self::ALL.iter().find(|(_, what, _)| *what == self).map_or("", |(.., name)| name)
+    }
+
+    fn section(self) -> &'static (Self, &'static str, &'static str, &'static str) {
+        // El menú lateral entero empieza por ellas.
+        let own = if self == Self::Sidebar { Self::Sections } else { self };
+        Self::SECTIONS.iter().find(|(what, ..)| *what == own).expect("están todas")
+    }
+
+    /// Su nombre en la configuración.
+    pub fn key(self) -> &'static str {
+        self.section().1
+    }
+
+    /// Su tabla en la configuración.
+    pub fn table(self) -> &'static str {
+        self.section().2
+    }
+
+    pub const fn name(self) -> &'static str {
+        let mut at = 0;
+        while at < Self::SECTIONS.len() - 1 && Self::SECTIONS[at].0 as u8 != self as u8 {
+            at += 1;
+        }
+        Self::SECTIONS[at].3
+    }
+
+    /// Las formas que puede tener; la primera es la de siempre. El reproductor y las barras tienen sus diseños.
+    pub fn shapes(self) -> &'static [Shape] {
+        match self {
+            Self::Sections | Self::Sidebar => &[Shape::List, Shape::Nav, Shape::Buttons, Shape::Icons],
+            Self::Playlists => &[Shape::List, Shape::Nav, Shape::Buttons],
+            Self::List => &[Shape::Table, Shape::Two, Shape::Cards],
+            Self::Queue => &[Shape::List, Shape::Two, Shape::Line],
+            Self::Cover => &[Shape::Image, Shape::Below, Shape::Beside],
+            Self::Lyrics => &[Shape::All, Shape::Pair, Shape::Line],
+            Self::Now => &[Shape::Two, Shape::Line],
+            Self::Keys => &[Shape::Line, Shape::List],
+            Self::Player | Self::Visualizer | Self::Search | Self::Words => &[],
+        }
+    }
+
+    /// El icono de su título, en el orden de `Icons`; las que no lo llevan, ninguno.
+    fn icons(self) -> [&'static str; 3] {
+        match self {
+            Self::List => ["♪", "🎵", "\u{f001}"],
+            Self::Player => ["◉", "🎧", "\u{f025}"],
+            Self::Queue => ["≡", "📜", "\u{f0ca}"],
+            Self::Lyrics => ["¶", "🎤", "\u{f130}"],
+            Self::Search => ["⌕", "🔍", "\u{f002}"],
+            _ => [""; 3],
+        }
+    }
+
+    pub fn icon(self, icons: Icons) -> &'static str {
+        if icons == Icons::None { "" } else { self.icons()[icons as usize - 1] }
+    }
+
+    pub fn has_icon(self) -> bool {
+        !self.icons()[0].is_empty()
+    }
+
+    /// La parte del tema que se cambia con `color`.
+    pub(super) fn color_part(self) -> &'static str {
+        match self {
+            Self::Now => "title",
+            Self::Keys => "accent",
+            Self::Lyrics => "lyrics",
+            Self::Visualizer => "visualizer",
+            _ => "text",
+        }
+    }
+
+    /// Si va sin marco mientras no se pida uno.
+    pub(super) fn is_plain(self) -> bool {
+        matches!(self, Self::Now | Self::Keys | Self::Words | Self::Visualizer)
     }
 
     /// Lo menos que necesita para servir de algo.
@@ -72,22 +166,34 @@ impl What {
     }
 }
 
+/// Las secciones que se pueden poner a un lado de la lista.
+impl TryFrom<String> for What {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let all = || Self::SECTIONS.iter().filter(|(what, ..)| *what != Self::List);
+        all().find(|(_, key, ..)| *key == name).map(|(what, ..)| *what).ok_or_else(|| {
+            let names: Vec<&str> = all().map(|(_, key, ..)| *key).collect();
+            format!("no hay ninguna sección \"{name}\". Hay: {}", names.join(", "))
+        })
+    }
+}
+
 /// Una pieza en el plano.
 #[derive(Debug, Clone)]
 pub struct Slot {
     pub what: What,
     cols: Range<usize>,
     rows: Range<usize>,
-    width: Option<Size>,
-    height: Option<Size>,
-    /// Los suyos o, sin decir nada, los de siempre.
-    pub borders: Option<Borders>,
-    pub title: Option<String>,
-    pub text: Vec<String>,
-    pub color: Option<Ink>,
-    pub background: Option<Ink>,
-    /// Sin decir nada, donde vaya cada una.
-    pub align: Option<Align>,
+    pub dress: Dress,
+}
+
+/// Lo que se ha pedido para una pieza y, si no es lo de siempre, lo menos que necesita.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Room {
+    pub width: Option<Size>,
+    pub height: Option<Size>,
+    pub least: Option<(u16, u16)>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,8 +213,6 @@ impl PartialEq for Map {
         self.source == other.source
     }
 }
-
-pub(super) const OPTIONS: [&str; 8] = ["width", "height", "borders", "title", "text", "color", "background", "align"];
 
 impl Map {
     pub fn open(file: &Path) -> Result<Self, String> {
@@ -184,40 +288,13 @@ impl Map {
                 let find = |at| cuts.iter().position(|cut| *cut == at).unwrap_or(0);
                 find(range.start)..find(range.end)
             };
-            let read = || {
-                known(own, &OPTIONS)?;
-                let side = |key: &str| match own.get(key) {
-                    None => Ok(None),
-                    Some(Value::Integer(n)) if (1..=500).contains(n) => Ok(Some(Size::Cells(*n as u16))),
-                    Some(Value::String(text)) if Size::read(text).is_some() => Ok(Size::read(text)),
-                    Some(_) => {
-                        Err(format!("{key}: se esperaba un número de celdas, como 24, o una parte, como \"30%\""))
-                    }
-                };
-                let own_borders = text(own, "borders")?.map(|name| Borders::try_from(name.to_owned())).transpose()?;
-                // Unas pocas letras no necesitan un marco, salvo que se pida.
-                let bare = matches!(what, What::Now | What::Keys | What::Words);
-                let others = if bare { Borders::try_from(String::from("none")).ok() } else { borders.clone() };
-                Ok::<Slot, String>(Slot {
-                    what,
-                    cols: track(&cuts_x, x),
-                    rows: track(&cuts_y, y),
-                    width: side("width")?,
-                    height: side("height")?,
-                    borders: own_borders.or(others),
-                    title: text(own, "title")?.map(String::from),
-                    text: text(own, "text")?.map_or(Vec::new(), |text| text.lines().map(String::from).collect()),
-                    color: ink(own, "color")?,
-                    background: ink(own, "background")?,
-                    align: text(own, "align")?
-                        .map(|name| {
-                            let known = Align::ALL.iter().find(|(_, key, _)| *key == name);
-                            known.map(|(align, ..)| *align).ok_or("align: puede ser left, center o right")
-                        })
-                        .transpose()?,
-                })
-            };
-            read().map_err(|e| format!("{letter}: {e}"))
+            let dress = Dress::read(own, what).map_err(|e| format!("{letter}: {e}"))?;
+            Ok::<Slot, String>(Slot {
+                what,
+                cols: track(&cuts_x, x),
+                rows: track(&cuts_y, y),
+                dress: if what.is_plain() { dress } else { dress.or_borders(borders.clone()) },
+            })
         };
         Ok(Self {
             source: source.into(),
@@ -232,9 +309,9 @@ impl Map {
         self.slots.iter().any(|slot| slot.what == what)
     }
 
-    /// Dónde va cada pieza en una pantalla. `tall` es la altura de las que la saben; las demás se reparten lo
-    /// que queda. `None`: no cabe.
-    pub fn place(&self, area: Rect, tall: impl Fn(&Slot) -> Option<u16>) -> Option<Vec<Rect>> {
+    /// Dónde va cada pieza en una pantalla. `tall` es la altura de las que la saben, por su puesto y su ancho; las
+    /// demás se reparten lo que queda. `None`: no cabe.
+    pub fn place(&self, area: Rect, rooms: &[Room], tall: impl Fn(usize, u16) -> Option<u16>) -> Option<Vec<Rect>> {
         let sizes = |tracks: &[u16], total: u16, spans: Vec<(&Range<usize>, Option<u16>, bool)>| {
             // Lo que se pide para una pieza no vale si aplastaría a otra que no pide nada.
             let free: Vec<&Range<usize>> =
@@ -247,16 +324,19 @@ impl Map {
                 .collect();
             solve(tracks, total, &wanted)
         };
-        let columns = self.slots.iter().map(|slot| (&slot.cols, slot.width.map(|size| size.of(area.width)), true));
-        let rows = self.slots.iter().map(|slot| match (tall(slot), slot.height) {
+        let slots = || self.slots.iter().zip(rooms);
+        let columns = slots().map(|(slot, room)| (&slot.cols, room.width.map(|size| size.of(area.width)), true));
+        let columns = sizes(&self.cols, area.width, columns.collect())?;
+        let sum = |sizes: &[u16], range: Range<usize>| sizes[range].iter().sum::<u16>();
+        let talls: Vec<Option<u16>> =
+            self.slots.iter().enumerate().map(|(at, slot)| tall(at, sum(&columns, slot.cols.clone()))).collect();
+        let rows = slots().zip(&talls).map(|((slot, room), tall)| match (*tall, room.height) {
             // Lo que está apagado no ocupa nada, diga lo que diga.
             (Some(0), _) => (&slot.rows, Some(0), false),
             (_, Some(size)) => (&slot.rows, Some(size.of(area.height)), true),
             (tall, None) => (&slot.rows, tall, false),
         });
-        let columns = sizes(&self.cols, area.width, columns.collect())?;
         let rows = sizes(&self.rows, area.height, rows.collect())?;
-        let sum = |sizes: &[u16], range: Range<usize>| sizes[range].iter().sum::<u16>();
         let places = self.slots.iter().map(|slot| Rect {
             x: area.x + sum(&columns, 0..slot.cols.start),
             y: area.y + sum(&rows, 0..slot.rows.start),
@@ -264,12 +344,13 @@ impl Map {
             height: sum(&rows, slot.rows.clone()),
         });
         let places: Vec<Rect> = places.collect();
-        let fits = |(slot, place): (&Slot, &Rect)| {
-            let (width, height) = slot.what.least();
+        let fits = |(((slot, room), tall), place): (((&Slot, &Room), &Option<u16>), &Rect)| {
+            let (width, height) = room.least.unwrap_or(slot.what.least());
+            let height = tall.map_or(height, |tall| tall.min(height));
             // Las barras de sonido apagadas no ocupan nada.
             place.height == 0 && slot.what == What::Visualizer || place.width >= width && place.height >= height
         };
-        self.slots.iter().zip(&places).all(fits).then_some(places)
+        slots().zip(&talls).zip(&places).all(fits).then_some(places)
     }
 }
 
@@ -328,27 +409,6 @@ fn split(total: u16, shares: &[u16]) -> Vec<u16> {
     shares.iter().map(&mut one).collect()
 }
 
-impl Slot {
-    /// Si va sin marco porque así lo dice el plano.
-    pub fn is_bare(&self) -> bool {
-        self.borders.as_ref().is_some_and(|borders| borders.name == "none")
-    }
-
-    /// Las filas que se lleva el marco o, sin él, el título.
-    pub fn edge(&self) -> u16 {
-        match (self.is_bare(), &self.title) {
-            (false, _) => 2,
-            (true, Some(title)) if !title.is_empty() => 1,
-            (true, _) => 0,
-        }
-    }
-
-    /// Lo que mide el texto más largo.
-    pub fn widest(&self) -> u16 {
-        self.text.iter().map(|line| line.width() as u16).max().unwrap_or(0)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,13 +417,15 @@ mod tests {
 
     fn places(text: &str, area: Rect) -> Option<Vec<(What, [u16; 4])>> {
         let map = Map::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        let tall = |slot: &Slot| match slot.what {
+        let tall = |what| match what {
             What::Player => Some(5),
             What::Keys => Some(1),
             What::Visualizer => Some(0),
             _ => None,
         };
-        let all = map.place(area, tall)?;
+        let room = |slot: &Slot| Room { width: slot.dress.width, height: slot.dress.height, least: None };
+        let rooms: Vec<Room> = map.slots.iter().map(room).collect();
+        let all = map.place(area, &rooms, |at, _| tall(map.slots[at].what))?;
         Some(map.slots.iter().zip(all).map(|(slot, r)| (slot.what, [r.x, r.y, r.width, r.height])).collect())
     }
 
@@ -414,10 +476,10 @@ mod tests {
             ("===\nllss\nslls", "las letras «l» tienen que formar un solo rectángulo"),
             ("===\nllmmss", "m ya tiene las secciones"),
             ("s = 3\n===\nl", "s: se esperaba { width"),
-            ("s = { ancho = 3 }\n===\nls", "s: ancho: no existe. Hay: width"),
+            ("s = { ancho = 3 }\n===\nls", "s: ancho: no existe. Hay: shape"),
             ("s = { width = \"mucho\" }\n===\nls", "s: width: se esperaba un número de celdas"),
             ("l = { borders = \"raro\" }\n===\nl", "l: borde desconocido"),
-            ("l = { align = \"arriba\" }\n===\nl", "l: align: puede ser"),
+            ("l = { align = \"arriba\" }\n===\nl", "l: align: no existe \"arriba\". Hay: left"),
             ("w = { width = 3 }\n===\nl", "w: no existe. Hay: borders, player"),
         ] {
             let error = Map::parse(text).unwrap_err();

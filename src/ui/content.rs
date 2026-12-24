@@ -3,12 +3,13 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::skin::Skin;
-use super::{Hit, animated, cover_at, fill, keys, loader, loading, put, row_style, scroll_by};
+use super::{Hit, animated, cards, cover_at, fill, keys, loader, loading, put, row_style, scroll_by};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
+use crate::design::{Align, Skin};
 use crate::keys::Action;
-use crate::layout::Column;
+use crate::layout::{Column, Shape};
 use crate::model::{Item, Track, clock};
+use crate::theme::Theme;
 
 /// Ancho desde el que cabe la columna de álbum.
 const WITH_ALBUM: u16 = 62;
@@ -63,26 +64,27 @@ impl Columns {
 }
 
 /// La lista que se está viendo. Con `hints` se recuerdan en su borde las teclas para empezar.
-pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
-    let theme = &app.config.theme;
+pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: &Skin, hints: bool) {
+    let theme = skin.theme(&app.config.theme);
     let view = app.view();
     let active = app.focus == Focus::Content;
+    app.across.set(0);
     let title = match &view.content {
         Content::Search { query, .. } if !query.is_empty() => format!("Resultados de \"{query}\""),
-        Content::Queue => format!("{} ({})", view.title, app.player.queue.len()),
-        _ => view.title.to_string(),
+        Content::Queue => format!("{} ({})", app.title(), app.player.queue.len()),
+        _ => app.title().to_owned(),
     };
     let mut inner = skin.panel(area, buf, app, &title, active);
     app.touch(area, Hit::Panel(Focus::Content));
     let title = skin.title(&title).width() as u16;
     // Sin marco ni título no hay dónde.
-    if hints && inner.y > area.y {
-        keys(area, buf, app, title);
+    if hints && inner.y > area.y && skin.title_align == Align::Left {
+        keys(area, buf, app, theme, title);
     }
     if let Content::Search { query, tab, lists } = &view.content
         && !query.is_empty()
     {
-        tabs(inner, buf, app, *tab, lists);
+        tabs(inner, buf, app, theme, *tab, lists);
         inner.y += 1;
         inner.height -= 1;
     }
@@ -110,12 +112,30 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
         put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {status} "), theme.notice);
     }
 
+    match skin.shape() {
+        Some(Shape::Cards) => cards::draw(inner, buf, app, skin, active),
+        Some(Shape::Two) => table(inner, buf, app, skin, active, true),
+        _ => table(inner, buf, app, skin, active, false),
+    }
+}
+
+/// La lista por columnas o, si `two`, con el artista debajo del título.
+fn table(inner: Rect, buf: &mut Buffer, app: &App, skin: &Skin, active: bool, two: bool) {
+    let (theme, view) = (skin.theme(&app.config.theme), app.view());
     let items = view.items();
     let is_song = |i: usize| items.is_none_or(|items| matches!(items[i], Item::Track(_)));
     // Con portadas, cada canción ocupa varias filas.
     let covers = app.config.ui.list_covers;
     let has_covers = covers > 0 && inner.width >= WITH_COVERS && (0..app.len()).any(is_song);
-    let tall = |i: usize| if has_covers && is_song(i) { covers } else { 1 };
+    app.pictures.song_size.set((2 * covers, covers));
+    let is_heading = |i: usize| matches!(items.and_then(|items| items.get(i)), Some(Item::Heading(_)));
+    let is_menu = |i: usize| matches!(items.and_then(|items| items.get(i)), Some(Item::Menu(_)));
+    let tall = |i: usize| match (has_covers && is_song(i), two && !is_heading(i) && !is_menu(i)) {
+        (true, true) => covers.max(2),
+        (true, false) => covers,
+        (false, true) => 2,
+        (false, false) => 1,
+    };
     let mut columns = app.config.layout.columns.clone();
     let mut texts = inner;
     if has_covers {
@@ -130,13 +150,16 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
         _ => ["Título", "Artista", "Álbum", "Duración"],
     };
     let style = theme.title(true);
-    row(buf, inner.y, &cols, "#", head, style);
-
-    let list = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
+    let mut list = inner;
+    if !two {
+        // En dos líneas no hay columnas que nombrar.
+        row(buf, inner.y, &cols, "#", head, style);
+        list = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
+    }
     let height = list.height as usize;
     let mut first = scroll_by(&view.offset, view.selected, height, app.len(), |i| tall(i).into());
     // Al subir hasta la primera fila de un grupo se ve también su título.
-    let titled = first > 0 && matches!(items.and_then(|i| i.get(first - 1)), Some(Item::Heading(_)));
+    let titled = first > 0 && is_heading(first - 1);
     if titled && first == view.selected && height > tall(first).into() {
         first -= 1;
         view.offset.set(first);
@@ -151,9 +174,10 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
         next += tall(i);
         whole += usize::from(next <= list.bottom());
         // Los textos, a media altura de la portada.
-        let y = (place.y + (tall(i) - 1) / 2).min(place.bottom() - 1);
+        let lines = if two && tall(i) > 1 { 2 } else { 1 };
+        let y = (place.y + (tall(i) - lines) / 2).min(place.bottom() - 1);
         let selected = i == view.selected;
-        if !matches!(items.and_then(|items| items.get(i)), Some(Item::Heading(_))) {
+        if !is_heading(i) {
             app.touch(place, Hit::Row(i));
         }
         let mut line = |number: usize, playing: bool, cells: [&str; 4]| {
@@ -170,16 +194,29 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
                 let sounds = app.player.is_playing();
                 number = if sounds { animated(app, &app.config.animations.playing, still) } else { still }.into();
                 // Sin la columna de los números, la marca va con el título.
-                if !columns.contains(&Column::Number) {
+                if two || !columns.contains(&Column::Number) {
                     marked = format!("{number} {}", cells[0]);
                     cells[0] = &marked;
                 }
+            }
+            if two {
+                let [title, artist, album, end] = cells;
+                let time = end.width() as u16;
+                let (x, width) = (texts.x + 1, texts.width.saturating_sub(2));
+                put(buf, x, y, width.saturating_sub(time + 2), title, style);
+                put(buf, (x + width).saturating_sub(time), y, time.min(width), end, style);
+                if y + 1 < place.bottom() {
+                    let by = if album.is_empty() { artist.into() } else { format!("{artist} · {album}") };
+                    let style = if selected && active { style } else { theme.dim() };
+                    put(buf, x, y + 1, width, &by, style);
+                }
+                return;
             }
             row(buf, y, &cols, &number, cells, style);
         };
         let cover = |t: &Track, buf: &mut Buffer| {
             if has_covers && let Some(picture) = app.song_cover(&t.id) {
-                cover_at(Rect { x: place.x + 1, width: 2 * covers, ..place }, buf, app, picture);
+                cover_at(Rect { x: place.x + 1, width: 2 * covers, ..place }, buf, app, picture, skin.ground(app));
             }
         };
         let Some(items) = items else {
@@ -236,7 +273,7 @@ pub fn wrap(text: &str, width: usize) -> impl Iterator<Item = &str> {
     })
 }
 
-fn track(app: &App, t: &Track, line: impl FnOnce([&str; 4])) {
+pub fn track(app: &App, t: &Track, line: impl FnOnce([&str; 4])) {
     let time = t.duration.map_or(String::new(), clock);
     let like = &app.config.symbols.like;
     if !like.is_empty() && app.library.is_liked(&t.id) {
@@ -265,8 +302,7 @@ fn row(buf: &mut Buffer, y: u16, cols: &Columns, number: &str, cells: [&str; 4],
     }
 }
 
-fn tabs(area: Rect, buf: &mut Buffer, app: &App, current: usize, lists: &[List; 4]) {
-    let theme = &app.config.theme;
+fn tabs(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, current: usize, lists: &[List; 4]) {
     let mut x = area.x + 1;
     for (i, (name, list)) in TABS.iter().zip(lists).enumerate() {
         let style = if i == current { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
@@ -298,7 +334,7 @@ fn empty_text(app: &App) -> String {
             let what = if *section == Section::Artists { "artistas" } else { "álbumes" };
             format!("Todavía no has guardado {what}. Elige uno en la búsqueda y pulsa {}.", keys.label(Action::Save))
         }
-        Content::Local(_) if app.view().title.as_ref() == "Liked Songs" => {
+        Content::Local(_) if app.is_liked_view() => {
             format!("Todavía no has marcado canciones. Se marcan con {}.", keys.label(Action::Like))
         }
         Content::Local(_) => "Todavía no has reproducido nada.".into(),

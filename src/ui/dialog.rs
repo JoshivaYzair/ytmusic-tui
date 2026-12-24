@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{Hit, cover_at, field, fill, framed, palette, put, row_style, scroll, studio};
+use super::{Hit, cover_at, field, fill, framed, palette, put, row_style, scene, scroll, studio, tailor};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::art::Kind;
 use crate::keys::Action;
@@ -33,6 +33,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Theme => "Nombre del tema",
                 Naming::Color(part) => PARTS[*part].1,
                 Naming::Value(look) => look.name(),
+                Naming::Trait(what, part) => part.name(*what),
+                Naming::Entry(_) => "Cómo se llama",
+                Naming::Icon(_) => "Icono",
                 Naming::Art(Kind::Transition, _) => "Nueva transición",
                 Naming::Art(Kind::Scene, _) => "Nuevo fondo",
                 Naming::Art(Kind::Loader, _) => "Nuevo dibujo de carga",
@@ -57,6 +60,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Value(Look::LyricsOffset) => "Milisegundos por delante; -200, por detrás",
                 Naming::Value(Look::Opacity) => "Un número entre 20 y 100",
                 Naming::Value(Look::Padding) => "Un número entre 0 y 60",
+                Naming::Trait(_, part) => part.hint(),
+                Naming::Entry(_) => "Vacío, como venía",
+                Naming::Icon(_) => "Un símbolo o un emoji (Win + .); vacío, el de siempre",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
                 _ => "Enter: guardar · Esc: cancelar",
             };
@@ -83,7 +89,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
             let hint = format!("←→: cambiar · {}: elegir · {next}: siguiente grupo", key(Action::Select));
             // Todos miden lo mismo: al pasar de uno a otro no cambia de tamaño.
             let most = Look::GROUPS.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0) as u16;
-            let inner = popup(area, buf, app, (71, most + 2), "Personalizar", &hint);
+            let inner = popup(area, buf, app, (80, most + 2), "Personalizar", &hint);
             tabs(inner, buf, app, group, Look::GROUPS.iter().map(|(name, _)| *name));
             let under = 2.min(inner.height);
             let inner = Rect { y: inner.y + under, height: inner.height - under, ..inner };
@@ -92,6 +98,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 (name.into(), app.look(look).into())
             });
         }
+        Dialog::Section { what, selected, offset } => tailor::section(area, buf, app, *what, *selected, offset),
+        Dialog::Entries { selected, offset } => tailor::entries(area, buf, app, *selected, offset),
         Dialog::Studio(open) => studio::draw(area, buf, app, open),
         Dialog::Gallery { selected, offset } => gallery(area, buf, app, *selected, offset),
         // Van en otro sitio de la pantalla.
@@ -170,7 +178,7 @@ fn gallery(area: Rect, buf: &mut Buffer, app: &App, selected: usize, offset: &Ce
         }
     };
     match (app.sample_picture(), &app.pictures.no_sample) {
-        (Some(picture), _) => cover_at(room, buf, app, picture),
+        (Some(picture), _) => cover_at(room, buf, app, picture, scene::ground(app)),
         (None, Some(why)) => say(buf, &format!("No se puede usar: {why}")),
         _ => match &choices[selected.min(choices.len() - 1)] {
             Choose::Image(_) => say(buf, "Abriendo la imagen…"),
@@ -186,9 +194,9 @@ fn gallery(area: Rect, buf: &mut Buffer, app: &App, selected: usize, offset: &Ce
 pub fn tabs(area: Rect, buf: &mut Buffer, app: &App, now: usize, names: impl Iterator<Item = &'static str> + Clone) {
     let theme = &app.config.theme;
     let mut x = area.x + 1;
-    // Donde no caben todos, al menos se lee el del elegido.
-    let long: usize = names.clone().map(|name| name.width() + 2).sum();
-    let first = if long > usize::from(area.width) { now } else { 0 };
+    // Donde no caben todos, sobran los primeros que hagan falta para leer el del elegido.
+    let long = |first| names.clone().take(now + 1).skip(first).map(|name| name.width() + 2).sum::<usize>();
+    let first = (0..now).find(|first| long(*first) <= usize::from(area.width)).unwrap_or(now);
     for (i, name) in names.enumerate().skip(first) {
         let room = area.right().saturating_sub(x);
         let style = if i == now { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
@@ -295,7 +303,7 @@ pub fn boxed(area: Rect, buf: &mut Buffer, app: &App, size: (u16, u16), title: &
     // Sin bordes se confundiría con lo que tiene detrás.
     let borders = &app.config.layout.borders;
     let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
-    let inner = framed(area, buf, app, borders, "", true);
+    let inner = framed(area, buf, app, &app.config.theme, borders, true);
     put(buf, area.x + 2, area.y, area.width - 4, &format!(" {title} "), theme.title(true));
     // Un aviso puede ser más largo que el cuadro.
     let (hint, width) = match &app.notice {

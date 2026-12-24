@@ -5,8 +5,10 @@ use ratatui::style::Modifier;
 use crate::app::App;
 use crate::art::Art;
 use crate::config::Visualizer;
+use crate::design::Skin;
 use crate::layout::Bars;
 use crate::spectrum::Spectrum;
+use crate::theme::Theme;
 
 /// De una celda vacía a una llena, por octavos.
 const LEVELS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
@@ -16,7 +18,16 @@ pub fn room(width: u16, bars: &Visualizer) -> usize {
     usize::from((width + bars.bar_gap) / (bars.bar_width + bars.bar_gap))
 }
 
-pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
+pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: &Skin) {
+    let theme = skin.theme(&app.config.theme);
+    let mut area = skin.panel(area, buf, app, "", false);
+    if skin.is_bare() && skin.padding == 0 {
+        // No se pegan al borde.
+        area = Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area };
+    }
+    if area.is_empty() {
+        return;
+    }
     // En silencio, y antes del primer fotograma, queda una línea.
     let count = room(area.width, &app.config.visualizer);
     let mut heights = app.bars();
@@ -24,10 +35,10 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let own = app.config.visualizer.style.file().map(|file| app.art(file));
     match (own, app.config.visualizer.style.known()) {
         (Some(Some(art)), _) => {
-            own_bars(art, area, buf, app, &heights, app.spectrum.as_ref().map_or(0.0, Spectrum::time))
+            own_bars(art, area, buf, app, theme, &heights, app.spectrum.as_ref().map_or(0.0, Spectrum::time))
         }
         // Si el suyo no se puede usar, las de siempre.
-        (_, known) => bars(known.unwrap_or(Bars::Bars), area, buf, app, &heights),
+        (_, known) => bars(known.unwrap_or(Bars::Bars), area, buf, app, theme, &heights),
     }
 }
 
@@ -40,7 +51,7 @@ fn columns(area: Rect, bars: &Visualizer) -> impl Iterator<Item = u16> {
 }
 
 /// Las de la persona. `time` son los segundos que lleva sonando.
-pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, heights: &[f32], time: f32) {
+pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, heights: &[f32], time: f32) {
     let fps = art.fps.unwrap_or(app.config.animations.fps);
     let mut live = art.at((area.width, area.height), fps, app.moment(time, heights));
     for (i, left) in columns(area, &app.config.visualizer).enumerate() {
@@ -48,7 +59,7 @@ pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, heights: &[f
         for x in left..left + app.config.visualizer.bar_width {
             for y in area.y..area.bottom() {
                 if let Some(ink) = live.ink(x - area.x, y - area.y) {
-                    let style = ink.color.unwrap_or_else(|| app.config.theme.visualizer.at(ink.tint));
+                    let style = ink.color.unwrap_or_else(|| theme.visualizer.at(ink.tint));
                     buf[(x, y)].set_char(ink.symbol).set_style(style);
                 }
             }
@@ -57,7 +68,7 @@ pub fn own_bars(art: &Art, area: Rect, buf: &mut Buffer, app: &App, heights: &[f
 }
 
 /// Unas de las que vienen incluidas.
-pub fn bars(kind: Bars, area: Rect, buf: &mut Buffer, app: &App, heights: &[f32]) {
+pub fn bars(kind: Bars, area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, heights: &[f32]) {
     // En espejo, cada mitad mide la mitad.
     let mirror = kind == Bars::Mirror;
     let rows = if mirror { area.height / 2 } else { area.height };
@@ -76,7 +87,7 @@ pub fn bars(kind: Bars, area: Rect, buf: &mut Buffer, app: &App, heights: &[f32]
                 Bars::Line if !last => continue,
                 _ => LEVELS[level],
             };
-            let style = app.config.theme.visualizer.at(f32::from(row) / f32::from(rows.max(2) - 1));
+            let style = theme.visualizer.at(f32::from(row) / f32::from(rows.max(2) - 1));
             for x in x..x + width {
                 buf[(x, base - 1 - row)].set_symbol(symbol).set_style(style);
                 if mirror {

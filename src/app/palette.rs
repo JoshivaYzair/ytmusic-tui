@@ -374,7 +374,7 @@ impl App {
             let row = Offer::new(Icon::Order, line.trim_end(), "orden", "Escribir", Run::Fill(line.clone()));
             rows.push(row.detail(order.help).fill(line));
         }
-        rows.extend(sections(&wanted, 2));
+        rows.extend(sections(&wanted, 2, &self.config.sections));
         let lists = self.lists_like(&wanted, None).into_iter().take(FEW);
         rows.extend(lists.map(|(_, list)| Offer::list(list.clone(), Run::Open(list), "Abrir")));
         let songs = songs_like(self.known(palette), &wanted).into_iter().take(FEW);
@@ -415,7 +415,8 @@ impl App {
             }
             Kind::Go => {
                 let wanted = fold(rest);
-                palette.rows = if rest.is_empty() { all_sections() } else { sections(&wanted, 3) };
+                let names = &self.config.sections;
+                palette.rows = if rest.is_empty() { all_sections(names) } else { sections(&wanted, 3, names) };
                 let lists: Vec<_> = if rest.is_empty() {
                     self.lists()
                 } else {
@@ -572,6 +573,7 @@ impl App {
                     })
                     .collect()
             }
+            Kind::Section => What::SECTIONS.map(|(_, key, _, name)| (key.into(), name.into(), false)).into(),
             Kind::Customize => Look::GROUPS.map(|(name, _)| (name.to_lowercase(), String::new(), false)).into(),
             _ => Vec::new(),
         }
@@ -616,7 +618,7 @@ impl App {
                 if view.items().is_none_or(|items| items.iter().any(|i| matches!(i, Item::Track(_))))
                     && !self.is_empty()
                 {
-                    let row = Offer::new(Icon::List, &*view.title, "lo que ves", &verb, play(Target::Here));
+                    let row = Offer::new(Icon::List, self.title(), "lo que ves", &verb, play(Target::Here));
                     palette.rows.push(row.detail("Las canciones de la pantalla"));
                 }
             }
@@ -788,8 +790,9 @@ fn offer_order(order: &'static Order, name: &str) -> Offer {
         .fill(fill)
 }
 
-fn all_sections() -> Vec<Offer> {
-    Section::ALL.map(|(section, name)| offer_section(section, name)).into()
+/// Las que se ven en Library, con el nombre que tengan.
+fn all_sections(names: &sections::Sections) -> Vec<Offer> {
+    names.items.iter().map(|entry| offer_section(Section::ALL[*entry], names.name(*entry))).collect()
 }
 
 fn offer_section(section: Section, name: &str) -> Offer {
@@ -797,8 +800,9 @@ fn offer_section(section: Section, name: &str) -> Offer {
 }
 
 /// Las secciones que se parecen a `wanted`, por su nombre o en español.
-fn sections(wanted: &str, max: u8) -> Vec<Offer> {
-    let all = Section::ALL.iter().zip(SECTIONS).filter_map(|((section, name), other)| {
+fn sections(wanted: &str, max: u8, names: &sections::Sections) -> Vec<Offer> {
+    let all = Section::ALL.iter().zip(SECTIONS).filter_map(|(section, other)| {
+        let name = names.name(*section as usize);
         let rank = likeness(&fold(name), wanted).into_iter().chain(likeness(other, wanted)).min()?;
         (rank < max).then(|| (rank, offer_section(*section, name)))
     });

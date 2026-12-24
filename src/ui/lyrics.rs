@@ -10,15 +10,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::content::wrap;
 use super::dialog::boxed;
-use super::skin::Skin;
-use super::{Hit, cover_in, loading, put};
+use super::{Hit, cover_in, loading, put, scene};
 use crate::app::{App, Verses, shift};
-use crate::design::map::Slot;
-use crate::design::{Align, Ink};
+use crate::design::{Align, Skin};
 use crate::keys::Action;
-use crate::layout::{Highlight, Mark};
+use crate::layout::{Highlight, Mark, Shape};
 use crate::lyrics::{Lyrics, together};
 use crate::model::clock;
+use crate::theme::Theme;
 
 /// Lo que se reserva para la portada, en partes del ancho, y desde qué ancho cabe.
 const COVER: u16 = 3;
@@ -52,7 +51,7 @@ pub fn large(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
         let left = Rect { width: inner.width / COVER, height: inner.height.saturating_sub(4), ..room };
         let (width, height) = app.cover_size(track, (left.width, left.height));
         let y = inner.y + (inner.height - height).saturating_sub(4) / 2;
-        let place = cover_in(Rect { y, width: left.width, height, ..left }, buf, app);
+        let place = cover_in(Rect { y, width: left.width, height, ..left }, buf, app, scene::ground(app));
         let mut y = place.bottom() + 1;
         for (text, most, style) in [(&track.title, 2, theme.title(true)), (&track.artist, 1, theme.dim())] {
             for line in wrap(text, left.width.into()).take(most).filter(|_| width > 0) {
@@ -66,14 +65,38 @@ pub fn large(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
         room.x += left.width + 2;
         room.width -= left.width + 2;
     }
-    verses(room, buf, app, now, (app.config.lyrics.align, None), true);
+    verses(room, buf, app, now, (app.config.lyrics.align, theme), true);
 }
 
-/// Como una pieza más de la pantalla.
-pub fn piece(area: Rect, buf: &mut Buffer, app: &App, now: Instant, slot: &Slot) {
-    let inner = Skin::of(Some(slot)).panel(area, buf, app, "Letra", false);
+/// Las filas que ocupa como sección, si no se ve entera.
+pub fn rows(skin: &Skin) -> u16 {
+    if skin.shape() == Some(Shape::Pair) { 2 } else { 1 }
+}
+
+/// Como una sección más de la pantalla: entera, o solo la línea que suena y, si se quiere, la siguiente.
+pub fn piece(area: Rect, buf: &mut Buffer, app: &App, now: Instant, skin: &Skin) {
+    let inner = skin.panel(area, buf, app, "Letra", false);
+    let theme = skin.theme(&app.config.theme);
     let room = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), ..inner };
-    verses(room, buf, app, now, (slot.align.unwrap_or(app.config.lyrics.align), slot.color), false);
+    if room.is_empty() {
+        return;
+    }
+    let whole = skin.shape() == Some(Shape::All);
+    let align = skin.align.unwrap_or(if whole { app.config.lyrics.align } else { Align::Center });
+    if whole {
+        return verses(room, buf, app, now, (align, theme), false);
+    }
+    app.touch(area, Hit::Do(Action::Lyrics));
+    let rows = rows(skin);
+    let top = room.y + room.height.saturating_sub(rows) / 2;
+    for (y, after) in (top..room.bottom().min(top + rows)).zip([false, true]) {
+        let line = Rect { y, height: 1, ..room };
+        if after {
+            write(line, buf, one(app, now, true), align, |_, _| theme.lyrics_next);
+        } else if !follow(line, buf, app, now, (align, theme), None) {
+            write(line, buf, one(app, now, false), align, |part, _| theme.lyrics(part));
+        }
+    }
 }
 
 /// La línea que suena, o por qué no hay ninguna, para el reproductor. `after`, la que viene detrás.
@@ -98,7 +121,14 @@ pub fn one(app: &App, now: Instant, after: bool) -> &str {
 
 /// Escribe en una fila la línea que suena, con su palabra resaltada en `ink` o con el color del tema. De una que no
 /// cabe, el trozo por el que va. Devuelve si lo ha hecho: si no se sigue por palabras, no.
-pub fn follow(area: Rect, buf: &mut Buffer, app: &App, now: Instant, align: Align, ink: Option<Style>) -> bool {
+pub fn follow(
+    area: Rect,
+    buf: &mut Buffer,
+    app: &App,
+    now: Instant,
+    (align, theme): (Align, &Theme),
+    ink: Option<Style>,
+) -> bool {
     let (Verses::Here(Lyrics::Timed { lines, .. }), true) = (app.verses(), app.by_word().is_some()) else {
         return false;
     };
@@ -107,7 +137,7 @@ pub fn follow(area: Rect, buf: &mut Buffer, app: &App, now: Instant, align: Alig
         return false;
     }
     app.karaoke.seen.set(true);
-    let (theme, sung) = (&app.config.theme, app.sung(line, now));
+    let sung = app.sung(line, now);
     // En la palabra que se canta, no al principio de lo que ya se ha cantado.
     let word = sung.end.saturating_sub(1);
     let mut pieces = wrap(&line.text, area.width.into()).map(|piece| (start_of(piece, &line.text), piece));
@@ -138,13 +168,12 @@ fn start_of(piece: &str, text: &str) -> usize {
     piece.as_ptr() as usize - text.as_ptr() as usize
 }
 
-/// `ink` es el color de lo que suena, si no es el del tema.
-fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (Align, Option<Ink>), large: bool) {
+/// Todas las líneas que caben. `large`, en el cuadro grande.
+fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, theme): (Align, &Theme), large: bool) {
     if area.is_empty() {
         return;
     }
     app.karaoke.seen.set(true);
-    let theme = &app.config.theme;
     app.touch(area, Hit::Lyrics);
     let say = |buf: &mut Buffer, all: &[String]| {
         let lines: Vec<&str> = all.iter().flat_map(|text| wrap(text, area.width.into())).collect();
@@ -228,9 +257,7 @@ fn verses(area: Rect, buf: &mut Buffer, app: &App, now: Instant, (align, ink): (
                     let from = start_of(line, text(i));
                     write(place, buf, line, align, |part, byte| match i {
                         _ if chosen.as_ref().is_some_and(|chosen| chosen.contains(&i)) => theme.selected,
-                        _ if sung.contains(&(from + byte)) => {
-                            marked(app, &sung, ink.map_or_else(|| theme.lyrics(part), |ink| ink.style(theme)))
-                        }
+                        _ if sung.contains(&(from + byte)) => marked(app, &sung, theme.lyrics(part)),
                         _ if is_now => theme.lyrics_waiting(),
                         _ if now.as_ref().is_some_and(|now| i < now.start) => theme.lyrics_past,
                         _ => theme.lyrics_next,

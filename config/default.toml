@@ -34,15 +34,20 @@ scene = "accent"            # el dibujo que se mueve detrás; admite un degradad
 notice = "accent"           # avisos y pistas sobre los bordes
 
 [layout]
-# De arriba abajo. Quita lo que no quieras ver; "panels" tiene que estar. "search" y "visualizer" son sus
-# sitios: se ven si están encendidos en [search] y [visualizer].
-rows = ["search", "panels", "visualizer", "player"]
-# De izquierda a derecha. Sin "sidebar", la barra lateral se abre con Tab.
-panels = ["sidebar", "content"]
-sidebar_width = 0           # en celdas (12-80); con 0 depende del ancho de la ventana
-# El plano de la pantalla: "classic" es el de rows y panels; los demás, "columns" (dos columnas), "wide" (tres),
-# "cover" (portada grande), "minimal" (mínima) y "lyrics" (con la letra), llevan sus piezas en su sitio. O un
-# archivo tuyo, como pantallas/la-mia.txt. Se hacen y se prueban en el taller: tecla o, Pantalla.
+# Las secciones de cada lado de la lista de canciones, de arriba abajo. Lo que quites no se ve. Hay: "library" (Home,
+# Search…), "playlists", "player" (el reproductor), "visualizer", "cover" (la portada), "lyrics" (la letra), "queue"
+# (la cola), "now" (el nombre de lo que suena), "search" (la barra para buscar), "keys" (las teclas) y "text" (un
+# texto tuyo). "search" y "visualizer" se ven si están encendidos en [search] y en [visualizer]. Se cambian de sitio
+# con la tecla o, Secciones, o con un clic derecho encima de una.
+top = ["search"]
+left = ["library", "playlists", "cover"]
+right = []
+bottom = ["visualizer", "player"]
+sidebar_width = 0           # las de los lados, en celdas (12-80); con 0 depende del ancho de la ventana
+# El plano de la pantalla: "classic" es el de los cuatro lados de arriba; los demás, "columns" (dos columnas), "wide"
+# (tres), "cover" (portada grande), "minimal" (mínima), "lyrics" (con la letra) y "nav" (con el menú arriba), llevan
+# sus piezas en su sitio. O un archivo tuyo, como pantallas/la-mia.txt. Se hacen y se prueban en el taller: tecla o,
+# Pantalla.
 screen = "classic"
 # El reproductor: "full" (completo), "compact" (una línea), "card" (tarjeta), "buttons" (con botones), "center"
 # (centrado), "slim" (fino), "cassette" (casete), "lyrics" (con la letra) o un archivo tuyo, como
@@ -53,6 +58,83 @@ player = "full"
 borders = "rounded"
 # Las columnas de las listas, en el orden que quieras; "title" tiene que estar.
 columns = ["number", "title", "artist", "album", "duration"]
+
+# Cada sección se viste por su cuenta. Todo lo de [sections.library], menos items, vale también para las demás; lo que
+# no pongas es como siempre. En una pantalla dibujada, esto manda sobre lo que diga su archivo.
+[sections.library]
+# Las entradas que se ven, y en qué orden. Su nombre y su icono se cambian en [names] y en [icons].
+items = ["home", "search", "explore", "library", "liked", "recent", "playlists", "albums", "artists"]
+# shape = "nav"               # "list" (lista), "nav" (en una línea), "buttons" (botones) o "icons" (solo iconos)
+# icons = "simple"            # "none", "simple" (símbolos), "emoji" o "nerd", que necesita un tipo de letra de Nerd Fonts
+# background = "#1a1b26"      # el color de detrás. Un color puede ser "#rrggbb", un nombre como "cyan" o uno del tema,
+                              # como "accent" o "dim"
+# color = "#c0caf5"           # el de las letras; sin él, se ajustan lo justo para leerse encima de ese fondo
+# accent = "#7aa2f7"          # el principal: con él van los que no digas
+# borders = "double"          # "rounded", "plain", "thick", "double", "ascii", "none" o tus ocho caracteres
+# border_color = "dim"        # el del marco
+# title = "♫ {}"              # lo que pone en el marco; {} es el título de siempre, y "" no pone nada
+# title_align = "center"      # "left", "center" o "right"
+# title_color = "accent"      # el del título
+# selected_color = "accent"   # el de la fila elegida
+# align = "center"            # hacia dónde va lo que no llena su sitio: "left", "center" o "right"
+# padding = 1                 # celdas libres a cada lado (0-8)
+# width = 24                  # el ancho, a los lados: en celdas o en una parte, como "25%"
+# height = 10                 # el alto, igual
+# text = "Mi música"          # lo que dice "text"; con \n empieza otra línea
+
+[sections.playlists]
+# shape = "nav"               # "list" (lista), "nav" (en una línea) o "buttons" (botones)
+
+[sections.list]
+# shape = "cards"             # "table" (tabla), "two" (título y artista en dos líneas) o "cards" (tarjetas)
+
+[sections.player]
+
+[sections.visualizer]
+
+[sections.cover]
+# shape = "below"             # "image" (solo la imagen), "below" (con el título debajo) o "beside" (al lado)
+
+[sections.lyrics]
+# shape = "line"              # "all" (entera), "pair" (la línea que suena y la siguiente) o "line" (solo esa)
+
+[sections.queue]
+# shape = "two"               # "list" (lista), "two" (título y artista en dos líneas) o "line" (lo que viene, en una)
+
+[sections.now]
+# shape = "line"              # "two" (dos líneas) o "line" (una)
+
+[sections.search]
+
+[sections.keys]
+# shape = "list"              # "line" (seguidas) o "list" (una en cada línea)
+
+[sections.text]
+
+[names]
+# Cómo se llama cada entrada de Library; vacío, como siempre.
+home = ""
+search = ""
+explore = ""
+library = ""
+liked = ""
+recent = ""
+playlists = ""
+albums = ""
+artists = ""
+
+[icons]
+# Un icono tuyo para cada una, aunque no haya otros: una letra, un símbolo o un emoji. En Windows, Win + . los enseña.
+home = ""
+search = ""
+explore = ""
+library = ""
+liked = ""
+recent = ""
+playlists = ""
+albums = ""
+artists = ""
+playlist = ""               # el de cada una de tus playlists
 
 [symbols]
 selected = "▸"              # la sección elegida
@@ -137,7 +219,7 @@ width = 76                  # celdas del cuadro (40-160)
 rows = 10                   # sugerencias que se ven a la vez (3-20)
 online = true               # también las de YouTube Music, cada vez que dejas de escribir un momento
 dim = true                  # apaga lo que queda detrás mientras está abierto
-bar = false                 # la barra se ve siempre, donde diga "search" en layout.rows; con center = false, también
+bar = false                 # la barra se ve siempre, en el lado de "search" en [layout]; con center = false, también
 
 [player]
 similar = true              # detrás de una canción suelta puesta desde el buscador, otras parecidas
@@ -242,8 +324,8 @@ command = ":"               # lo mismo, con la "/" de las órdenes ya escrita
 play_pause = "space"
 next = "n"
 previous = "p"
-seek_back = "left"
-seek_forward = "right"
+seek_back = ["left", "shift+left"]      # en un menú en una línea o en tarjetas, las flechas solas
+seek_forward = ["right", "shift+right"]  # pasan de una a otra; con Mayús, siempre avanzan
 volume_up = ["+", "="]
 volume_down = "-"
 shuffle = "s"

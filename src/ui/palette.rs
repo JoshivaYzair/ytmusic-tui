@@ -108,7 +108,7 @@ fn open<'a>(area: Rect, buf: &mut Buffer, app: &'a App) -> (Rect, border::Set<'a
     buf.set_style(area, Style::new().bg(app.config.theme.background));
     let borders = &app.config.layout.borders;
     let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
-    (framed(area, buf, app, borders, "", true), borders)
+    (framed(area, buf, app, &app.config.theme, borders, true), borders)
 }
 
 /// Las filas que se proponen y, debajo, la explicación.

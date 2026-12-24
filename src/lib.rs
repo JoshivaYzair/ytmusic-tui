@@ -22,6 +22,7 @@ pub mod picker;
 pub mod pictures;
 pub mod player;
 pub mod scene;
+pub mod sections;
 pub mod sixel;
 pub mod spectrum;
 pub mod theme;

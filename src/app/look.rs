@@ -6,7 +6,7 @@ use ratatui::style::Color;
 use super::*;
 use crate::art::Kind;
 use crate::config::{colors, quoted};
-use crate::layout::{Borders, Decks, Listed, Loader, Panel, Pick, Row, Screens, Transition, Transitions, file_name};
+use crate::layout::{Borders, Decks, Listed, Loader, Pick, Screens, Side, Transition, Transitions, file_name};
 use crate::lyrics::Lyrics as Found;
 use crate::scene;
 use crate::theme::{BASIC, PARTS};
@@ -38,8 +38,9 @@ pub enum Look {
     Suggestions,
     Mouse,
     Screen,
-    Player,
     Deck,
+    /// Una sección de la pantalla, que se abre en su cuadro.
+    Section(What),
     Volume,
     VolumeWidth,
     VolumePercent,
@@ -113,7 +114,7 @@ impl Moment {
 type Group = (&'static str, &'static [(Look, &'static str)]);
 
 impl Look {
-    pub const GROUPS: [Group; 8] = [
+    pub const GROUPS: [Group; 9] = [
         (
             "Tema",
             &[
@@ -141,7 +142,6 @@ impl Look {
             &[
                 (Self::Screen, "Diseño de la pantalla"),
                 (Self::Deck, "Diseño del reproductor"),
-                (Self::Player, "Sitio del reproductor"),
                 (Self::Cover, "Portada de lo que suena"),
                 (Self::ListCovers, "Portadas en las listas"),
                 (Self::Sharp, "Imágenes nítidas"),
@@ -152,6 +152,23 @@ impl Look {
                 (Self::Search, "Barra fija para buscar"),
                 (Self::Suggestions, "Sugerencias de YouTube Music"),
                 (Self::Mouse, "Ratón"),
+            ],
+        ),
+        (
+            "Secciones",
+            &[
+                (Self::Section(What::Sections), What::Sections.name()),
+                (Self::Section(What::Playlists), What::Playlists.name()),
+                (Self::Section(What::List), What::List.name()),
+                (Self::Section(What::Player), What::Player.name()),
+                (Self::Section(What::Visualizer), What::Visualizer.name()),
+                (Self::Section(What::Cover), What::Cover.name()),
+                (Self::Section(What::Lyrics), What::Lyrics.name()),
+                (Self::Section(What::Queue), What::Queue.name()),
+                (Self::Section(What::Now), What::Now.name()),
+                (Self::Section(What::Search), What::Search.name()),
+                (Self::Section(What::Keys), What::Keys.name()),
+                (Self::Section(What::Words), What::Words.name()),
             ],
         ),
         (
@@ -238,18 +255,17 @@ impl Look {
 
 /// Lo que vale una fila que no hace nada con una pantalla dibujada.
 const MAPPED: &str = "lo dice el diseño";
-/// Los sitios de una pieza de la pantalla.
-const PLACES: [&str; 3] = ["arriba", "abajo", "no"];
-const SIDES: [&str; 3] = ["izquierda", "derecha", "no"];
+/// Lo que va junto en la barra lateral.
+const BAR: [What; 3] = [What::Sections, What::Playlists, What::Cover];
 /// Lo que mide la barra lateral en el menú; en el archivo puede medir más o menos.
 const WIDTHS: std::ops::RangeInclusive<u16> = 16..=40;
 
 /// Los colores que recorren las flechas; escribiéndolos vale cualquiera.
-const INKS: [&str; 20] = [
+pub(super) const INKS: [&str; 20] = [
     "reset", "cyan", "blue", "magenta", "red", "yellow", "green", "white", "black", "#ff5a50", "#ff8800", "#fabd2f",
     "#a3be8c", "#1db954", "#88c0d0", "#7aa2f7", "#cba6f7", "#ff79c6", "#888888", "#d0d0d0",
 ];
-const BACKGROUNDS: [&str; 10] =
+pub(super) const BACKGROUNDS: [&str; 10] =
     ["reset", "#000000", "#0f0f0f", "#1a1b26", "#1e1e2e", "#282828", "#2e3440", "#073642", "#faf6ee", "#ffffff"];
 const GRADIENTS: [&str; 4] =
     ["#ff5a50, #fabd2f", "#7aa2f7, #cba6f7, #ff79c6", "#88c0d0, #5e81ac", "#1db954, #fabd2f, #ff5a50"];
@@ -296,7 +312,7 @@ impl App {
     pub fn look(&self, look: Look) -> String {
         let (layout, bars) = (&self.config.layout, &self.config.visualizer);
         match look {
-            Look::Search | Look::Player | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => MAPPED.into(),
+            Look::Search | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => MAPPED.into(),
             Look::Theme => self.config.theme.name.clone(),
             Look::Colors | Look::NewTheme | Look::Studio => String::new(),
             Look::File => self.file().and_then(|path| path.file_name()?.to_str()).unwrap_or("no hay").into(),
@@ -327,19 +343,18 @@ impl App {
                 let named = Borders::ALL.iter().find(|(name, ..)| *name == layout.borders.name);
                 named.map_or("los tuyos", |(_, text, _)| text).into()
             }
-            Look::Sidebar => SIDES[self.side_place()].into(),
+            Look::Sidebar => self.bar_side().map_or("no se ve", Side::text).into(),
             Look::SidebarWidth if layout.sidebar_width == 0 => "automático".into(),
             Look::SidebarWidth => format!("{} celdas", layout.sidebar_width),
             Look::Center => yes(self.config.search.center),
-            Look::Search if !self.config.search.bar && self.config.search.center => "no".into(),
-            Look::Search => PLACES[self.place(Row::Search)].into(),
+            Look::Search => self.side_of(What::Search).map_or("no", Side::text).into(),
             Look::Mouse => yes(self.config.ui.mouse),
             Look::Screen => layout.screen.text().into(),
             Look::Deck => layout.player.text().into(),
             Look::Suggestions => yes(self.config.search.online),
-            Look::Player => PLACES[self.place(Row::Player)].into(),
-            Look::Visualizer if !bars.enabled => "no".into(),
-            Look::Visualizer => PLACES[self.place(Row::Visualizer)].into(),
+            Look::Section(what) => self.section_text(what),
+            Look::Visualizer if self.map().is_some() => yes(bars.enabled),
+            Look::Visualizer => self.side_of(What::Visualizer).map_or("no", Side::text).into(),
             Look::Bars => bars.style.text().into(),
             Look::BarsHeight => format!("{} filas", bars.height),
             // Los que se ven de verdad pueden ser menos: depende del equipo.
@@ -400,17 +415,17 @@ impl App {
         }
     }
 
-    /// Dónde está una pieza respecto a los paneles, como posición en `PLACES`.
-    fn place(&self, row: Row) -> usize {
-        let find = |row| self.config.layout.rows.iter().position(|r| *r == row);
-        match (find(row), find(Row::Panels)) {
-            (None, _) => 2,
-            (at, panels) => usize::from(at > panels),
-        }
+    /// En qué lado de la lista está la barra lateral: el de sus secciones.
+    fn bar_side(&self) -> Option<Side> {
+        BAR.iter().find_map(|what| self.config.layout.find(*what)).map(|(side, _)| side)
     }
 
-    fn side_place(&self) -> usize {
-        self.config.layout.panels.iter().position(|p| *p == Panel::Sidebar).unwrap_or(2)
+    /// El lado siguiente de una sección que va encima o debajo de la lista, o en ninguno.
+    fn next_row(&self, what: What, forward: bool) -> Vec<Setting> {
+        let all = [None, Some(Side::Top), Some(Side::Bottom)];
+        let now = self.side_of(what);
+        // A un lado también vale: de ahí, vuelve a la primera.
+        self.settle(what, all[turn(all.iter().position(|side| *side == now), all.len(), forward)])
     }
 
     /// El archivo que tiene más sentido editar: el del tema propio o el de configuración.
@@ -493,6 +508,7 @@ impl App {
                 Look::Bars => self.open_studio(Kind::Bars, None, None),
                 Look::Screen => self.open_studio(Kind::Screen, None, None),
                 Look::Deck => self.open_studio(Kind::Player, None, None),
+                Look::Section(what) => self.open_section_look(what, Trait::Place),
                 look if look.needs_window() && !self.has_window(look) => self.change(look, true),
                 Look::Strength
                 | Look::Frames
@@ -543,8 +559,8 @@ impl App {
 
     /// Pasa al valor siguiente, o al anterior, de una fila del menú.
     pub(super) fn change(&mut self, look: Look, forward: bool) {
-        let turn = |at: usize, len: usize| turn(Some(at), len, forward);
         let layout = &self.config.layout;
+        let bars_on = self.config.visualizer.enabled;
         let set = |section, key, value| vec![Setting::new(section, key, value)];
         let toggle = |section, key, now: bool| vec![Setting::new(section, key, (!now).to_string())];
         // Lo que va con cada tema.
@@ -567,11 +583,13 @@ impl App {
             return;
         }
         let settings = match look {
-            Look::Search | Look::Player | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => {
+            Look::Search | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => {
                 self.notice = Some("Con este diseño de la pantalla, su sitio lo dice el propio diseño".into());
                 return;
             }
             Look::Theme => return self.change_theme(forward),
+            Look::Section(what) => return self.change_trait(what, Trait::Place, forward),
+            Look::Visualizer if self.map().is_some() => toggle("visualizer", "enabled", bars_on),
             Look::Colors | Look::NewTheme | Look::File | Look::Studio | Look::Lyrics => return,
             Look::Ground => {
                 let terminal = self.config.theme.background == Color::Reset;
@@ -592,7 +610,7 @@ impl App {
                     return self.open_gallery();
                 }
                 let at = all.iter().position(|image| image == now);
-                set("background", "image", quoted(&all[self::turn(at, all.len(), forward)]))
+                set("background", "image", quoted(&all[turn(at, all.len(), forward)]))
             }
             Look::Strength => {
                 set("background", "strength", near(&STRENGTHS, self.config.background.strength, forward).to_string())
@@ -603,7 +621,7 @@ impl App {
                 all.extend(scene::ALL.iter().map(|(name, _)| (*name).into()));
                 all.extend(self.config.arts(Kind::Scene));
                 let at = all.iter().position(|name| *name == self.config.scene.name);
-                set("scene", "name", quoted(&all[self::turn(at, all.len(), forward)]))
+                set("scene", "name", quoted(&all[turn(at, all.len(), forward)]))
             }
             Look::SceneStrength => {
                 set("scene", "strength", near(&STRENGTHS, self.config.scene.strength, forward).to_string())
@@ -625,12 +643,16 @@ impl App {
             Look::Sharp => toggle("ui", "sharp_images", self.config.ui.sharp_images),
             Look::Borders => {
                 let at = Borders::ALL.iter().position(|(name, ..)| *name == layout.borders.name);
-                let (name, ..) = Borders::ALL[self::turn(at, Borders::ALL.len(), forward)];
+                let (name, ..) = Borders::ALL[turn(at, Borders::ALL.len(), forward)];
                 set("layout", "borders", quoted(name))
             }
             Look::Sidebar => {
-                let panels = [r#"["sidebar", "content"]"#, r#"["content", "sidebar"]"#, r#"["content"]"#];
-                set("layout", "panels", panels[turn(self.side_place(), 3)].into())
+                let all = [Some(Side::Left), Some(Side::Right), None];
+                let now = self.bar_side();
+                let to = all[turn(all.iter().position(|side| *side == now), all.len(), forward)];
+                // Se mueve lo que esté con ella; si no se veía nada, vuelven las tres.
+                let with = |what: &What| now.is_none() || layout.find(*what).is_some_and(|(side, _)| Some(side) == now);
+                self.moved(&BAR.into_iter().filter(with).collect::<Vec<_>>(), to)
             }
             Look::SidebarWidth => {
                 let width = match (layout.sidebar_width, forward) {
@@ -645,32 +667,9 @@ impl App {
             Look::Mouse => toggle("ui", "mouse", self.config.ui.mouse),
             Look::Screen => self.with_player(next(&layout.screen, self.config.arts(Kind::Screen), forward)),
             Look::Deck => set("layout", "player", next(&layout.player, self.config.arts(Kind::Player), forward)),
-            Look::Search if !self.config.search.center => {
-                // Es donde se escribe: siempre está en algún sitio.
-                set("layout", "rows", self.moved(Row::Search, usize::from(self.place(Row::Search) == 0)))
-            }
-            Look::Search => {
-                let at = if self.config.search.bar { self.place(Row::Search) } else { 2 };
-                let to = turn(at, 3);
-                let mut all = set("search", "bar", (to != 2).to_string());
-                // Apagada, se queda con su sitio.
-                if to != 2 {
-                    all.extend(set("layout", "rows", self.moved(Row::Search, to)));
-                }
-                all
-            }
+            Look::Search => self.next_row(What::Search, forward),
             Look::Suggestions => toggle("search", "online", self.config.search.online),
-            Look::Player => set("layout", "rows", self.moved(Row::Player, turn(self.place(Row::Player), 3))),
-            Look::Visualizer => {
-                let at = if self.config.visualizer.enabled { self.place(Row::Visualizer) } else { 2 };
-                let to = turn(at, 3);
-                let mut all = set("visualizer", "enabled", (to != 2).to_string());
-                // Apagado, se queda con su sitio.
-                if to != 2 {
-                    all.extend(set("layout", "rows", self.moved(Row::Visualizer, to)));
-                }
-                all
-            }
+            Look::Visualizer => self.next_row(What::Visualizer, forward),
             Look::Bars => {
                 set("visualizer", "style", next(&self.config.visualizer.style, self.config.arts(Kind::Bars), forward))
             }
@@ -726,14 +725,14 @@ impl App {
                 };
                 let now = now.join(" ");
                 let at = all.iter().position(|frames| *frames == now);
-                set("animations", key, array(all[self::turn(at, all.len(), forward)]))
+                set("animations", key, array(all[turn(at, all.len(), forward)]))
             }
             Look::Border => {
                 let animations = &self.config.animations;
                 // El primero es quieto.
                 let at = BORDERS.iter().position(|(formula, _)| *formula == animations.border_color).map(|at| at + 1);
                 let at = if animations.border { at } else { Some(0) };
-                match self::turn(at, BORDERS.len() + 1, forward).checked_sub(1) {
+                match turn(at, BORDERS.len() + 1, forward).checked_sub(1) {
                     None => set("animations", "border", "false".into()),
                     Some(at) => border(BORDERS[at].0).into(),
                 }
@@ -743,7 +742,7 @@ impl App {
                 // Lo mismo.
                 let at = TITLES.iter().position(|speed| *speed >= animations.titles_speed).map(|at| at + 1);
                 let at = if animations.titles { at } else { Some(0) };
-                match self::turn(at, TITLES.len() + 1, forward).checked_sub(1) {
+                match turn(at, TITLES.len() + 1, forward).checked_sub(1) {
                     None => set("animations", "titles", "false".into()),
                     Some(at) => titles(TITLES[at].to_string()).into(),
                 }
@@ -763,7 +762,7 @@ impl App {
                 let mut all = vec![String::new()];
                 all.extend(window::installed());
                 let at = all.iter().position(|name| *name == self.config.font.name);
-                set("font", "name", quoted(&all[self::turn(at, all.len(), forward)]))
+                set("font", "name", quoted(&all[turn(at, all.len(), forward)]))
             }
             Look::FontSize => set("font", "size", near(&SIZES, self.config.font.size, forward).to_string()),
             Look::Opacity => {
@@ -776,7 +775,7 @@ impl App {
         if with_theme {
             self.decorate(&settings);
         } else {
-            settings.iter().for_each(|setting| self.configure(setting));
+            self.configure_all(&settings);
         }
         self.preview(look);
     }
@@ -891,21 +890,6 @@ impl App {
             Look::Padding => Setting::new("window", "padding", number()?),
             _ => Setting::new("font", "name", quoted(text)),
         })
-    }
-
-    /// Las piezas de la pantalla con una en otro sitio, tal como se escriben en el archivo.
-    fn moved(&self, row: Row, place: usize) -> String {
-        let mut rows: Vec<Row> = self.config.layout.rows.iter().copied().filter(|r| *r != row).collect();
-        let panels = rows.iter().position(|r| *r == Row::Panels).unwrap_or(0);
-        // El visualizador va pegado a los paneles; lo demás, en el borde de la pantalla.
-        let (top, bottom) = if row == Row::Visualizer { (panels, panels + 1) } else { (0, rows.len()) };
-        match place {
-            0 => rows.insert(top, row),
-            1 => rows.insert(bottom, row),
-            _ => {}
-        }
-        let names: Vec<String> = rows.iter().map(|r| quoted(r.name())).collect();
-        format!("[{}]", names.join(", "))
     }
 
     /// Cambia una opción y la guarda.
@@ -1071,7 +1055,7 @@ fn titles(speed: String) -> [Setting; 2] {
 
 /// La opción siguiente, o la anterior, tal como se escribe en el archivo: las que hay y, después, los archivos
 /// de la persona.
-fn next<T: Listed>(now: &Pick<T>, own: Vec<String>, forward: bool) -> String {
+pub(super) fn next<T: Listed>(now: &Pick<T>, own: Vec<String>, forward: bool) -> String {
     let all: Vec<String> = T::ALL.iter().map(|(_, key, _)| (*key).into()).chain(own).collect();
     let at = all.iter().position(|key| key == now.key());
     quoted(&all[turn(at, all.len(), forward)])
@@ -1084,7 +1068,7 @@ fn near<T: Copy + PartialOrd>(all: &[T], now: T, forward: bool) -> T {
 }
 
 /// La posición siguiente, o la anterior, en una lista que da la vuelta.
-fn turn(at: Option<usize>, len: usize, forward: bool) -> usize {
+pub(super) fn turn(at: Option<usize>, len: usize, forward: bool) -> usize {
     match (at, forward) {
         (Some(at), true) => (at + 1) % len,
         (None, true) => 0,

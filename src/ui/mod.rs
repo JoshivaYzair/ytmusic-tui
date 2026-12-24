@@ -3,6 +3,7 @@
 //! Se escribe directamente en el búfer de ratatui, que compara con el anterior y manda a
 //! la terminal solo las celdas que cambian. De cada lista solo se recorren las filas visibles.
 
+mod cards;
 mod content;
 mod cover;
 mod deck;
@@ -12,6 +13,7 @@ mod lyrics;
 pub mod margin;
 mod palette;
 mod pieces;
+mod plan;
 mod player;
 mod scene;
 mod sidebar;
@@ -19,6 +21,7 @@ mod skin;
 mod spectrum;
 mod stage;
 mod studio;
+mod tailor;
 mod volume;
 
 use std::cell::Cell;
@@ -33,179 +36,18 @@ use ratatui::widgets::{Block, Clear, Paragraph, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Content, Dialog, Focus, HEARD, Hit, Input};
-use crate::design::map::{Slot, What};
-use crate::design::{Deck, Map};
+use crate::design::Skin;
+use crate::design::map::What;
 use crate::image::Picture;
 use crate::keys::Action;
-use crate::layout::{Decks, Panel, Row};
+use crate::layout::Shape;
 use crate::theme::Theme;
 pub use crate::ui::stage::Stage;
-use sidebar::Lists;
-use skin::Skin;
+use plan::{MIN_WIDTH, Piece, Plan, Player};
 use stage::Part;
 
-const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 14;
 const SEARCH_HEIGHT: u16 = 3;
-/// Filas que el visualizador deja como mínimo a los paneles del centro.
-const MIN_PANELS: u16 = 8;
-/// Por debajo de este ancho solo cabe un panel: se muestra el que tiene el foco.
-const TWO_PANELS: u16 = 72;
-
-/// El reproductor que se dibuja.
-#[derive(Clone, Copy)]
-enum Player<'a> {
-    Full,
-    Line,
-    Own(&'a Deck),
-}
-
-impl Player<'_> {
-    fn height(self) -> u16 {
-        match self {
-            Self::Full => 5,
-            Self::Line => 1,
-            Self::Own(deck) => deck.height(),
-        }
-    }
-}
-
-/// Una pieza de la pantalla en su sitio.
-struct Piece<'a> {
-    what: What,
-    area: Rect,
-    /// Cómo es, si la pantalla la ha dibujado la persona.
-    slot: Option<&'a Slot>,
-}
-
-struct Plan<'a> {
-    pieces: Vec<Piece<'a>>,
-    player: Player<'a>,
-    /// Donde se abre lo que deja a la vista el reproductor.
-    middle: Rect,
-}
-
-impl<'a> Plan<'a> {
-    /// Reparte la pantalla. Donde no cabe lo elegido, prueba con un reproductor más bajo y, después, con la
-    /// pantalla de siempre.
-    fn new(area: Rect, app: &'a App) -> Self {
-        let players = match (app.deck(), app.config.layout.player.known()) {
-            (Some(deck), _) => [Player::Own(deck), Player::Full, Player::Line],
-            (None, Some(Decks::Compact)) => [Player::Line; 3],
-            (None, _) => [Player::Full, Player::Full, Player::Line],
-        };
-        let own = app.map().and_then(|map| players.into_iter().find_map(|player| Self::of_map(area, app, map, player)));
-        own.unwrap_or_else(|| Self::classic(area, app, players))
-    }
-
-    fn of_map(area: Rect, app: &'a App, map: &'a Map, player: Player<'a>) -> Option<Self> {
-        let bars = &app.config.visualizer;
-        let heights: &[u16] = if bars.enabled { &[bars.height, 2, 0] } else { &[0] };
-        let places = heights.iter().find_map(|bars| {
-            map.place(area, |slot| match slot.what {
-                What::Player => Some(player.height()),
-                What::Visualizer => Some(*bars),
-                What::Search => Some(SEARCH_HEIGHT - 2 + slot.edge()),
-                What::Now => Some(2 + slot.edge()),
-                What::Keys => Some(1 + slot.edge()),
-                What::Words => Some(slot.text.len().max(1) as u16 + slot.edge()),
-                _ => None,
-            })
-        })?;
-        let pieces: Vec<Piece> = map
-            .slots
-            .iter()
-            .zip(places)
-            .map(|(slot, area)| Piece { what: slot.what, area, slot: Some(slot) })
-            .collect();
-        let find = |what| pieces.iter().find(|piece| piece.what == what).map(|piece| piece.area);
-        let list = find(What::List)?;
-        let middle = match find(What::Player) {
-            None => area,
-            // En una línea siempre cabe algo.
-            Some(at) if at.height < player.height() && !matches!(player, Player::Line) => return None,
-            Some(at) if at.width == area.width => {
-                let (above, below) = (split_y(area, at.y - area.y).0, split_y(area, at.bottom() - area.y).1);
-                if above.height >= below.height { above } else { below }
-            }
-            Some(_) => list,
-        };
-        Some(Self { pieces, player, middle })
-    }
-
-    /// La de `layout.rows` y `layout.panels`. Las cuentas se hacen a mano: `Layout` de ratatui resuelve
-    /// ecuaciones, y se llevaba más de la mitad del tiempo de cada dibujo.
-    fn classic(area: Rect, app: &'a App, players: [Player<'a>; 3]) -> Self {
-        let layout = &app.config.layout;
-        let has = |row| layout.rows.contains(&row);
-        let search = if has_bar(app) && has(Row::Search) { SEARCH_HEIGHT } else { 0 };
-        let left = area.height - search;
-        // Uno alto deja sitio a la lista.
-        let fits = |player: &Player| !matches!(player, Player::Own(_)) || player.height() + MIN_PANELS <= left;
-        let player = players.into_iter().find(fits).unwrap_or(Player::Full);
-        let player_height = if has(Row::Player) { player.height() } else { 0 };
-        let free = left - player_height;
-        let mut bars = 0;
-        if has(Row::Visualizer) {
-            bars = app.config.visualizer.height.min(free.saturating_sub(MIN_PANELS));
-            if bars >= 2 {
-                app.room.set(spectrum::room(area.width - 2, &app.config.visualizer));
-            }
-            if bars < 2 || !app.config.visualizer.enabled {
-                bars = 0;
-            }
-        }
-        let mut plan = Self { pieces: Vec::new(), player, middle: area };
-        let mut rest = area;
-        for row in &layout.rows {
-            let (what, height) = match row {
-                Row::Search => (What::Search, search),
-                Row::Panels => (What::List, free - bars),
-                Row::Visualizer => (What::Visualizer, bars),
-                Row::Player => (What::Player, player_height),
-            };
-            let (at, below) = split_y(rest, height);
-            rest = below;
-            if what == What::List {
-                plan.middle = at;
-                plan.panels(at, app);
-            } else if height > 0 {
-                plan.pieces.push(Piece { what, area: at, slot: None });
-            }
-        }
-        plan
-    }
-
-    /// La barra lateral y la lista, o solo la lista si no caben los dos.
-    fn panels(&mut self, area: Rect, app: &App) {
-        let layout = &app.config.layout;
-        let side = layout.panels.iter().position(|p| *p == Panel::Sidebar);
-        let mut main = area;
-        if let Some(side) = side.filter(|_| area.width >= TWO_PANELS) {
-            let width = match layout.sidebar_width {
-                0 => (area.width / 5).clamp(20, 30),
-                width => width.min(area.width - MIN_WIDTH),
-            };
-            let left;
-            if side == 0 {
-                (left, main) = split_x(area, width);
-            } else {
-                (main, left) = split_x(area, area.width - width);
-            }
-            self.pieces.push(Piece { what: What::Sidebar, area: left, slot: None });
-        }
-        self.pieces.push(Piece { what: What::List, area: main, slot: None });
-    }
-
-    fn has(&self, what: What) -> bool {
-        self.pieces.iter().any(|piece| piece.what == what)
-    }
-}
-
-/// Si la barra para buscar se ve siempre: porque se quiere o porque es donde se escribe.
-fn has_bar(app: &App) -> bool {
-    app.config.search.bar || !app.config.search.center
-}
 
 pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let area = frame.area();
@@ -237,11 +79,21 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     let plan = Plan::new(area, app);
     let bars = plan.pieces.iter().find(|piece| piece.what == What::Visualizer && piece.area.height > 0);
     if let Some(bars) = bars {
-        app.room.set(spectrum::room(bars.area.width.saturating_sub(2), &app.config.visualizer));
+        app.room.set(spectrum::room(bars.area.width.saturating_sub(bars.skin.sides().max(2)), &app.config.visualizer));
     }
     if app.room.get() == 0 && app.listens() {
         app.room.set(HEARD);
     }
+    // Sin sitio propio, el menú se abre en el de la lista, con todo.
+    let menus = plan.menus();
+    app.menus.set(if menus == (None, None) { (Some(false), Some(false)) } else { menus });
+    app.spots.borrow_mut().clear();
+    app.spots.borrow_mut().extend(plan.pieces.iter().flat_map(|piece| {
+        // Las dos listas del menú en un solo cuadro.
+        let also = (piece.what == What::Sidebar).then_some((What::Playlists, piece.area));
+        let own = if piece.what == What::Sidebar { What::Sections } else { piece.what };
+        also.into_iter().chain([(own, piece.area)])
+    }));
     let buf = frame.buffer_mut();
     // En la barra se escribe si el buscador no se abre en el centro.
     let typing = match &app.dialog {
@@ -250,49 +102,30 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
     };
     let mut bar = None;
     let mut list = area;
-    for Piece { what, area, slot } in &plan.pieces {
-        let area = *area;
-        match (what, slot) {
-            (What::List, _) => {
+    for Piece { what, area, skin } in plan.pieces.iter().copied() {
+        match what {
+            What::List => {
                 list = area;
-                panel_of_list(area, buf, app, &plan, *slot);
+                panel_of_list(area, buf, app, &plan, skin);
                 stage.apply(Part::Content, area, buf, app, now);
             }
-            (What::Sidebar, _) => {
-                // Con una basta.
-                let cover = !plan.has(What::Cover) && !matches!(plan.player, Player::Own(deck) if deck.has_cover());
-                sidebar::draw(area, buf, app, Skin::of(*slot), cover);
-            }
-            (What::Sections | What::Playlists, _) => {
-                let lists = match what {
-                    What::Sections if plan.has(What::Playlists) => Lists::Sections,
-                    What::Playlists if plan.has(What::Sections) => Lists::Playlists,
-                    _ => Lists::All,
-                };
-                sidebar::list(area, buf, app, Skin::of(*slot), lists);
-            }
-            (What::Search, _) => {
-                bar = Some((area, search_box(area, buf, app, Skin::of(*slot), typing.map(|p| &p.input))))
-            }
-            (What::Visualizer, _) if area.height > 0 => {
-                spectrum::draw(Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area }, buf, app);
-            }
-            (What::Player, _) => {
+            What::Sidebar | What::Sections | What::Playlists => sidebar::draw(area, buf, app, skin, what),
+            What::Search => bar = Some((area, search_box(area, buf, app, skin, typing.map(|p| &p.input)))),
+            What::Visualizer => spectrum::draw(area, buf, app, skin),
+            What::Player => {
                 match plan.player {
-                    Player::Full => player::draw(area, buf, app, now),
-                    Player::Line => player::line(area, buf, app, now),
-                    Player::Own(deck) => deck::draw(area, buf, app, now, deck, false),
+                    Player::Full => player::draw(area, buf, app, now, skin),
+                    Player::Line => player::line(area, buf, app, now, skin),
+                    Player::Own(deck) => deck::draw(area, buf, app, now, (deck, skin), false),
                 }
                 stage.apply(Part::Player, area, buf, app, now);
             }
-            (What::Queue, Some(slot)) => pieces::queue(area, buf, app, slot),
-            (What::Cover, Some(slot)) => pieces::cover(area, buf, app, slot),
-            (What::Lyrics, Some(slot)) => lyrics::piece(area, buf, app, now, slot),
-            (What::Now, Some(slot)) => pieces::now(area, buf, app, slot),
-            (What::Keys, Some(slot)) => pieces::keys(area, buf, app, slot),
-            (What::Words, Some(slot)) => pieces::words(area, buf, app, slot),
-            // Las barras apagadas; lo demás siempre dice cómo es.
-            _ => {}
+            What::Queue => pieces::queue(area, buf, app, skin),
+            What::Cover => pieces::cover(area, buf, app, skin),
+            What::Lyrics => lyrics::piece(area, buf, app, now, skin),
+            What::Now => pieces::now(area, buf, app, skin),
+            What::Keys => pieces::keys(area, buf, app, skin),
+            What::Words => pieces::words(area, buf, app, skin),
         }
     }
     let picture = background.map(|(picture, ..)| picture);
@@ -307,7 +140,7 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
                 let top = Rect { height: SEARCH_HEIGHT, ..list };
                 Clear.render(top, buf);
                 buf.set_style(top, Style::new().bg(theme.background));
-                (top, search_box(top, buf, app, Skin::default(), Some(&palette.input)))
+                (top, search_box(top, buf, app, app.skin(What::Search), Some(&palette.input)))
             });
             palette::below(area, typed, buf, app, palette);
             cursor
@@ -347,25 +180,30 @@ pub fn draw(frame: &mut Frame, app: &App, now: Instant) {
 }
 
 /// La lista o, si el menú no tiene sitio propio y es lo activo, el menú. En su última línea van los avisos.
-fn panel_of_list(area: Rect, buf: &mut Buffer, app: &App, plan: &Plan, slot: Option<&Slot>) {
-    let has_side = [What::Sidebar, What::Sections, What::Playlists].iter().any(|what| plan.has(*what));
+fn panel_of_list(area: Rect, buf: &mut Buffer, app: &App, plan: &Plan, skin: &Skin) {
+    let menu = (app.focus == Focus::Sidebar && plan.menus() == (None, None)).then(|| {
+        let menu = app.skin(What::Sections);
+        if menu.shape() == Some(Shape::List) { menu } else { app.skin(What::Playlists) }
+    });
+    let skin = menu.unwrap_or(skin);
     // Sin el reproductor de siempre a la vista, por qué no suena una canción solo se puede leer entero aquí.
     let hidden = !plan.has(What::Player) || matches!(plan.player, Player::Own(_));
     // Con un cuadro abierto, los avisos van en él: podría taparlos.
     let notice = app.notice.as_ref().filter(|_| app.dialog.is_none());
     let notice = notice.or(app.player.error.as_ref().filter(|_| hidden));
-    let skin = Skin::of(slot);
     // Sin marco, el aviso se lleva una fila de la lista.
     let room = Rect { height: area.height - u16::from(skin.is_bare() && notice.is_some()), ..area };
-    if app.focus == Focus::Sidebar && !has_side {
-        sidebar::draw(room, buf, app, skin.untitled(), true);
-    } else {
-        let hints = !plan.has(What::Search) && !plan.has(What::Keys);
-        content::draw(room, buf, app, skin, hints);
+    match menu {
+        Some(menu) => sidebar::draw(room, buf, app, menu, What::Sidebar),
+        None => {
+            let hints = !plan.has(What::Search) && !plan.has(What::Keys);
+            content::draw(room, buf, app, skin, hints);
+        }
     }
     if let Some(notice) = notice {
-        let style = app.config.theme.notice;
-        put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {notice} "), style);
+        // Esa fila queda fuera del fondo de la lista.
+        let theme = if skin.is_bare() { &app.config.theme } else { skin.theme(&app.config.theme) };
+        put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {notice} "), theme.notice);
     }
 }
 
@@ -381,8 +219,14 @@ fn split_y(area: Rect, height: u16) -> (Rect, Rect) {
 
 /// La barra para buscar: lo que se está escribiendo, y dónde va el cursor, o lo último que se ha buscado.
 /// Devuelve también la parte en la que se escribe; en el resto, un clic hace lo que dice.
-fn search_box(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, typing: Option<&Input>) -> (Rect, Option<Position>) {
-    let theme = &app.config.theme;
+fn search_box(
+    area: Rect,
+    buf: &mut Buffer,
+    app: &App,
+    skin: &Skin,
+    typing: Option<&Input>,
+) -> (Rect, Option<Position>) {
+    let theme = skin.theme(&app.config.theme);
     let key = |action| app.config.keys.label(action);
     let hint = if typing.is_some() {
         format!("{}: cerrar", key(Action::Back))
@@ -394,6 +238,9 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, typing: Optio
     app.touch(left, Hit::Do(Action::Search));
     app.touch(right, Hit::Do(Action::Help));
     let inner = skin.panel(left, buf, app, "Search", typing.is_some());
+    if inner.is_empty() {
+        return (left, None);
+    }
     let line = Rect { x: inner.x + 1, width: inner.width.saturating_sub(2), height: 1, ..inner };
     let cursor = typing.map(|input| field(line, buf, theme, input));
     let (text, style) = match (&app.view().content, typing) {
@@ -412,7 +259,7 @@ fn search_box(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, typing: Optio
 }
 
 /// Las teclas para empezar, en el borde de la lista, si no lo dice la barra fija.
-fn keys(area: Rect, buf: &mut Buffer, app: &App, title: u16) {
+fn keys(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, title: u16) {
     let key = |action| app.config.keys.label(action);
     let all = [(Action::Search, "buscar"), (Action::Command, "órdenes"), (Action::Help, "ayuda")];
     let known = all.iter().filter(|(action, _)| !key(*action).is_empty());
@@ -423,7 +270,7 @@ fn keys(area: Rect, buf: &mut Buffer, app: &App, title: u16) {
     let width = text.width() as u16;
     if area.width > title + width + 6 {
         let mut x = area.right() - width - 2;
-        put(buf, x, area.y, width, &text, app.config.theme.dim());
+        put(buf, x, area.y, width, &text, theme.dim());
         for (action, text) in parts {
             let width = text.width() as u16;
             app.touch(Rect { x: x + 1, width, height: 1, ..area }, Hit::Do(action));
@@ -446,24 +293,20 @@ fn field(area: Rect, buf: &mut Buffer, theme: &Theme, input: &Input) -> Position
 }
 
 /// Dibuja el marco de un panel, resaltado si está activo, y devuelve el interior.
-fn framed(area: Rect, buf: &mut Buffer, app: &App, borders: border::Set, title: &str, active: bool) -> Rect {
-    let theme = &app.config.theme;
+fn framed(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme, borders: border::Set, active: bool) -> Rect {
     let border = if active { theme.border_active.at(0.0) } else { theme.border };
     let block = Block::bordered().border_set(borders).border_style(border);
     let inner = block.inner(area);
     block.render(area, buf);
     if active && !theme.border_active.is_flat() {
-        around(area, buf, app);
-    }
-    if !title.is_empty() && area.width > 2 {
-        buf.set_stringn(area.x + 1, area.y, format!(" {title} "), area.width as usize - 2, theme.title(active));
+        around(area, buf, app, theme);
     }
     inner
 }
 
 /// Reparte el degradado del borde activo por el marco; si algo suena, da una vuelta cada pocos
 /// segundos.
-fn around(area: Rect, buf: &mut Buffer, app: &App) {
+fn around(area: Rect, buf: &mut Buffer, app: &App, theme: &Theme) {
     const SECONDS: usize = 6;
     let animations = &app.config.animations;
     let mut start = 0.0;
@@ -484,7 +327,7 @@ fn around(area: Rect, buf: &mut Buffer, app: &App) {
     let mut paint = |x, y, at: u16| {
         let place = f32::from(at) / length;
         let place = own.as_mut().map_or(place - start, |own| own(place));
-        let style = app.config.theme.border_active.around(place);
+        let style = theme.border_active.around(place);
         buf[(x, y)].set_style(style);
     };
     for i in 0..=width {
@@ -525,19 +368,19 @@ fn put(buf: &mut Buffer, x: u16, y: u16, width: u16, text: &str, style: Style) {
 }
 
 /// Dibuja una portada, o le deja el sitio si la terminal sabe pintarla.
-fn cover_at(area: Rect, buf: &mut Buffer, app: &App, picture: &Picture) {
-    picture.place(area, scene::ground(app), buf, &mut app.pictures.placed.borrow_mut());
+fn cover_at(area: Rect, buf: &mut Buffer, app: &App, picture: &Picture, ground: Color) {
+    picture.place(area, ground, buf, &mut app.pictures.placed.borrow_mut());
 }
 
 /// La portada de lo que suena, centrada en `room`. Devuelve dónde está.
-fn cover_in(room: Rect, buf: &mut Buffer, app: &App) -> Rect {
+fn cover_in(room: Rect, buf: &mut Buffer, app: &App, ground: Color) -> Rect {
     let Some(track) = app.player.track() else { return room };
     let (width, height) = app.cover_size(track, (room.width, room.height));
     let (x, y) = (room.x + (room.width - width) / 2, room.y + (room.height - height) / 2);
     let place = Rect { x, y, width, height };
     // Mientras llega, lo demás ya está en su sitio.
     if let Some(picture) = app.cover((width, height)) {
-        cover_at(place, buf, app, picture);
+        cover_at(place, buf, app, picture, ground);
     } else if app.pictures.no_cover.is_some() && height > 0 {
         put(buf, x + 1, y, width.saturating_sub(2), "Sin portada", app.config.theme.dim());
     }

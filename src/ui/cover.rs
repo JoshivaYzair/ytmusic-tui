@@ -5,7 +5,7 @@ use ratatui::layout::Rect;
 
 use super::content::wrap;
 use super::dialog::boxed;
-use super::{Hit, cover_in, put};
+use super::{Hit, cover_in, put, scene};
 use crate::app::App;
 use crate::keys::Action;
 
@@ -30,7 +30,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let room = (inner.width - if beside { TEXTS } else { 0 }, inner.height);
     // Con los textos al lado, pegada a la izquierda.
     let width = if beside { app.cover_size(track, room).0 } else { room.0 };
-    let place = cover_in(Rect { width, ..inner }, buf, app);
+    let place = cover_in(Rect { width, ..inner }, buf, app, scene::ground(app));
     if !beside {
         return;
     }

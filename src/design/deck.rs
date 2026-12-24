@@ -6,7 +6,7 @@ use std::path::Path;
 use toml::Value;
 use unicode_width::UnicodeWidthStr;
 
-use super::{Align, Ink, Size, ink, known, parts, text};
+use super::{Align, Ink, Size, Skin, ink, known, parts, text};
 use crate::command::fold;
 use crate::keys::Action;
 use crate::layout::Borders;
@@ -227,6 +227,15 @@ impl Deck {
     /// Las filas que ocupa.
     pub fn height(&self) -> u16 {
         self.lines.len() as u16 + if self.borders.is_some() { 2 } else { 0 }
+    }
+
+    /// El marco que lleva: el que se haya pedido para el reproductor o el suyo. El de siempre es `Some(None)`.
+    pub fn frame<'a>(&'a self, skin: &'a Skin) -> Option<Option<&'a Borders>> {
+        match &skin.borders {
+            Some(borders) if borders.name == "none" => None,
+            Some(borders) => Some(Some(borders)),
+            None => self.borders.as_ref().map(Option::as_ref),
+        }
     }
 
     /// Si enseña la portada.

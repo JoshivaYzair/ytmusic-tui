@@ -198,6 +198,17 @@ impl Theme {
         })
     }
 
+    /// El mismo con otros colores en algunas partes, tal como se escriben en `[theme]`.
+    pub fn with(&self, colors: &[(usize, String)]) -> Self {
+        let mut table = Table::new();
+        for (i, ((key, ..), now)) in PARTS.iter().zip(&self.values).enumerate() {
+            let text = colors.iter().rfind(|(part, _)| *part == i).map_or(now, |(_, color)| color);
+            let mut all: Vec<Value> = text.split(", ").map(Value::from).collect();
+            table.insert((*key).into(), if all.len() == 1 { all.remove(0) } else { Value::Array(all) });
+        }
+        Self::new(&table).map_or_else(|_| self.clone(), |theme| Self { name: self.name.clone(), ..theme })
+    }
+
     /// Una muestra de un color de `PARTS`, por su posición; de un degradado, el punto `place`.
     pub fn sample(&self, part: usize, place: f32) -> Style {
         self.samples[part].at(place)
@@ -244,6 +255,34 @@ fn strong(style: Style) -> Style {
     if matches!(style.fg, Some(Color::Rgb(..))) { style.add_modifier(Modifier::BOLD) } else { style }
 }
 
+/// Contraste entre dos colores según WCAG 2, de 1 a 21. `None` con los de la paleta de la terminal: no se sabe cuáles
+/// son.
+pub fn contrast(a: Color, b: Color) -> Option<f64> {
+    let light = |color| {
+        let Color::Rgb(r, g, b) = color else { return None };
+        let part = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        Some(0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b) + 0.05)
+    };
+    let (a, b) = (light(a)?, light(b)?);
+    Some(a.max(b) / a.min(b))
+}
+
+/// Blanco o negro: el que mejor se lee encima de un color exacto.
+pub fn over(ground: Color) -> Color {
+    const INKS: [Color; 2] = [Color::Rgb(0x10, 0x10, 0x10), Color::Rgb(0xff, 0xff, 0xff)];
+    if contrast(INKS[0], ground) > contrast(INKS[1], ground) { INKS[0] } else { INKS[1] }
+}
+
+/// Ese color o, si encima de `ground` no llega al contraste `least`, uno más cerca del blanco o del negro.
+pub fn readable(color: Color, ground: Color, least: f64) -> Color {
+    let way = Gradient(vec![Style::new().fg(color), Style::new().fg(over(ground))]);
+    let steps = (0..4_u8).filter_map(|step| way.at(f32::from(step) / 4.0).fg);
+    steps.into_iter().find(|color| contrast(*color, ground) >= Some(least)).unwrap_or(over(ground))
+}
+
 /// Un valor por cada parte, o el primer error.
 fn parts<T>(of: impl FnMut(usize) -> Result<T, String>) -> Result<[T; PARTS.len()], String> {
     let all: Vec<T> = (0..PARTS.len()).map(of).collect::<Result<_, _>>()?;
@@ -259,20 +298,6 @@ mod tests {
         Config::parse(&format!("[theme]\n{toml}")).unwrap().theme
     }
 
-    /// Contraste entre dos colores según WCAG 2: de 1 a 21.
-    fn contrast(a: Color, b: Color) -> f64 {
-        let light = |color| {
-            let Color::Rgb(r, g, b) = color else { panic!("{color:?} no es exacto") };
-            let part = |c: u8| {
-                let c = f64::from(c) / 255.0;
-                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * part(r) + 0.7152 * part(g) + 0.0722 * part(b) + 0.05
-        };
-        let (a, b) = (light(a), light(b));
-        a.max(b) / a.min(b)
-    }
-
     #[test]
     fn every_theme_can_be_read() {
         for (name, _) in BUILT_IN {
@@ -283,7 +308,7 @@ mod tests {
             let colors =
                 [("text", t.text, 7.0), ("dim", t.dim.fg.unwrap(), 3.0), ("accent", t.accent.fg.unwrap(), 4.5)];
             for (part, color, least) in colors {
-                let got = contrast(color, t.background);
+                let got = contrast(color, t.background).expect("son exactos");
                 assert!(got >= least, "{name}: {part} tiene {got:.2} y hace falta {least}");
             }
         }

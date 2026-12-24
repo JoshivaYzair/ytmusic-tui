@@ -38,7 +38,8 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | / | Buscar o escribir una orden |
 | : | Escribir una orden: ver [Buscar y dar órdenes](#buscar-y-dar-órdenes) |
 | Espacio, n, p | Pausa, siguiente, anterior |
-| ← → | Retroceder, avanzar |
+| ← → | Retroceder, avanzar; en un menú en una línea o en tarjetas, pasar de una a otra |
+| Mayús ← → | Retroceder, avanzar, en cualquier sitio |
 | + - | Volumen |
 | s, r, l | Aleatorio, repetir, me gusta |
 | a, c | Añadir a la cola, verla |
@@ -50,7 +51,7 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | , . | Atrasar y adelantar la letra, si no va a la par |
 | v | Mostrar u ocultar el visualizador |
 | t | Cambiar de tema |
-| o | Personalizar: colores, fondo, pantalla, reproductor, volumen, animaciones y ventana |
+| o | Personalizar: colores, fondo, pantalla, secciones, reproductor, volumen, animaciones y ventana |
 | ? / q | Ayuda / salir |
 
 Mientras el buscador está abierto, las letras son texto: Esc lo cierra y los atajos vuelven a funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
@@ -60,8 +61,8 @@ abierta también se pueden usar.
 que suena.
 
 También se puede usar el ratón: un clic abre una sección, elige una canción (y otro la pone), pulsa los botones
-del reproductor o va a un punto de la barra de progreso; el volumen se arrastra, y la rueda baja por la lista
-que tiene debajo. Nada lo necesita. Mientras está encendido, la terminal no selecciona texto si no mantienes
+del reproductor o va a un punto de la barra de progreso; el volumen se arrastra, la rueda baja por la lista que
+tiene debajo, y con el botón derecho se [cambia](#cada-sección) lo que hay debajo. Nada lo necesita. Mientras está encendido, la terminal no selecciona texto si no mantienes
 `Mayús`, y se pega con `Ctrl+V`. Se apaga en el menú, en «Ratón».
 
 ### Buscar y dar órdenes
@@ -125,6 +126,7 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/fuente Consolas 14` | Cambia el tipo de letra y su tamaño, en la ventana propia |
 | `/portada` | Enseña en grande la portada de lo que suena |
 | `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
+| `/seccion library` | Cambia una sección: dónde va, su forma, su fondo, su borde… |
 | `/poner layout.borders double` | Cambia cualquier opción de la configuración |
 | `/quitar` | Quita lo que está elegido en la lista |
 | `/renombrar` | Cambia el nombre de tu playlist |
@@ -262,16 +264,19 @@ accent = "#ff9e64"
 border_active = ["#ff5a50", "#fabd2f"]       # un degradado
 
 [layout]
-rows = ["player", "visualizer", "panels", "search"]
+top = ["player", "visualizer"]
 borders = "thick"
+
+[sections.library]
+shape = "nav"                                # en una línea, como un menú de navegación
 
 [animations]
 enabled = true
 ```
 
-Para compartirlo basta con pasar el archivo. En [ejemplos](ejemplos) hay tres para copiar a la carpeta
-`themes`: `atardecer`, con animaciones y otra disposición; `minimo`, sin bordes ni barra lateral, y
-`nocturno`, con un cielo que se mueve.
+Para compartirlo basta con pasar el archivo. En [ejemplos](ejemplos) hay cuatro para copiar a la carpeta
+`themes`: `atardecer`, con animaciones y otra disposición; `minimo`, sin bordes ni barra lateral;
+`nocturno`, con un cielo que se mueve, y `cabina`, con cada [sección](#cada-sección) a su manera.
 
 ![El tema atardecer](docs/atardecer.png)
 
@@ -285,6 +290,59 @@ Los temas con fondo propio piden a la terminal que pinte también su margen (OSC
 al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos. Si tiene una imagen de
 fondo, el margen se queda con ella: elige el color de fondo de la terminal en el menú, o la ventana propia.
 
+### Cada sección
+
+![Library en una línea con iconos, las canciones en tarjetas y cada cuadro con su fondo](docs/secciones.gif)
+
+Library, tus playlists, la lista de canciones, el reproductor, el visualizador, la portada, la letra, la cola, el
+nombre de lo que suena, la barra para buscar, las teclas y un texto tuyo se cambian por separado. En el menú, en
+«Secciones», `←` y `→` mueven la elegida: arriba, a la izquierda, a la derecha, abajo o que no se vea. Con `Enter`, o
+con un clic derecho encima de ella, se abre su cuadro, que se aparta para que se vea cómo va quedando:
+
+- **Forma.** Library puede ser una lista, ir en una línea como un menú de navegación, en botones o solo con iconos.
+  Las canciones, en una tabla, en dos líneas o en tarjetas con su miniatura. La cola, en una lista o en una fila; la
+  letra, entera o solo la línea que suena; la portada, sola o con el título. El reproductor y el visualizador tienen
+  sus propios [diseños](#la-pantalla-y-el-reproductor).
+- **Iconos.** Símbolos que tiene cualquier tipo de letra, emojis o los de [Nerd Fonts](https://www.nerdfonts.com).
+- **Fondo, borde, título y colores**, también el del borde, el del título y el de la fila elegida, el sitio del título,
+  el margen y el tamaño. Si solo eliges el fondo, las letras se aclaran u oscurecen lo justo para que se lean encima.
+- **Entradas de Library.** Cuáles se ven, en qué orden, cómo se llama cada una y su icono, que puede ser cualquier
+  símbolo o emoji.
+
+`Supr` deja una fila como venía, y «Dejarla como venía», la sección entera. Todo queda en `config.toml`, con una tabla
+para cada una, y también puede ir en un tema:
+
+```toml
+[layout]                       # los cuatro lados de la lista; lo que no esté en ninguno no se ve
+top = ["library"]
+left = ["playlists", "cover"]
+right = ["queue"]
+bottom = ["player"]
+
+[sections.library]
+shape = "nav"
+icons = "simple"
+background = "#1a1b26"
+
+[sections.list]
+shape = "cards"
+
+[sections.queue]
+title = "♫ {}"                 # {} es el título de siempre
+borders = "double"
+border_color = "accent"
+
+[names]
+liked = "Favoritas"
+
+[icons]
+liked = "💜"
+```
+
+En una línea o en tarjetas, las cuatro flechas van de una cosa a otra; para avanzar en la canción sin salir de ahí,
+`Mayús` y la flecha. En una pantalla dibujada, el sitio lo dice su plano, y lo demás se cambia igual. Donde una sección
+no cabe se queda sin dibujar, y el menú lo dice.
+
 ### La pantalla y el reproductor
 
 ![Elegir un reproductor y una pantalla, usar los botones y dibujar un reproductor propio](docs/disenos.gif)
@@ -294,8 +352,8 @@ estos reproductores: tarjeta, con botones, centrado, casete, fino y con la letra
 
 ![Los reproductores que vienen incluidos](docs/reproductores.png)
 
-Y estas pantallas: dos columnas, tres columnas, portada grande, mínima y con la letra. Cada una propone un reproductor, que
-luego se puede cambiar por otro.
+Y estas pantallas: dos columnas, tres columnas, portada grande, mínima, con la letra y con el menú arriba. Cada una
+propone un reproductor, que luego se puede cambiar por otro.
 
 ![Las pantallas que vienen incluidas](docs/pantallas.png)
 
@@ -337,10 +395,9 @@ error, dice en qué línea y se ve el de siempre hasta que se arregla; donde un 
 
 ### Disposición y símbolos
 
-Sin hacer un plano, la pantalla de siempre también se ordena en `[layout]`: `rows` es lo que hay de arriba abajo
-y `panels`, de izquierda a derecha; lo que se quita no se ve. También el ancho de la barra lateral, las columnas
-de las listas y su orden, y los bordes, que admiten ocho caracteres cualesquiera. En `[symbols]`, los de los
-botones, la barra de progreso y el corazón.
+En `[layout]` están también el ancho de las columnas de los lados, las columnas de las listas y su orden, y los
+bordes de todo lo que no tenga los suyos, que admiten ocho caracteres cualesquiera. `rows` y `panels`, de versiones
+anteriores, siguen valiendo. En `[symbols]`, los de los botones, la barra de progreso y el corazón.
 
 ### Volumen y visualizador
 
@@ -539,17 +596,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | 0.15.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 21,3 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | 25,6 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | 1,5 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | 4,1 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | 453 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | 4103 / 4011 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | 0.14.0 | 0.15.0 | 0.16.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 21,3 MB | 21,3 MB | 21,6 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | 25,7 MB | 25,6 MB | 26,0 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | 1,4 % | 1,5 % | 1,4 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | 3,5 ms | 4,1 ms | 3,6 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | 420 ms | 453 ms | 443 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | 4059 / 3970 KB | 4103 / 4011 KB | 4315 / 4216 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -637,6 +694,17 @@ Las diferencias de una décima son del propio medidor: seguir la letra no se not
 Con la 0.15.0, resaltar cada palabra gasta un 1,5 % de un núcleo en vez del 1,4 % de la línea entera, y en pausa, un
 0,00 %. Si para encontrar los tiempos de las palabras hay que mirar veinte letras, la RAM sube unos 2 MB, a 30,9 MB
 con la letra en grande y su portada.
+
+Con la 0.16.0, lo que gastan las secciones a tu manera mientras suena algo, con portadas nítidas:
+
+| | CPU de un núcleo | RAM |
+|---|---:|---:|
+| Como viene | 1,4 % | 26,0 MB |
+| Library en una línea y las canciones en tarjetas | 1,4 % | 26,8 MB |
+| La pantalla «con el menú arriba» | 1,5 % | 27,6 MB |
+| El tema de ejemplo «cabina» | 1,3 % | 27,7 MB |
+| Seis secciones con su fondo y su borde | 1,5 % | 26,0 MB |
+| En pausa, con cualquiera de ellas | 0,00 % | |
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

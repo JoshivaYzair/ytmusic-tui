@@ -10,7 +10,9 @@ mod orders;
 mod palette;
 mod pictures;
 mod scene;
+mod sides;
 mod studio;
+mod tailor;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -20,17 +22,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 
 use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::config::{Config, Setting};
 use crate::design::map::What;
 use crate::keys::{Action, typed};
-use crate::layout::Row;
 use crate::library::Library;
 use crate::model::{Collection, CollectionKind, Item, Menu, Track};
 use crate::player::Player;
+use crate::sections;
 use crate::spectrum::Spectrum;
 use crate::ui::Stage;
 use crate::window::Place;
@@ -49,6 +51,7 @@ pub use pictures::Pictures;
 use scene::Backdrop;
 pub use scene::Moving;
 pub use studio::{Row as ArtRow, Sample, Studio};
+pub use tailor::Trait;
 
 const MAX_DEPTH: usize = 16;
 /// Letras que admite un cuadro de texto, y el que pide un archivo.
@@ -73,16 +76,17 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [(Section, &'static str); 9] = [
-        (Section::Home, "Home"),
-        (Section::Search, "Search"),
-        (Section::Explore, "Explore"),
-        (Section::Library, "Your Library"),
-        (Section::Liked, "Liked Songs"),
-        (Section::Recent, "Recently Played"),
-        (Section::Playlists, "Playlists"),
-        (Section::Albums, "Albums"),
-        (Section::Artists, "Artists"),
+    /// En el orden de `sections::ENTRIES`, que tiene sus nombres.
+    pub const ALL: [Section; sections::OWN] = [
+        Section::Home,
+        Section::Search,
+        Section::Explore,
+        Section::Library,
+        Section::Liked,
+        Section::Recent,
+        Section::Playlists,
+        Section::Albums,
+        Section::Artists,
     ];
 }
 
@@ -172,7 +176,9 @@ pub enum Content {
 /// Lo que muestra el panel central. Abrir algo apila una vista; volver la quita.
 #[derive(Debug)]
 pub struct View {
-    pub title: Box<str>,
+    title: Box<str>,
+    /// La sección que es, que se llama como diga la configuración.
+    pub section: Option<Section>,
     pub content: Content,
     pub selected: usize,
     /// Primera fila visible. La ajusta el dibujo, que es quien sabe cuántas caben.
@@ -181,7 +187,11 @@ pub struct View {
 
 impl View {
     fn new(title: &str, content: Content) -> Self {
-        Self { title: title.into(), content, selected: 0, offset: Cell::new(0) }
+        Self { title: title.into(), section: None, content, selected: 0, offset: Cell::new(0) }
+    }
+
+    fn of(section: Section, content: Content) -> Self {
+        Self { section: Some(section), ..Self::new("", content) }
     }
 
     /// La lista de red que se está viendo, si es de red.
@@ -250,6 +260,10 @@ pub enum Dialog {
     Connect(Connect),
     /// El menú de personalizar, con la fila elegida.
     Look { look: Look, offset: Cell<usize> },
+    /// Una sección de la pantalla.
+    Section { what: What, selected: usize, offset: Cell<usize> },
+    /// Las entradas de Library.
+    Entries { selected: usize, offset: Cell<usize> },
     /// Elegir la imagen de fondo.
     Gallery { selected: usize, offset: Cell<usize> },
     /// El taller de las animaciones.
@@ -284,6 +298,11 @@ pub enum Naming {
     Color(usize),
     /// Lo que vale una fila del menú de personalizar.
     Value(Look),
+    /// Lo mismo de una sección.
+    Trait(What, Trait),
+    /// El nombre de una entrada de Library, y su icono.
+    Entry(usize),
+    Icon(usize),
     /// Una animación, y el momento que se tenía elegido.
     Art(art::Kind, Option<Moment>),
 }
@@ -365,8 +384,14 @@ pub struct App {
     pub config: Config,
     pub player: Player,
     pub focus: Focus,
-    /// Fila seleccionada en la barra lateral: las secciones y, después, las playlists propias.
+    /// Entrada seleccionada del menú: las secciones y, después, las playlists propias.
     pub side: usize,
+    /// Si se ven las secciones y las playlists, y si van una al lado de otra; lo dice el dibujo.
+    pub menus: Cell<(Option<bool>, Option<bool>)>,
+    /// Dónde está cada sección de la pantalla; lo dice el dibujo.
+    pub spots: RefCell<Vec<(What, Rect)>>,
+    /// Las tarjetas que caben a lo ancho, o 0 si la lista no va en tarjetas; lo mismo.
+    pub across: Cell<usize>,
     pub side_offset: Cell<usize>,
     /// Lo mismo para el cuadro de las playlists.
     pub lists_offset: Cell<usize>,
@@ -463,6 +488,9 @@ impl App {
             config,
             focus: Focus::Sidebar,
             side: 0,
+            menus: Cell::new((Some(false), Some(false))),
+            spots: RefCell::default(),
+            across: Cell::new(0),
             side_offset: Cell::new(0),
             lists_offset: Cell::new(0),
             typed: Vec::new(),
@@ -495,6 +523,7 @@ impl App {
         app.set_designs(false);
         app.set_ears();
         app.open_section(Section::Home, Instant::now());
+        app.settle_side();
         app
     }
 
@@ -504,6 +533,12 @@ impl App {
 
     fn view_mut(&mut self) -> &mut View {
         self.views.last_mut().expect("siempre hay una vista")
+    }
+
+    /// Cómo se llama lo que se está viendo.
+    pub fn title(&self) -> &str {
+        let view = self.view();
+        view.section.map_or(&view.title, |section| self.config.sections.name(section as usize))
     }
 
     pub fn len(&self) -> usize {
@@ -521,7 +556,9 @@ impl App {
         let changed = if let Some(dialog) = self.dialog.take() {
             self.dialog_key(dialog, ev, action, now)
         } else {
-            action.is_some_and(|a| self.act(a, now))
+            // Con mayúsculas, las flechas siempre son para avanzar y retroceder en la canción.
+            let glides = !ev.modifiers.contains(KeyModifiers::SHIFT);
+            action.is_some_and(|a| self.glide(a).filter(|_| glides).unwrap_or_else(|| self.act(a, now)))
         };
         // Lo que se enseña en el taller también puede querer oír la música.
         self.set_ears();
@@ -558,6 +595,8 @@ impl App {
                         Naming::Color(part) => self.open_colors(*part),
                         Naming::Value(Look::Background) => self.open_gallery(),
                         Naming::Value(look) => self.open_look(*look),
+                        Naming::Trait(what, part) => self.open_section_look(*what, *part),
+                        Naming::Entry(entry) | Naming::Icon(entry) => self.open_entries(*entry),
                         Naming::Art(kind, moment) => self.open_studio(*kind, *moment, None),
                         _ => {}
                     }
@@ -602,6 +641,16 @@ impl App {
                 // Otro grupo empieza por arriba.
                 if look.place().0 != before {
                     dialog = Dialog::Look { look: *look, offset: Cell::new(0) };
+                }
+            }
+            Dialog::Section { what, selected, .. } => {
+                if !self.section_key(what, selected, ev, action) {
+                    return true;
+                }
+            }
+            Dialog::Entries { selected, .. } => {
+                if !self.entries_key(selected, ev, action) {
+                    return true;
                 }
             }
             Dialog::Gallery { selected, .. } => {
@@ -789,9 +838,7 @@ impl App {
         self.configure(&Setting::new("visualizer", "enabled", on.to_string()));
         let state = match (on, self.room.get()) {
             (false, _) => "no",
-            (true, 0) if !self.has_piece(What::Visualizer, Row::Visualizer) => {
-                "sí, pero tu disposición de la pantalla no lo incluye"
-            }
+            (true, 0) if !self.has_piece(What::Visualizer) => "sí, pero tu disposición de la pantalla no lo incluye",
             (true, 0) => "sí, pero hace falta una ventana más alta para verlo",
             (true, _) => "sí",
         };
@@ -843,13 +890,14 @@ impl App {
             _ => ("", 0),
         };
         Shown {
-            view: hash(&|h| (self.views.len(), &view.title, query).hash(h)),
+            view: hash(&|h| (self.views.len(), self.title(), query).hash(h)),
             tab,
             loading: self.is_empty() && view.list().is_some_and(|l| matches!(l.load, Load::Loading(_))),
             dialog: hash(&|h| {
                 self.dialog.as_ref().map(std::mem::discriminant).hash(h);
                 match &self.dialog {
                     Some(Dialog::Look { look, .. }) => look.place().0.hash(h),
+                    Some(Dialog::Section { what, .. }) => what.key().hash(h),
                     Some(Dialog::Studio(studio)) => studio.kind.folder().hash(h),
                     _ => {}
                 }
@@ -897,8 +945,11 @@ impl App {
     fn step(&mut self, to: impl Fn(usize, usize, usize) -> usize) -> bool {
         let page = self.page.get().max(1);
         if self.focus == Focus::Sidebar {
-            let len = Section::ALL.len() + self.library.playlists().len();
-            let new = to(self.side, page, len).min(len - 1);
+            let sides = self.sides();
+            let Some(last) = sides.len().checked_sub(1) else { return false };
+            // La que se está viendo puede no tener sitio en el menú.
+            let at = sides.iter().position(|side| *side == self.side);
+            let new = sides[at.map_or(0, |at| to(at, page, sides.len()).min(last))];
             return std::mem::replace(&mut self.side, new) != new;
         }
         let len = self.len();
@@ -990,7 +1041,7 @@ impl App {
                     self.views.clear();
                     self.open_own(id);
                 }
-                None => self.open_section(Section::ALL[self.side].0, now),
+                None => self.open_section(Section::ALL[self.side.min(sections::OWN - 1)], now),
             }
             return;
         }
@@ -1072,23 +1123,18 @@ impl App {
                     self.show_search("", 0);
                 }
                 self.views.truncate(1);
-                self.side = 1;
+                self.side = Section::Search as usize;
                 self.focus = Focus::Content;
                 self.open_palette("", now);
                 return;
             }
         };
-        let (index, title) = Section::ALL
-            .iter()
-            .enumerate()
-            .find_map(|(i, (s, name))| (*s == section).then_some((i, *name)))
-            .expect("todas las secciones están en ALL");
         // La primera vez, al arrancar, el foco se queda en la barra lateral.
         let focus = if self.views.is_empty() { Focus::Sidebar } else { Focus::Content };
         self.views.clear();
-        self.views.push(View::new(title, content));
+        self.views.push(View::of(section, content));
         self.view_mut().skip_headings(true);
-        self.side = index;
+        self.side = section as usize;
         self.focus = focus;
         self.load();
     }
@@ -1151,7 +1197,7 @@ impl App {
             view.clamp();
         }
         self.views = views;
-        self.side = self.side.min(Section::ALL.len() + self.library.playlists().len() - 1);
+        self.side = self.side.min(sections::OWN + self.library.playlists().len() - 1);
         if self.views.is_empty() {
             self.open_section(Section::Playlists, Instant::now());
         }
@@ -1180,12 +1226,13 @@ impl App {
     fn show_search(&mut self, query: &str, tab: usize) {
         let lists = Filter::ALL.map(|filter| List::new(Request::Search { query: query.into(), filter }));
         self.views.clear();
-        self.views.push(View::new("Search", Content::Search { query: query.into(), tab, lists: Box::new(lists) }));
+        self.views
+            .push(View::of(Section::Search, Content::Search { query: query.into(), tab, lists: Box::new(lists) }));
     }
 
     fn search(&mut self, query: &str, tab: usize) {
         self.show_search(query, tab);
-        self.side = 1;
+        self.side = Section::Search as usize;
         self.focus = Focus::Content;
         // Cada categoría es una petición: las demás se piden al abrir su pestaña.
         self.load();
@@ -1290,7 +1337,7 @@ impl App {
 
     /// La playlist propia seleccionada en la barra lateral.
     pub fn side_playlist(&self) -> Option<u32> {
-        let at = self.side.checked_sub(Section::ALL.len())?;
+        let at = self.side.checked_sub(sections::OWN)?;
         self.library.playlists().get(at).map(|p| p.id)
     }
 
@@ -1442,6 +1489,9 @@ impl App {
             Naming::Rename(playlist) => Input::new(&self.playlist_name(playlist)),
             Naming::Color(part) => Input::new(&self.config.theme.values[*part]),
             Naming::Value(look) => Input::new(&self.written(*look)),
+            Naming::Trait(what, part) => Input::new(&self.written_trait(*what, *part)),
+            Naming::Entry(entry) => Input::new(self.config.sections.name(*entry)),
+            Naming::Icon(entry) => Input::new(self.config.sections.own_icon(*entry)),
             _ => Input::default(),
         };
         self.dialog = Some(Dialog::Name { input, what, track });
@@ -1456,6 +1506,16 @@ impl App {
             Naming::Color(part) => {
                 self.paint(*part, name)?;
                 self.open_colors(*part);
+                return Ok(());
+            }
+            Naming::Trait(what, part) => {
+                self.write_trait(*what, *part, name)?;
+                self.open_section_look(*what, *part);
+                return Ok(());
+            }
+            Naming::Entry(entry) | Naming::Icon(entry) => {
+                self.write_entry(*entry, matches!(what, Naming::Icon(_)), name)?;
+                self.open_entries(*entry);
                 return Ok(());
             }
             Naming::Value(look) => {
@@ -1473,7 +1533,6 @@ impl App {
             return Err("Escribe un nombre para la playlist".into());
         }
         let rename = match what {
-            Naming::New | Naming::Theme | Naming::Color(_) | Naming::Value(_) | Naming::Art(..) => None,
             Naming::Rename(Playlist::Pc(id)) => Some(*id),
             Naming::NewInAccount => {
                 self.ask(Change::Create { name: name.into(), track: track.cloned() });
@@ -1483,6 +1542,7 @@ impl App {
                 self.ask(Change::Rename { playlist: c.clone(), name: name.into() });
                 return Ok(());
             }
+            _ => None,
         };
         if self.library.playlists().iter().any(|p| &*p.name == name && Some(p.id) != rename) {
             return Err(format!("Ya tienes una playlist que se llama {name}"));

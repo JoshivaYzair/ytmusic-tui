@@ -1,60 +1,44 @@
-//! Cómo se viste un panel: con el marco de siempre o como diga la pantalla de la persona.
+//! Cómo se viste un panel: con el marco y los colores de siempre o con los suyos.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
+use unicode_width::UnicodeWidthStr;
 
-use super::{fill, framed, put, split_y};
+use super::{fill, framed, put, scene, split_y};
 use crate::app::App;
-use crate::design::Ink;
-use crate::design::map::Slot;
-use crate::layout::Borders;
+use crate::design::Skin;
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Skin<'a> {
-    borders: Option<&'a Borders>,
-    title: Option<&'a str>,
-    background: Option<Ink>,
-}
-
-impl<'a> Skin<'a> {
-    pub fn of(slot: Option<&'a Slot>) -> Self {
-        let Some(slot) = slot else { return Self::default() };
-        Self { borders: slot.borders.as_ref(), title: slot.title.as_deref(), background: slot.background }
-    }
-
-    /// El mismo para un segundo cuadro, que lleva su propio título.
-    pub fn untitled(self) -> Self {
-        Self { title: None, ..self }
-    }
-
-    pub fn is_bare(self) -> bool {
-        self.borders.is_some_and(|borders| borders.name == "none")
-    }
-
-    /// El título que se verá, si el panel propone `title`.
-    pub fn title<'b>(self, title: &'b str) -> &'b str
-    where
-        'a: 'b,
-    {
-        self.title.unwrap_or(title)
+impl Skin {
+    /// El color que queda detrás de lo que dibuja.
+    pub fn ground(&self, app: &App) -> Color {
+        if self.has_background { self.theme(&app.config.theme).background } else { scene::ground(app) }
     }
 
     /// Dibuja el panel, resaltado si está activo, y devuelve el interior.
-    pub fn panel(self, area: Rect, buf: &mut Buffer, app: &App, title: &str, active: bool) -> Rect {
-        let theme = &app.config.theme;
-        if let Some(back) = self.background {
-            fill(area, buf, Style::new().fg(theme.text).bg(back.color(theme)));
+    pub fn panel(&self, area: Rect, buf: &mut Buffer, app: &App, title: &str, active: bool) -> Rect {
+        let theme = self.theme(&app.config.theme);
+        if self.has_background {
+            fill(area, buf, Style::new().fg(theme.text).bg(theme.background));
         }
         let title = self.title(title);
+        let mut inner = area;
         if !self.is_bare() {
-            let borders = self.borders.unwrap_or(&app.config.layout.borders).set();
-            return framed(area, buf, app, borders, title, active);
+            let borders = self.borders.as_ref().unwrap_or(&app.config.layout.borders).set();
+            inner = framed(area, buf, app, theme, borders, active);
+            if !title.is_empty() && area.width > 2 {
+                let title = format!(" {title} ");
+                let free = (area.width - 2).saturating_sub(title.width() as u16);
+                let x = area.x + 1 + self.title_align.before(free);
+                buf.set_stringn(x, area.y, title, usize::from(area.right() - 1 - x), theme.title(active));
+            }
+        } else if !title.is_empty() && area.height > 1 {
+            let width = area.width.saturating_sub(2);
+            let used = (title.width() as u16).min(width);
+            put(buf, area.x + 1 + self.title_align.before(width - used), area.y, used, &title, theme.title(active));
+            inner = split_y(area, 1).1;
         }
-        if title.is_empty() || area.height < 2 {
-            return area;
-        }
-        put(buf, area.x + 1, area.y, area.width.saturating_sub(2), title, theme.title(active));
-        split_y(area, 1).1
+        let padding = self.padding.min(inner.width.saturating_sub(1) / 2);
+        Rect { x: inner.x + padding, width: inner.width - 2 * padding, ..inner }
     }
 }

@@ -12,8 +12,10 @@ progress = ["#ff5a50", "#fabd2f"]
 visualizer = ["#c678dd", "#ff5a50", "#fabd2f"]
 
 [layout]
-rows = ["player", "visualizer", "panels", "search"]
-panels = ["content", "sidebar"]
+top = ["player", "visualizer"]
+left = []
+right = ["library", "playlists", "cover"]
+bottom = ["search"]
 borders = "thick"
 
 [symbols]

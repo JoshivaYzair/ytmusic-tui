@@ -1,0 +1,53 @@
+# Cópialo en la carpeta "themes", junto a config.toml, y elígelo con t.
+# Library arriba en una línea, las canciones en tarjetas y, a la derecha, lo que suena.
+
+[theme]
+base = "tokyo-night"
+
+[layout]
+top = ["text", "library"]
+left = []
+right = ["cover", "queue"]
+bottom = ["lyrics", "player"]
+player = "slim"
+sidebar_width = 34
+
+[sections.text]
+text = "·:*¨ ♪ ¨*:·   M I   C A B I N A   ·:*¨ ♫ ¨*:·"
+align = "center"
+color = "#ff79c6"
+
+[sections.library]
+shape = "nav"
+icons = "simple"
+align = "center"
+borders = "none"
+background = "#24283b"
+
+[sections.list]
+shape = "cards"
+icons = "simple"
+border_color = "#3d59a1"
+
+[sections.cover]
+shape = "below"
+borders = "double"
+border_color = "#ff79c6"
+
+[sections.queue]
+shape = "two"
+title = "Después"
+title_align = "center"
+background = "#24283b"
+borders = "none"
+
+[sections.lyrics]
+shape = "line"
+borders = "none"
+title = ""
+
+[names]
+liked = "Favoritas"
+
+[icons]
+liked = "★"

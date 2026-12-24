@@ -17,7 +17,8 @@ player = "card"           # el reproductor que se pone al elegirla
 # De cada pieza se puede decir lo que mide, en letras o en parte de la pantalla, y cómo es:
 s = { width = 24 }
 i = { width = 30, height = 15 }
-# l = { title = "Mi música", background = "#1e1e2e" }
+# s = { shape = "buttons", icons = "simple" }      # el menú en botones; o "nav", "icons"
+# l = { shape = "cards", title = "Mi música", background = "#1e1e2e" }
 # x = { text = "MI RADIO", color = "accent", align = "center" }
 ===
 sslllliii

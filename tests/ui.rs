@@ -27,6 +27,8 @@ use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 mod designs;
 #[path = "ui/lyrics.rs"]
 mod lyrics;
+#[path = "ui/sections.rs"]
+mod sections;
 
 fn song(title: &str, secs: u64) -> Item {
     Item::Track(Arc::new(Track {

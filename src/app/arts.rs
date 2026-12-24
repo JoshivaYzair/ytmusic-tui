@@ -3,8 +3,8 @@
 use super::*;
 use crate::art::{Art, Border, Kind, Now, known};
 use crate::design::deck::Field;
-use crate::design::{Deck, Map};
-use crate::layout::{Decks, Listed, Pick, Row, Screens, Transition};
+use crate::design::{Deck, Map, Skin};
+use crate::layout::{Decks, Listed, Pick, Screens, Transition};
 use crate::spectrum::Spectrum;
 
 /// Las barras que se escuchan cuando no hay ningún visualizador a la vista.
@@ -22,6 +22,9 @@ pub struct Arts {
     /// se leen de ningún archivo.
     deck: (String, Option<Arc<Deck>>),
     map: (String, Option<Arc<Map>>),
+    /// Cómo se viste cada sección, y cada pieza de la pantalla dibujada.
+    pub(super) skins: Vec<Skin>,
+    pub(super) map_skins: Vec<Vec<Skin>>,
 }
 
 impl App {
@@ -40,9 +43,9 @@ impl App {
         self.arts.map.1.as_deref()
     }
 
-    /// Si la pantalla tiene sitio para una pieza, que en la de siempre es `row`.
-    pub(super) fn has_piece(&self, what: What, row: Row) -> bool {
-        self.map().map_or(self.config.layout.rows.contains(&row), |map| map.has(what))
+    /// Si la pantalla tiene sitio para una sección.
+    pub(super) fn has_piece(&self, what: What) -> bool {
+        self.map().map_or_else(|| self.config.layout.find(what).is_some(), |map| map.has(what))
     }
 
     /// Lee el reproductor y la pantalla que dice la configuración, si han cambiado, o siempre si `again`.
@@ -71,6 +74,7 @@ impl App {
         if problem.is_some() {
             self.notice = problem;
         }
+        self.set_skins();
         changed
     }
 

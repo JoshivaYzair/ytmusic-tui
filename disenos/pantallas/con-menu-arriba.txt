@@ -1,0 +1,11 @@
+# El menú en una línea, como en una página web, y las canciones en tarjetas con su miniatura.
+player = "slim"
+
+s = { shape = "nav", icons = "simple", align = "center" }
+l = { shape = "cards" }
+===
+ssssssssss
+llllllllll
+llllllllll
+llllllllll
+rrrrrrrrrr

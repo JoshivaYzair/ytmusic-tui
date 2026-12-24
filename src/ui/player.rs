@@ -5,12 +5,12 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
-use super::skin::Skin;
 use super::{Hit, fill, loading, put, volume};
 use crate::app::App;
-use crate::design::Ink;
+use crate::design::{Align, Ink, Skin};
 use crate::keys::Action;
 use crate::model::clock;
+use crate::theme::Theme;
 
 /// El símbolo y el nombre de lo que está haciendo el reproductor.
 pub fn state(app: &App) -> (&str, &'static str) {
@@ -30,8 +30,8 @@ pub fn state(app: &App) -> (&str, &'static str) {
 }
 
 /// El reproductor en un cuadro.
-pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
-    let theme = &app.config.theme;
+pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant, skin: &Skin) {
+    let theme = skin.theme(&app.config.theme);
     let player = &app.player;
     let (icon, state) = state(app);
     let shuffle = if player.queue.is_shuffled() { "sí" } else { "no" };
@@ -47,21 +47,26 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
     if !drawn {
         title.push_str(&format!(" V:{}%", player.volume));
     }
-    let inner = Skin::default().panel(area, buf, app, &title, player.is_playing());
-    // Lo que dice el borde también se puede pulsar.
-    let mut x = area.x + 2;
-    for (part, action) in title.split(['│']).zip([Action::PlayPause, Action::Shuffle, Action::Repeat]) {
+    let inner = skin.panel(area, buf, app, &title, player.is_playing());
+    // Lo que dice el borde también se puede pulsar, si es lo de siempre y está donde siempre.
+    let as_usual = skin.title(&title) == title && skin.title_align == Align::Left;
+    let mut x = area.x + if skin.is_bare() { 1 } else { 2 };
+    let actions = [Action::PlayPause, Action::Shuffle, Action::Repeat].into_iter().filter(|_| as_usual);
+    for (part, action) in title.split(['│']).zip(actions) {
         let width = part.width() as u16;
         app.touch(Rect { x, y: area.y, width, height: 1 }.intersection(area), Hit::Do(action));
         x += width + 1;
     }
-    if drawn {
+    // A la derecha va el volumen, salvo que ahí esté el título.
+    if drawn && skin.title_align == Align::Left && !skin.title(&title).is_empty() {
         let at = Rect { x: area.right() - meter - 1, width: meter, height: 1, ..area };
-        fill(at, buf, theme.text());
-        let line = volume::draw(buf, app, (at.x + 1, at.y));
+        fill(at, buf, theme.text().bg(skin.ground(app)));
+        let line = volume::draw(buf, (app, theme), (at.x + 1, at.y));
         app.touch(line, Hit::Volume);
     }
-    let (x, width) = (inner.x + 1, inner.width - 2);
+    let (x, width) = (inner.x + 1, inner.width.saturating_sub(2));
+    // En un sitio más alto, en medio.
+    let inner = Rect { y: inner.y + inner.height.saturating_sub(3) / 2, ..inner };
 
     let Some(track) = player.track() else {
         put(buf, x, inner.y, width, "Nada en reproducción", theme.dim());
@@ -75,13 +80,20 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
         None => format!("{} · {}", track.artist, track.album),
     };
     put(buf, x, inner.y + 1, width, &by, theme.text());
-    progress(buf, app, now, (x, inner.y + 2, width));
+    if inner.height > 2 {
+        progress(buf, (app, theme), now, (x, inner.y + 2, width));
+    }
 }
 
 /// El reproductor en una línea: la canción a la izquierda y la barra a la derecha.
-pub fn line(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
-    let theme = &app.config.theme;
-    let (x, y, width) = (area.x + 1, area.y, area.width - 2);
+pub fn line(area: Rect, buf: &mut Buffer, app: &App, now: Instant, skin: &Skin) {
+    let theme = skin.theme(&app.config.theme);
+    // Sin pedirlo, no lleva marco.
+    let area = skin.or_bare().panel(area, buf, app, "", app.player.is_playing());
+    if area.is_empty() {
+        return;
+    }
+    let (x, y, width) = (area.x + 1, area.y + (area.height - 1) / 2, area.width.saturating_sub(2));
     let (icon, _) = state(app);
     put(buf, x, y, 2, icon, theme.accent());
     app.touch(Rect { x, y, width: 2, height: 1 }, Hit::Do(Action::PlayPause));
@@ -105,7 +117,7 @@ pub fn line(area: Rect, buf: &mut Buffer, app: &App, now: Instant) {
     if text - used > 6 {
         put(buf, x + used, y, text - used, &format!(" · {}", track.artist), theme.dim());
     }
-    progress(buf, app, now, (x + text + 2, y, bar));
+    progress(buf, (app, theme), now, (x + text + 2, y, bar));
 }
 
 pub fn heart(app: &App) -> String {
@@ -139,8 +151,7 @@ pub fn sliding<'a>(app: &App, text: &'a str, width: u16) -> Cow<'a, str> {
 }
 
 /// El tiempo, la barra y la duración.
-fn progress(buf: &mut Buffer, app: &App, now: Instant, (x, y, width): (u16, u16, u16)) {
-    let theme = &app.config.theme;
+fn progress(buf: &mut Buffer, (app, theme): (&App, &Theme), now: Instant, (x, y, width): (u16, u16, u16)) {
     let at = app.player.position(now);
     let length = app.player.length();
     let (elapsed, total) = (clock(at), length.map_or("?:??".into(), clock));
@@ -150,13 +161,12 @@ fn progress(buf: &mut Buffer, app: &App, now: Instant, (x, y, width): (u16, u16,
     put(buf, x + width - total.len() as u16, y, side, &total, theme.dim());
     let done = length.map_or(0.0, |d| at.as_secs_f32() / d.as_secs_f32().max(f32::MIN_POSITIVE));
     let place = Rect { x: x + side + 1, y, width: width.saturating_sub(2 * side + 2), height: 1 };
-    bar(place, buf, app, done, None);
+    bar(place, buf, (app, theme), done, None);
     app.touch(place, Hit::Progress);
 }
 
 /// La barra, con `done` de 0 a 1, en el color del tema o en otro.
-pub fn bar(area: Rect, buf: &mut Buffer, app: &App, done: f32, ink: Option<Ink>) {
-    let theme = &app.config.theme;
+pub fn bar(area: Rect, buf: &mut Buffer, (app, theme): (&App, &Theme), done: f32, ink: Option<Ink>) {
     let symbols = &app.config.symbols;
     let done = (done.clamp(0.0, 1.0) * f32::from(area.width)) as u16;
     let head = done.min(area.width.saturating_sub(1));

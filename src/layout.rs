@@ -7,35 +7,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::art::{self, Border};
 use crate::design::Align;
+use crate::design::map::What;
 use crate::scene;
-
-/// Las piezas de la pantalla, de arriba abajo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Row {
-    Search,
-    Panels,
-    Visualizer,
-    Player,
-}
-
-impl Row {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Search => "search",
-            Self::Panels => "panels",
-            Self::Visualizer => "visualizer",
-            Self::Player => "player",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Panel {
-    Sidebar,
-    Content,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -50,11 +23,14 @@ pub enum Column {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
-    pub rows: Vec<Row>,
-    pub panels: Vec<Panel>,
-    /// En celdas; con 0 depende del ancho de la ventana.
+    /// Las secciones de cada lado de la lista, de arriba abajo.
+    pub top: Vec<What>,
+    pub left: Vec<What>,
+    pub right: Vec<What>,
+    pub bottom: Vec<What>,
+    /// Lo que miden las de los lados, en celdas; con 0 depende del ancho de la ventana.
     pub sidebar_width: u16,
-    /// El plano de la pantalla. Con el de siempre mandan `rows` y `panels`.
+    /// El plano de la pantalla. Con el de siempre mandan los cuatro lados.
     pub screen: Pick<Screens>,
     pub player: Pick<Decks>,
     pub borders: Borders,
@@ -63,19 +39,61 @@ pub struct Layout {
 
 impl Layout {
     pub fn check(&self) -> Result<(), String> {
-        once("layout.rows", &self.rows, Row::Panels, "panels")?;
-        once("layout.panels", &self.panels, Panel::Content, "content")?;
-        once("layout.columns", &self.columns, Column::Title, "title")
+        let all: Vec<What> = Side::ALL.iter().flat_map(|side| self.side(*side)).copied().collect();
+        if let Some(twice) = repeated(&all) {
+            return Err(format!("layout: \"{}\" está en dos sitios", twice.key()));
+        }
+        if !self.columns.contains(&Column::Title) {
+            return Err("layout.columns: tiene que estar \"title\"".into());
+        }
+        repeated(&self.columns).map_or(Ok(()), |_| Err("layout.columns: hay algo repetido".into()))
+    }
+
+    pub fn side(&self, side: Side) -> &[What] {
+        match side {
+            Side::Top => &self.top,
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+            Side::Bottom => &self.bottom,
+        }
+    }
+
+    /// En qué lado está una sección, y en qué puesto.
+    pub fn find(&self, what: What) -> Option<(Side, usize)> {
+        Side::ALL.into_iter().find_map(|side| Some((side, self.side(side).iter().position(|own| *own == what)?)))
     }
 }
 
-/// Comprueba que `list` no repite nada y que tiene lo imprescindible.
-fn once<T: PartialEq>(name: &str, list: &[T], needed: T, text: &str) -> Result<(), String> {
-    if !list.contains(&needed) {
-        return Err(format!("{name}: tiene que estar \"{text}\""));
+/// Los lados de la lista de canciones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Top,
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub const ALL: [Self; 4] = [Self::Top, Self::Left, Self::Right, Self::Bottom];
+
+    /// Su nombre en `[layout]`.
+    pub fn key(self) -> &'static str {
+        ["top", "left", "right", "bottom"][self as usize]
     }
-    let repeated = list.iter().enumerate().any(|(i, item)| list[..i].contains(item));
-    if repeated { Err(format!("{name}: hay algo repetido")) } else { Ok(()) }
+
+    pub fn text(self) -> &'static str {
+        ["arriba", "a la izquierda", "a la derecha", "abajo"][self as usize]
+    }
+
+    /// Si las secciones van ahí una debajo de otra en una columna.
+    pub fn is_column(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+}
+
+/// Lo primero que sale dos veces.
+pub fn repeated<T: PartialEq>(list: &[T]) -> Option<&T> {
+    list.iter().enumerate().find(|(i, item)| list[..*i].contains(item)).map(|(_, item)| item)
 }
 
 /// Las líneas de los cuadros: un estilo por su nombre o los ocho caracteres que se quieran usar.
@@ -274,6 +292,11 @@ pub trait Listed: Copy + PartialEq + 'static {
     /// Cada opción, con su nombre en la configuración y en el menú.
     const ALL: &'static [(Self, &'static str, &'static str)];
 
+    /// Cómo se escribe en la configuración.
+    fn key(self) -> &'static str {
+        Self::ALL.iter().find(|(option, ..)| *option == self).map_or("", |(_, key, _)| key)
+    }
+
     /// Su nombre en el menú.
     fn text(self) -> &'static str {
         Self::ALL.iter().find(|(option, ..)| *option == self).map_or("", |(.., text)| text)
@@ -317,7 +340,7 @@ impl<T: Listed> Pick<T> {
     pub fn key(&self) -> &str {
         match self {
             Self::File(name) => name,
-            Self::Known(now) => T::ALL.iter().find(|(option, ..)| option == now).map_or("", |(_, key, _)| key),
+            Self::Known(now) => now.key(),
         }
     }
 
@@ -354,7 +377,7 @@ macro_rules! options {
 options! {
     /// Los planos de la pantalla.
     Screens {
-        /// El de `rows` y `panels`.
+        /// La de los cuatro lados de `[layout]`.
         Classic: "classic", "clásica";
         Columns: "columns", "dos columnas";
         Wide: "wide", "tres columnas";
@@ -362,6 +385,45 @@ options! {
         Minimal: "minimal", "mínima";
         /// La lista y, a la derecha, la letra de lo que suena.
         Lyrics: "lyrics", "con la letra";
+        /// Library en una línea y las canciones en tarjetas.
+        Nav: "nav", "con el menú arriba";
+    }
+}
+
+options! {
+    /// Las formas de las secciones. Cada una tiene las suyas: las de `What::shapes`.
+    Shape {
+        List: "list", "lista";
+        /// Todo seguido, como en la cabecera de una página.
+        Nav: "nav", "en una línea";
+        /// Cada cosa en su botón.
+        Buttons: "buttons", "botones";
+        Icons: "icons", "solo iconos";
+        Table: "table", "tabla";
+        /// El título y, debajo, el artista.
+        Two: "two", "dos líneas";
+        /// Cada canción con su miniatura encima.
+        Cards: "cards", "tarjetas";
+        Line: "line", "una línea";
+        Image: "image", "solo la imagen";
+        Below: "below", "con el título debajo";
+        Beside: "beside", "con el título al lado";
+        /// Todas las líneas que caben.
+        All: "all", "entera";
+        /// La que suena y la siguiente.
+        Pair: "pair", "la línea y la siguiente";
+    }
+}
+
+options! {
+    /// Los iconos de las entradas de una sección. Los de `[icons]` mandan sobre todos.
+    Icons {
+        None: "none", "no";
+        /// Con las letras que tiene cualquier tipo de letra.
+        Simple: "simple", "símbolos";
+        Emoji: "emoji", "emojis";
+        /// Los de un tipo de letra con iconos: Nerd Fonts.
+        Nerd: "nerd", "Nerd Font";
     }
 }
 
@@ -582,10 +644,10 @@ mod tests {
     #[test]
     fn what_cannot_be_drawn_is_named() {
         for (toml, expected) in [
-            ("[layout]\nrows = [\"player\"]", "layout.rows: tiene que estar \"panels\""),
-            ("[layout]\nrows = [\"panels\", \"panels\"]", "layout.rows: hay algo repetido"),
-            ("[layout]\nrows = [\"panels\", \"letras\"]", "visualizer"),
-            ("[layout]\npanels = [\"sidebar\"]", "\"content\""),
+            ("[layout]\ntop = [\"player\"]\nbottom = [\"player\"]", "layout: \"player\" está en dos sitios"),
+            ("[layout]\ntop = [\"cola\"]", "no hay ninguna sección \"cola\". Hay: library, playlists"),
+            ("[layout]\ntop = [\"list\"]", "no hay ninguna sección \"list\""),
+            ("[layout]\ncolumns = [\"title\", \"title\"]", "layout.columns: hay algo repetido"),
             ("[layout]\ncolumns = []", "\"title\""),
             ("[layout]\nsidebar_width = 5", "layout.sidebar_width"),
             ("[symbols]\nprogress = \"夜\"", "symbols.progress"),

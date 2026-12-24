@@ -8,8 +8,9 @@ selected_text = "text"
 border_active = "dim"
 
 [layout]
-rows = ["panels", "player"]
-panels = ["content"]
+top = []
+left = []
+bottom = ["player"]
 player = "compact"
 borders = "none"
 columns = ["title", "artist", "duration"]

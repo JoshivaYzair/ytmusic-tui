@@ -52,14 +52,22 @@ De cada pieza se puede decir, escribiendo su letra arriba:
 
     s = { width = 24, borders = "double", title = "Mi música" }
 
-    width       el ancho: un número de letras (24) o una parte ("30%")
-    height      el alto, igual
-    borders     su marco: "rounded", "plain", "thick", "double", "ascii", "none" u ocho caracteres
-    title       lo que pone en el marco; "" para que no ponga nada
-    background  el color de detrás
-    color       el de las letras, en x, y, z, n y a; en k, el de la línea que suena
-    text        lo que dice, en x, y, z. Con \n empieza otra línea
-    align       "left", "center" o "right", en x, y, z, n, a y k
+    shape           la forma que tiene: están en el punto 3
+    icons           "none", "simple" (símbolos), "emoji" o "nerd", que necesita una letra de Nerd Fonts
+    width           el ancho: un número de letras (24) o una parte ("30%")
+    height          el alto, igual
+    borders         su marco: "rounded", "plain", "thick", "double", "ascii", "none" u ocho caracteres
+    border_color    el color del marco
+    title           lo que pone en el marco; {} es el título de siempre, y "" no pone nada
+    title_align     dónde: "left", "center" o "right"
+    title_color     su color
+    background      el color de detrás; si no dices color, las letras se ajustan para que se lean encima
+    color           el de las letras; en k, el de lo que se canta, y en v, el de las barras
+    accent          el color principal
+    selected_color  el de la fila elegida
+    align           hacia dónde va lo que hay dentro: "left", "center" o "right"
+    padding         celdas libres a cada lado, de 0 a 8
+    text            lo que dice, en x, y, z. Con \n empieza otra línea
 
 Y para toda la pantalla:
 
@@ -131,7 +139,70 @@ Los símbolos de los botones se cambian en config.toml, en [symbols]: play, paus
 
 
 ============================================================
-3. SI ALGO NO SALE
+3. CADA SECCIÓN
+============================================================
+
+Todo lo de arriba se puede decir también sin hacer un plano. En la aplicación: tecla o, Secciones, o un clic
+derecho encima de una. Cada cambio se ve al momento, y el cuadro se aparta de lo que estás cambiando.
+
+  ← →     pasa al valor siguiente
+  Enter   lo escribe, si es un color, un texto o un tamaño
+  Supr    lo deja como venía
+  Tab     pasa a la sección siguiente
+
+Se guarda en config.toml, con una tabla para cada una. Vale con cualquier pantalla, también con las tuyas, y manda
+sobre lo que diga su plano:
+
+    [layout]
+    top = ["library"]                 # encima de la lista
+    left = ["playlists", "cover"]     # a un lado
+    right = ["queue"]                 # al otro
+    bottom = ["player", "keys"]       # debajo. Lo que no pongas en ninguno no se ve
+
+    [sections.library]
+    shape = "nav"
+    icons = "emoji"
+    background = "#1a1b26"
+
+    [sections.queue]
+    title = "♫ {}"
+    borders = "double"
+    border_color = "accent"
+
+Los cuatro lados son los de la pantalla clásica; en las demás, el sitio lo dice el plano.
+
+Las secciones, su letra en un plano y las formas que puede tener cada una. La primera es la de siempre:
+
+    library     s   "list" (lista), "nav" (en una línea), "buttons" (botones), "icons" (solo iconos)
+    playlists   p   "list", "nav", "buttons"
+    list        l   "table" (tabla), "two" (dos líneas), "cards" (tarjetas, con su miniatura)
+    queue       c   "list", "two", "line" (lo que viene, en una fila)
+    cover       i   "image" (solo la imagen), "below" (con el título debajo), "beside" (al lado)
+    lyrics      k   "all" (entera), "pair" (la línea que suena y la siguiente), "line" (solo esa)
+    now         n   "two", "line"
+    keys        a   "line", "list"
+    player      r   tiene sus diseños: el punto 2
+    visualizer  v   tiene los suyos: carpeta barras
+    search      b
+    text        x   lo que dice va en text, dentro de [sections.text]
+
+En una línea o en tarjetas, las cuatro flechas van de una cosa a otra. Para avanzar en la canción sin salir de ahí,
+Mayús y la flecha.
+
+Las entradas de Library se eligen una a una, en el menú o así:
+
+    [sections.library]
+    items = ["home", "search", "liked"]     # las que se ven, en ese orden
+
+    [names]
+    liked = "Favoritas"                     # cómo se llama cada una
+
+    [icons]
+    liked = "💜"                            # su icono, y playlist, el de tus playlists
+
+
+============================================================
+4. SI ALGO NO SALE
 ============================================================
 
 El taller dice qué línea está mal. Mientras se arregla, se ve la pantalla o el reproductor de siempre, y la

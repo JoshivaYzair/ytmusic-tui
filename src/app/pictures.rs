@@ -39,6 +39,8 @@ pub struct Pictures {
     pub no_sample: Option<String>,
     frame: usize,
     due: Option<Instant>,
+    /// Lo que mide la portada de cada canción en la lista, en celdas; lo dice el dibujo.
+    pub song_size: Cell<(u16, u16)>,
     /// Las canciones que se ven en una lista y no tienen portada todavía; las apunta el dibujo.
     pub missing: RefCell<Vec<Box<str>>>,
     /// Las que ya está buscando el hilo.
@@ -47,8 +49,11 @@ pub struct Pictures {
     songs: VecDeque<(Box<str>, Option<Picture>)>,
 }
 
-/// Portadas de canciones que se guardan. Con sus puntos, cada una ocupa unos 4 KB.
+/// Portadas de canciones que se guardan. Con sus puntos, cada una ocupa unos 4 KB si mide como mucho `SMALL`
+/// celdas; de las que son más grandes se guardan menos, pero siempre las que caben en una pantalla.
 const MAX_SONGS: usize = 120;
+const SMALL: usize = 32;
+const LEAST_SONGS: usize = 48;
 
 /// Los colores con los que se lee encima de una imagen si el tema usa los de la terminal, que no se
 /// saben: fondo y texto.
@@ -88,8 +93,8 @@ impl App {
         let missing = self.pictures.missing.take();
         if missing.iter().any(|id| !self.pictures.coming.contains(id)) {
             self.pictures.coming.clone_from(&missing);
-            let height = self.config.ui.list_covers;
-            new.push(Wanted { source: Source::List(missing), width: height * 2, height, cell: self.sharp() });
+            let (width, height) = self.pictures.song_size.get();
+            new.push(Wanted { source: Source::List(missing), width, height, cell: self.sharp() });
         }
         new
     }
@@ -101,10 +106,10 @@ impl App {
 
     /// La portada de una canción de una lista. Si no se ha pedido, la apunta.
     pub fn song_cover(&self, id: &str) -> Option<&Picture> {
-        let height = self.config.ui.list_covers;
+        let size = self.pictures.song_size.get();
         // Al cambiar el tamaño o la forma de pintarlas, las de antes no valen.
         let sharp = self.sharp().is_some();
-        let same = |picture: &Picture| picture.height() == height && picture.sharp.is_some() == sharp;
+        let same = |picture: &Picture| (picture.width, picture.height()) == size && picture.sharp.is_some() == sharp;
         let fits = |picture: &Option<Picture>| picture.as_ref().is_none_or(same);
         let found = self.pictures.songs.iter().rev().find(|(song, picture)| **song == *id && fits(picture));
         if found.is_none() {
@@ -120,7 +125,9 @@ impl App {
         let songs = &mut self.pictures.songs;
         songs.retain(|(song, _)| **song != *id);
         songs.push_back((id.into(), picture));
-        if songs.len() > MAX_SONGS {
+        let (width, height) = self.pictures.song_size.get();
+        let most = MAX_SONGS * SMALL / usize::from(width * height).max(SMALL);
+        while songs.len() > most.max(LEAST_SONGS) {
             songs.pop_front();
         }
         true
@@ -214,7 +221,8 @@ impl App {
     /// Guarda una imagen. Devuelve si hay algo que volver a dibujar.
     pub fn picture(&mut self, reply: Reply) -> bool {
         if let Source::List(songs) = &reply.wanted.source {
-            let fits = reply.wanted.height == self.config.ui.list_covers && reply.wanted.cell == self.sharp();
+            let (width, height) = (reply.wanted.width, reply.wanted.height);
+            let fits = (width, height) == self.pictures.song_size.get() && reply.wanted.cell == self.sharp();
             return fits && self.keep_song(&songs[0], reply.film);
         }
         if let Source::Sample(_) = reply.wanted.source {

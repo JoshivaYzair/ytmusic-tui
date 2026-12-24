@@ -40,12 +40,15 @@ const WHEEL: usize = 3;
 impl App {
     /// Apunta lo que se puede pulsar en un sitio; lo último tapa a lo anterior.
     pub fn touch(&self, area: Rect, hit: Hit) {
-        if self.config.ui.mouse && !area.is_empty() {
+        if !area.is_empty() {
             self.hits.borrow_mut().push((area, hit));
         }
     }
 
     fn hit(&self, at: Position) -> Option<(Rect, Hit)> {
+        if !self.config.ui.mouse {
+            return None;
+        }
         self.hits.borrow().iter().rev().find(|(area, _)| area.contains(at)).copied()
     }
 
@@ -58,6 +61,16 @@ impl App {
                 let Some((area, hit)) = self.hit(at) else { return had_notice };
                 self.held = (hit == Hit::Volume).then_some(area);
                 self.click(hit, area, at, now) || had_notice
+            }
+            // Con el derecho se cambia la sección que haya debajo.
+            MouseEventKind::Down(MouseButton::Right) if self.config.ui.mouse => {
+                let spots = self.spots.borrow();
+                let own = spots.iter().rev().find(|(_, area)| area.contains(at)).map(|(what, _)| *what);
+                drop(spots);
+                let is_free = matches!(self.dialog, None | Some(Dialog::Section { .. }));
+                let Some(what) = own.filter(|_| is_free) else { return false };
+                self.open_section_look(what, Trait::Place);
+                true
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let Some(area) = self.held else { return false };
@@ -160,7 +173,11 @@ impl App {
             Some(Dialog::Look { look, .. }) => look.place().1,
             Some(Dialog::Studio(studio)) => studio.selected,
             Some(
-                Dialog::Pick { selected, .. } | Dialog::Gallery { selected, .. } | Dialog::Colors { selected, .. },
+                Dialog::Pick { selected, .. }
+                | Dialog::Gallery { selected, .. }
+                | Dialog::Section { selected, .. }
+                | Dialog::Entries { selected, .. }
+                | Dialog::Colors { selected, .. },
             ) => *selected,
             _ => return false,
         };
