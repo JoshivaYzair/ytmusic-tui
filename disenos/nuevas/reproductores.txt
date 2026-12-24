@@ -1,0 +1,26 @@
+# Tu reproductor: cada línea de abajo es una fila, tal como la dibujes.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-disenos.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+
+buttons = "round"         # la forma de los botones: "plain", "brackets", "filled", "round" o "box"
+# borders = "none"        # sin marco; o "rounded", "double", "thick"…
+# title = " {estado} "    # lo que va sobre el marco
+# background = "#f3e5cf"  # el color del fondo
+# colors = { titulo = "#ffcc00", play = "accent", progreso = "#ff5a50" }
+# tags = ["estado"]       # estos, dentro de una etiqueta de color
+
+# Lo que va entre llaves cambia con la música:
+#   {titulo} {artista} {album} {estado} {tiempo} {progreso} {total} {volumen} {barras}
+# Los botones se pulsan con el ratón:
+#   {anterior} {play} {siguiente} {atras} {adelante} {aleatorio} {repetir} {gusta} {cola}
+# {>} empuja lo que sigue a la derecha, y uno a cada lado lo pone en el centro.
+# {titulo:30} ocupa 30 letras y {titulo:30%}, esa parte del ancho.
+# Donde haya varias # seguidas va la portada.
+===
+ ##########  {titulo}{>}
+ ##########  {artista}{>}
+ ##########
+ ##########  {anterior} {play} {siguiente}{>}{volumen} 
+ ##########
+ {tiempo} {progreso} {total} 

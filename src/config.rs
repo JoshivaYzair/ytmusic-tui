@@ -62,19 +62,23 @@ pub struct Ui {
     /// Filas que ocupa cada canción en una lista, con su portada al lado; 0, una y sin portada.
     pub list_covers: u16,
     pub sharp_images: bool,
+    /// Se puede pulsar con el ratón.
+    pub mouse: bool,
     pub for_you: bool,
 }
 
-/// El buscador, que se abre encima de lo demás.
+/// El buscador, que se abre encima de lo demás o en su barra.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
+    /// En un cuadro en el centro; si no, en la barra.
+    pub center: bool,
     pub width: u16,
     pub rows: u16,
     /// Pide sugerencias a YouTube Music mientras se escribe.
     pub online: bool,
     pub dim: bool,
-    /// Además, una barra fija donde diga `layout.rows`.
+    /// La barra se ve siempre, donde diga `layout.rows`. Si no se busca en el centro, también.
     pub bar: bool,
 }
 
@@ -341,10 +345,11 @@ impl Config {
         Ok(file)
     }
 
-    /// Pone la guía de las animaciones junto a la configuración, y dice dónde está.
-    pub fn write_guide(&self) -> Result<PathBuf, String> {
-        let file = self.path.as_ref().ok_or(NO_FOLDER)?.with_file_name("guia-animaciones.txt");
-        write_text(&file, art::GUIDE)?;
+    /// Pone la guía de una clase de archivos junto a la configuración, y dice dónde está.
+    pub fn write_guide(&self, kind: Kind) -> Result<PathBuf, String> {
+        let (name, text) = art::guide(kind);
+        let file = self.path.as_ref().ok_or(NO_FOLDER)?.with_file_name(name);
+        write_text(&file, text)?;
         Ok(file)
     }
 

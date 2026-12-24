@@ -1,8 +1,10 @@
 //! Las animaciones de la persona que se están usando, y lo que suena, para las que se mueven con la música.
 
 use super::*;
-use crate::art::{Art, Border, Kind, Now};
-use crate::layout::{Pick, Transition};
+use crate::art::{Art, Border, Kind, Now, known};
+use crate::design::deck::Field;
+use crate::design::{Deck, Map};
+use crate::layout::{Decks, Listed, Pick, Row, Screens, Transition};
 use crate::spectrum::Spectrum;
 
 /// Las barras que se escuchan cuando no hay ningún visualizador a la vista.
@@ -16,12 +18,84 @@ pub struct Arts {
     pub random: Option<Vec<Arc<Art>>>,
     pub border: Option<Border>,
     border_from: String,
+    /// El reproductor y la pantalla que se están usando, con su nombre en la configuración. Los de siempre no
+    /// se leen de ningún archivo.
+    deck: (String, Option<Arc<Deck>>),
+    map: (String, Option<Arc<Map>>),
 }
 
 impl App {
     /// La animación de un archivo que nombra la configuración.
     pub fn art(&self, file: &str) -> Option<&Arc<Art>> {
         self.arts.files.iter().find(|(_, name, _)| name == file)?.2.as_ref()
+    }
+
+    /// El reproductor dibujado que se está usando; `None`, uno de los de siempre.
+    pub fn deck(&self) -> Option<&Deck> {
+        self.arts.deck.1.as_deref()
+    }
+
+    /// La pantalla dibujada que se está usando; `None`, la de siempre.
+    pub fn map(&self) -> Option<&Map> {
+        self.arts.map.1.as_deref()
+    }
+
+    /// Si la pantalla tiene sitio para una pieza, que en la de siempre es `row`.
+    pub(super) fn has_piece(&self, what: What, row: Row) -> bool {
+        self.map().map_or(self.config.layout.rows.contains(&row), |map| map.has(what))
+    }
+
+    /// Lee el reproductor y la pantalla que dice la configuración, si han cambiado, o siempre si `again`.
+    /// Devuelve si alguno es distinto.
+    pub(super) fn set_designs(&mut self, again: bool) -> bool {
+        let layout = &self.config.layout;
+        let (player, screen) = (&layout.player, &layout.screen);
+        let mut problem = None;
+        let mut changed = false;
+        if again || self.arts.deck.0 != player.key() {
+            let built_in = matches!(player.known(), Some(Decks::Full | Decks::Compact));
+            let deck = (!built_in).then(|| self.read_deck(player));
+            let deck = deck.and_then(|deck| deck.map_err(|e| problem = Some(e)).ok()).map(Arc::new);
+            let new = (player.key().to_owned(), deck);
+            changed |= new != self.arts.deck;
+            self.arts.deck = new;
+        }
+        if again || self.arts.map.0 != screen.key() {
+            let built_in = screen.known() == Some(Screens::Classic);
+            let map = (!built_in).then(|| self.read_map(screen));
+            let map = map.and_then(|map| map.map_err(|e| problem = Some(e)).ok()).map(Arc::new);
+            let new = (screen.key().to_owned(), map);
+            changed |= new != self.arts.map;
+            self.arts.map = new;
+        }
+        if problem.is_some() {
+            self.notice = problem;
+        }
+        changed
+    }
+
+    pub(super) fn read_deck(&self, pick: &Pick<Decks>) -> Result<Deck, String> {
+        self.read_design(Kind::Player, pick, Deck::parse, Deck::open)
+    }
+
+    pub(super) fn read_map(&self, pick: &Pick<Screens>) -> Result<Map, String> {
+        self.read_design(Kind::Screen, pick, Map::parse, Map::open)
+    }
+
+    /// Lee un diseño incluido o de un archivo.
+    fn read_design<T, K: Listed>(
+        &self,
+        kind: Kind,
+        pick: &Pick<K>,
+        parse: impl Fn(&str) -> Result<T, String>,
+        open: impl Fn(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let key = pick.key();
+        let read = match pick.file() {
+            Some(file) => open(&self.config.file_of(file)),
+            None => parse(known(kind, key).unwrap_or_default()),
+        };
+        read.map_err(|why| format!("No se puede usar {key}: {why}"))
     }
 
     /// Prepara las que dice la configuración, si ha cambiado, o siempre si `again`. Devuelve si alguna es
@@ -85,6 +159,7 @@ impl App {
                 };
                 used && art.as_ref().is_some_and(|art| art.listens())
             })
+            || self.deck().is_some_and(|deck| deck.has(Field::Bars))
             || self.studio().is_some_and(Studio::listens)
     }
 

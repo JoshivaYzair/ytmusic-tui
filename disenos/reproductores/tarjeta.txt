@@ -1,0 +1,11 @@
+# Una tarjeta: la portada a la izquierda y, a su lado, los botones redondos.
+buttons = "round"
+tags = ["estado"]
+===
+ ##########  {titulo}{>}
+ ##########  {detalle}{>}
+ ##########
+ ##########  {anterior} {play} {siguiente}{>}{estado} 
+ ##########
+ {tiempo}{>}{total} 
+ {progreso} 

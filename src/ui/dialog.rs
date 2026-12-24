@@ -11,7 +11,7 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{cover_at, field, fill, framed, palette, put, row_style, scroll, studio};
+use super::{Hit, cover_at, field, fill, framed, palette, put, row_style, scroll, studio};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::art::Kind;
 use crate::keys::Action;
@@ -37,6 +37,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Art(Kind::Scene, _) => "Nuevo fondo",
                 Naming::Art(Kind::Loader, _) => "Nuevo dibujo de carga",
                 Naming::Art(Kind::Bars, _) => "Nuevas barras",
+                Naming::Art(Kind::Screen, _) => "Nueva pantalla",
+                Naming::Art(Kind::Player, _) => "Nuevo reproductor",
             };
             let hint = match what {
                 Naming::Color(part) if PARTS[*part].2 => "\"#rrggbb\" o un nombre; con comas, un degradado",
@@ -173,7 +175,7 @@ fn gallery(area: Rect, buf: &mut Buffer, app: &App, selected: usize, offset: &Ce
             Choose::Image(_) => say(buf, "Abriendo la imagen…"),
             Choose::None => say(buf, "Se ve solo el color del tema, o el fondo de tu terminal."),
             Choose::Browse => say(buf, "Elige cualquier JPG, PNG o GIF. Se guarda una copia, por si luego lo mueves."),
-            Choose::Write => say(buf, "Escribe dónde está el archivo. Puedes pegar la ruta con clic derecho."),
+            Choose::Write => say(buf, "Escribe dónde está el archivo. Puedes pegar la ruta con Ctrl+V."),
             Choose::Folder => say(buf, "Los JPG, PNG y GIF que pongas en esa carpeta salen en esta lista."),
         },
     }
@@ -190,6 +192,7 @@ pub fn tabs(area: Rect, buf: &mut Buffer, app: &App, now: usize, names: impl Ite
         let room = area.right().saturating_sub(x);
         let style = if i == now { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
         put(buf, x, area.y, room, name, style);
+        app.touch(Rect { x, y: area.y, width: (name.width() as u16).min(room), height: 1 }, Hit::Group(i));
         x += (name.width() as u16 + 2).min(room);
     }
 }
@@ -205,7 +208,9 @@ pub fn list<'a>(
     let first = scroll(offset, selected, area.height as usize, rows);
     for (y, i) in (area.y..area.bottom()).zip(first..rows) {
         let style = row_style(&app.config.theme, i == selected, true, false);
-        fill(Rect { y, height: 1, ..area }, buf, style);
+        let line = Rect { y, height: 1, ..area };
+        fill(line, buf, style);
+        app.touch(line, Hit::Item(i));
         let (left, right) = row(i);
         // El de la derecha cede el sitio: puede ser un degradado largo.
         let room = area.width.saturating_sub(3);
@@ -237,12 +242,52 @@ fn text(
     Rect { x: inner.x + 1, y: inner.bottom() - 1, width: inner.width - 2, height: 1 }
 }
 
-/// Un cuadro centrado para `width`×`height` celdas de contenido, si caben. Devuelve el interior.
-pub fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16), title: &str, hint: &str) -> Rect {
+/// El sitio de un cuadro con `width`×`height` celdas dentro.
+fn centered(area: Rect, (width, height): (u16, u16)) -> Rect {
+    let (width, height) = (area.width.min(width + 2), area.height.min(height + 2));
+    Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height }
+}
+
+/// Con un cuadro abierto, solo se puede pulsar lo suyo; fuera, se cierra.
+pub fn modal(app: &App, screen: Rect, dialog: Rect) {
+    app.hits.borrow_mut().clear();
+    app.touch(screen, Hit::Close);
+    app.touch(dialog, Hit::Nothing);
+}
+
+/// Lo que dice el borde de un cuadro, como `Esc: cerrar`, también se puede pulsar.
+pub fn touch_hint(app: &App, area: Rect, hint: &str) {
+    let action = |key: &str| {
+        let own = Action::ALL.iter().map(|(action, ..)| *action).find(|action| app.config.keys.label(*action) == key);
+        own.or(match key {
+            "Enter" => Some(Action::Select),
+            "Esc" => Some(Action::Back),
+            "Tab" => Some(Action::SwitchPanel),
+            _ => None,
+        })
+    };
+    let mut x = area.x;
+    for part in hint.split(" · ") {
+        let width = part.width() as u16;
+        if let Some(action) = part.split_once(": ").and_then(|(key, _)| action(key)) {
+            app.touch(Rect { x, width, ..area }.intersection(area), Hit::Do(action));
+        }
+        x += width + 3;
+    }
+}
+
+/// Un cuadro centrado para `width`×`height` celdas de contenido, si caben, que no deja pulsar lo de detrás.
+/// Devuelve el interior.
+pub fn popup(area: Rect, buf: &mut Buffer, app: &App, size: (u16, u16), title: &str, hint: &str) -> Rect {
+    modal(app, buf.area, centered(area, size));
+    boxed(area, buf, app, size, title, hint)
+}
+
+/// El mismo cuadro, que deja pulsar lo demás.
+pub fn boxed(area: Rect, buf: &mut Buffer, app: &App, size: (u16, u16), title: &str, hint: &str) -> Rect {
     let theme = &app.config.theme;
     let right = area.right();
-    let (width, height) = (area.width.min(width + 2), area.height.min(height + 2));
-    let area = Rect { x: area.x + (area.width - width) / 2, y: area.y + (area.height - height) / 2, width, height };
+    let area = centered(area, size);
     app.dialog_area.set(area);
     Clear.render(area, buf);
     buf.set_style(area, Style::new().bg(theme.background));
@@ -257,7 +302,11 @@ pub fn popup(area: Rect, buf: &mut Buffer, app: &App, (width, height): (u16, u16
         None => (hint, area.width - 4),
     };
     if !hint.is_empty() {
-        put(buf, area.x + 2, area.bottom() - 1, width, &format!(" {hint} "), theme.notice);
+        let y = area.bottom() - 1;
+        put(buf, area.x + 2, y, width, &format!(" {hint} "), theme.notice);
+        if app.notice.is_none() {
+            touch_hint(app, Rect { x: area.x + 3, y, width: width.saturating_sub(2), height: 1 }, hint);
+        }
     }
     inner
 }

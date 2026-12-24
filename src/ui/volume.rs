@@ -4,7 +4,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-use super::{popup, put};
+use super::dialog::boxed;
+use super::put;
 use crate::app::App;
 use crate::layout::Meter;
 
@@ -23,13 +24,13 @@ pub fn width(app: &App) -> u16 {
     }
 }
 
-/// Lo dibuja en una línea desde (`x`, `y`).
-pub fn draw(buf: &mut Buffer, app: &App, (x, y): (u16, u16)) {
+/// Lo dibuja en una línea desde (`x`, `y`). Devuelve dónde se puede pulsar: las celdas que se encienden.
+pub fn draw(buf: &mut Buffer, app: &App, (x, y): (u16, u16)) -> Rect {
     let (theme, options, volume) = (&app.config.theme, &app.config.volume, app.player.volume);
     let color = theme.volume.at(f32::from(volume) / 100.0);
     if options.style == Meter::Text {
         put(buf, x, y, 9, &format!("Vol: {volume}%"), color);
-        return;
+        return Rect::ZERO;
     }
     let mut at = x;
     let ascii = options.style == Meter::Ascii;
@@ -42,6 +43,7 @@ pub fn draw(buf: &mut Buffer, app: &App, (x, y): (u16, u16)) {
     if options.percent {
         put(buf, at + options.width + u16::from(ascii), y, 5, &format!("{:>5}", format!("{volume}%")), color);
     }
+    Rect { x: at, y, width: options.width, height: 1 }
 }
 
 /// Las celdas encendidas y las que faltan.
@@ -98,7 +100,7 @@ pub fn large(area: Rect, buf: &mut Buffer, app: &App) {
     // Pegado abajo, para no tapar lo que se está leyendo.
     let place = Rect { y: area.bottom() - rows - 3, height: rows + 2, ..area };
     let title = if volume == 0 { "Silencio".into() } else { format!("Volumen {volume}%") };
-    let inner = popup(place, buf, app, (width + 2, rows), &title, "");
+    let inner = boxed(place, buf, app, (width + 2, rows), &title, "");
     // No es un cuadro de los que se abren y se cierran.
     app.dialog_area.set(Rect::ZERO);
     let x = inner.x + 1;

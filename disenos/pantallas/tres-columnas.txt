@@ -1,0 +1,12 @@
+# El menú, la lista y, a la derecha, la portada y la cola.
+player = "buttons"
+
+s = { width = 22, height = 11 }
+i = { width = 30, height = 15 }
+===
+sslllliii
+sslllliii
+ppllllccc
+ppllllccc
+vvvvvvvvv
+rrrrrrrrr

@@ -38,15 +38,6 @@ pub enum Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum PlayerSize {
-    /// Un cuadro con el título, el artista y la barra.
-    Full,
-    /// Todo en una línea.
-    Compact,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Column {
     Number,
     Title,
@@ -62,7 +53,9 @@ pub struct Layout {
     pub panels: Vec<Panel>,
     /// En celdas; con 0 depende del ancho de la ventana.
     pub sidebar_width: u16,
-    pub player: PlayerSize,
+    /// El plano de la pantalla. Con el de siempre mandan `rows` y `panels`.
+    pub screen: Pick<Screens>,
+    pub player: Pick<Decks>,
     pub borders: Borders,
     pub columns: Vec<Column>,
 }
@@ -164,6 +157,22 @@ pub struct Symbols {
     pub progress_rest: String,
     /// El punto por el que va la canción; vacío, ninguno.
     pub progress_head: String,
+    /// Los de los botones del reproductor.
+    pub play: String,
+    pub pause: String,
+    pub previous: String,
+    pub next: String,
+    pub back: String,
+    pub forward: String,
+    pub shuffle: String,
+    pub repeat: String,
+    pub repeat_one: String,
+    pub unlike: String,
+    pub quieter: String,
+    pub louder: String,
+    pub queue: String,
+    pub save: String,
+    pub menu: String,
 }
 
 impl Symbols {
@@ -184,6 +193,27 @@ impl Symbols {
         ];
         if let Some((name, _)) = any.into_iter().find(|(_, s)| s.width() > 2 || s.contains(char::is_control)) {
             return Err(format!("symbols.{name}: puede ocupar dos celdas como mucho"));
+        }
+        let buttons = [
+            ("play", &self.play),
+            ("pause", &self.pause),
+            ("previous", &self.previous),
+            ("next", &self.next),
+            ("back", &self.back),
+            ("forward", &self.forward),
+            ("shuffle", &self.shuffle),
+            ("repeat", &self.repeat),
+            ("repeat_one", &self.repeat_one),
+            ("unlike", &self.unlike),
+            ("quieter", &self.quieter),
+            ("louder", &self.louder),
+            ("queue", &self.queue),
+            ("save", &self.save),
+            ("menu", &self.menu),
+        ];
+        let bad = |s: &str| !(1..=5).contains(&s.width()) || s.contains(char::is_control);
+        if let Some((name, _)) = buttons.into_iter().find(|(_, s)| bad(s)) {
+            return Err(format!("symbols.{name}: tiene que ocupar de una a cinco celdas"));
         }
         let cells = [
             ("progress", &self.progress, 1..=1),
@@ -318,6 +348,33 @@ macro_rules! options {
             const ALL: &'static [(Self, &'static str, &'static str)] = &[$((Self::$option, $key, $text)),+];
         }
     };
+}
+
+options! {
+    /// Los planos de la pantalla.
+    Screens {
+        /// El de `rows` y `panels`.
+        Classic: "classic", "clásica";
+        Columns: "columns", "dos columnas";
+        Wide: "wide", "tres columnas";
+        Cover: "cover", "portada grande";
+        Minimal: "minimal", "mínima";
+    }
+}
+
+options! {
+    /// Los diseños del reproductor.
+    Decks {
+        /// Un cuadro con el título, el artista y la barra.
+        Full: "full", "completo";
+        /// Todo en una línea.
+        Compact: "compact", "una línea";
+        Card: "card", "tarjeta";
+        Buttons: "buttons", "con botones";
+        Center: "center", "centrado";
+        Slim: "slim", "fino";
+        Cassette: "cassette", "casete";
+    }
 }
 
 options! {

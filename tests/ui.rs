@@ -23,6 +23,9 @@ use ytmusic_tui::ui;
 use ytmusic_tui::window::Place;
 use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 
+#[path = "ui/designs.rs"]
+mod designs;
+
 fn song(title: &str, secs: u64) -> Item {
     Item::Track(Arc::new(Track {
         id: title.into(),
@@ -1731,7 +1734,7 @@ const NO_TRANSITIONS: &str = "[transitions]\nsection = \"none\"\nload = \"none\"
 #[test]
 fn an_animation_is_created_edited_and_seen_at_once() {
     let mut s = Screen::on_disk(120, 34, NO_TRANSITIONS);
-    s.order("/taller cargas").shows(&["Taller de animaciones", "Al cargar", "casete", "✓"]);
+    s.order("/taller cargas").shows(&["─ Taller ─", "Al cargar", "casete", "✓"]);
     s.press(KeyCode::Home).shows(&["Escribe un nombre y se abre un archivo"]);
     s.press(KeyCode::Enter).shows(&["Nuevo dibujo de carga"]).write("mi baile").press(KeyCode::Enter);
     assert_eq!(edited(&mut s), "cargas/mi baile.txt");
@@ -1773,7 +1776,7 @@ fn an_animation_is_created_edited_and_seen_at_once() {
     s.shows(&["<<adiós>>"]).press(KeyCode::Delete).press(KeyCode::Enter).shows(&["Borrada: mi baile", "casete"]);
     assert!(!s.folder.0.join("cargas/mi baile.txt").exists());
     assert_eq!(s.app.config.animations.loader.key(), "cassette");
-    s.press(KeyCode::Delete).shows(&["Solo se pueden borrar las tuyas"]);
+    s.press(KeyCode::Delete).shows(&["Solo se puede borrar lo que has hecho tú"]);
 }
 
 #[test]
@@ -1877,7 +1880,7 @@ fn animations_can_follow_the_music_without_the_bars() {
     s.order("/taller fondos").text();
     assert!(s.app.spectrum.is_none(), "sin nada que la siga, la música no se analiza");
     choose(&mut s, "graves");
-    s.shows(&["un ritmo inventado"]).press(KeyCode::Enter);
+    s.shows(&["ritmo inventado"]).press(KeyCode::Enter);
     s.press(KeyCode::Esc).press(KeyCode::Esc).hides("GGGG");
     s.press(KeyCode::Tab).press(KeyCode::Enter).sound().text();
     for _ in 0..30 {

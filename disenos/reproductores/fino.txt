@@ -1,0 +1,6 @@
+# Dos filas sin marco, para que la lista tenga más sitio.
+borders = "none"
+colors = { detalle = "dim", total = "dim" }
+===
+ {simbolo} {titulo}  {detalle}{>} {volumen} 
+ {tiempo} {progreso} {total} 

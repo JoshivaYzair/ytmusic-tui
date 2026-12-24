@@ -191,6 +191,14 @@ impl App {
     fn choose(&mut self, mut palette: Box<Palette>, now: Instant) {
         let text = palette.input.text.trim().to_owned();
         let Some(row) = palette.rows.get(palette.selected) else {
+            // En la barra no se propone nada para un texto: Enter lo busca.
+            if let (false, Line::Text(words)) = (self.config.search.center, Line::read(&text)) {
+                if !words.is_empty() {
+                    self.search(words, 0);
+                    self.note(words);
+                }
+                return;
+            }
             // Si es por lo que se ha escrito, ya lo dice la explicación.
             if palette.help.is_empty() {
                 self.notice = Some("Aquí no hay nada con lo que has escrito".into());
@@ -298,6 +306,7 @@ impl App {
         palette.offset.set(0);
         let text = palette.input.text.clone();
         let words = match Line::read(&text) {
+            Line::Text(_) if !self.config.search.center => None,
             Line::Text("") => {
                 self.offer_recent(palette);
                 None
@@ -538,6 +547,8 @@ impl App {
             }
             Kind::Studio => art::Kind::ALL.map(|kind| (kind.folder().into(), kind.title().into(), false)).into(),
             Kind::Create => plain(&[
+                ("pantalla", "Un diseño de la pantalla entera"),
+                ("reproductor", "Un diseño del reproductor"),
                 ("transicion", "Una transición, para pasar de una cosa a otra"),
                 ("fondo", "Un fondo que se mueve detrás de todo"),
                 ("carga", "Un dibujo para mientras carga"),

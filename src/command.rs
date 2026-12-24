@@ -123,10 +123,10 @@ orders! {
     Kind::Animations, "animaciones" ["animations", "anim"], Maybe "sí",
         "Enciende o apaga las animaciones", "";
     Kind::Studio, "taller" ["studio", "animacion"], Maybe "fondos",
-        "Mira, copia, edita y prueba animaciones", "";
+        "Diseña la pantalla, el reproductor y las animaciones, y míralos antes", "";
     Kind::Create, "crear" ["create"], Something "fondo mi lluvia",
-        "Crea una animación tuya, o una playlist",
-        "Primero qué: transicion, fondo, carga o barras. Después, su nombre. Se abre un archivo que ya hace algo, y cada \
+        "Crea un diseño o una animación, o una playlist",
+        "Primero qué: pantalla, reproductor, transicion, fondo, carga o barras. Después, su nombre. Se abre un archivo que ya hace algo, y cada \
          vez que lo guardas se ve el cambio. Con playlist delante, o sin nada de eso, crea una playlist.";
     Kind::Font, "letra" ["font", "fuente"], Something "Consolas 14",
         "Cambia la letra y su tamaño, en la ventana propia", "El nombre, el tamaño o los dos.";
@@ -281,10 +281,12 @@ pub fn clock(text: &str) -> Option<Duration> {
     Some(Duration::from_secs(parts.iter().fold(0, |sum, part| sum * 60 + part)))
 }
 
-/// Qué se quiere crear, y cómo se va a llamar. `None`: no es una animación.
+/// Qué se quiere crear, y cómo se va a llamar. `None`: no es un diseño ni una animación.
 pub fn creating(rest: &str) -> (Option<art::Kind>, &str) {
     let (what, name) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let kind = match &*fold(what) {
+        "pantalla" | "pantallas" | "screen" => art::Kind::Screen,
+        "reproductor" | "reproductores" | "player" => art::Kind::Player,
         "transicion" | "transiciones" | "transition" => art::Kind::Transition,
         "fondo" | "fondos" | "dibujo" | "scene" => art::Kind::Scene,
         "carga" | "cargas" | "cargador" | "loader" => art::Kind::Loader,

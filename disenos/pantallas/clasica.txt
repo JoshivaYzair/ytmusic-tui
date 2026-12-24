@@ -1,0 +1,9 @@
+# La de siempre: el menú a la izquierda, la lista y, abajo, el reproductor.
+player = "full"
+m = { width = "20%" }
+===
+mllll
+mllll
+mllll
+vvvvv
+rrrrr

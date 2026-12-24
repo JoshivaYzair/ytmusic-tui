@@ -9,6 +9,7 @@ pub mod art;
 pub mod audio;
 pub mod command;
 pub mod config;
+pub mod design;
 pub mod formula;
 pub mod ground;
 pub mod image;

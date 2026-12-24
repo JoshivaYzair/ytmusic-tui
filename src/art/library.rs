@@ -1,10 +1,16 @@
-//! Las animaciones escritas que vienen incluidas: ejemplos, y las que ya estaban contadas con fórmulas, para
-//! hacer otra a partir de ellas. Son los archivos de la carpeta `animaciones`.
+//! Los archivos que vienen incluidos, para hacer otro a partir de ellos: las animaciones, de la carpeta
+//! `animaciones`, y los diseños de la pantalla y del reproductor, de `disenos`.
 
 use super::Kind;
 
-/// La explicación de todo lo que se puede poner.
-pub const GUIDE: &str = include_str!("../../animaciones/guia.txt");
+/// La explicación de todo lo que se puede poner, y cómo se llama su archivo.
+pub fn guide(kind: Kind) -> (&'static str, &'static str) {
+    if kind.is_design() {
+        ("guia-disenos.txt", include_str!("../../disenos/guia.txt"))
+    } else {
+        ("guia-animaciones.txt", include_str!("../../animaciones/guia.txt"))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Included {
@@ -17,12 +23,12 @@ pub struct Included {
 }
 
 macro_rules! files {
-    ($($kind:ident $folder:literal { $($name:literal $(= $like:literal)?,)* })*) => {
+    ($($kind:ident $root:literal $folder:literal { $($name:literal $(= $like:literal)?,)* })*) => {
         const ALL: &[Included] = &[$($(Included {
             kind: Kind::$kind,
             name: $name,
             like: files!(@ $($like)?),
-            text: include_str!(concat!("../../animaciones/", $folder, "/", $name, ".txt")),
+            text: include_str!(concat!("../../", $root, "/", $folder, "/", $name, ".txt")),
         },)*)*];
     };
     (@) => { None };
@@ -30,7 +36,23 @@ macro_rules! files {
 }
 
 files! {
-    Transition "transiciones" {
+    Screen "disenos" "pantallas" {
+        "clasica" = "classic",
+        "dos-columnas" = "columns",
+        "tres-columnas" = "wide",
+        "portada-grande" = "cover",
+        "minima" = "minimal",
+    }
+    Player "disenos" "reproductores" {
+        "completo" = "full",
+        "una-linea" = "compact",
+        "tarjeta" = "card",
+        "con-botones" = "buttons",
+        "centrado" = "center",
+        "fino" = "slim",
+        "casete" = "cassette",
+    }
+    Transition "animaciones" "transiciones" {
         "barrido" = "wipe",
         "cortina" = "curtain",
         "persiana" = "blinds",
@@ -47,7 +69,7 @@ files! {
         "cuadros",
         "espiral",
     }
-    Scene "fondos" {
+    Scene "animaciones" "fondos" {
         "lluvia-de-codigo" = "matrix",
         "lluvia" = "rain",
         "nieve" = "snow",
@@ -61,11 +83,11 @@ files! {
         "ritmo",
         "gato",
     }
-    Loader "cargas" {
+    Loader "animaciones" "cargas" {
         "gato",
         "pelota",
     }
-    Bars "barras" {
+    Bars "animaciones" "barras" {
         "barras" = "bars",
         "espejo" = "mirror",
         "segmentos" = "leds",
@@ -85,5 +107,12 @@ pub fn blank(kind: Kind) -> &'static str {
         Kind::Scene => include_str!("../../animaciones/nuevas/fondos.txt"),
         Kind::Loader => include_str!("../../animaciones/nuevas/cargas.txt"),
         Kind::Bars => include_str!("../../animaciones/nuevas/barras.txt"),
+        Kind::Screen => include_str!("../../disenos/nuevas/pantallas.txt"),
+        Kind::Player => include_str!("../../disenos/nuevas/reproductores.txt"),
     }
+}
+
+/// El texto de uno de los que trae la aplicación, por su nombre en la configuración.
+pub fn known(kind: Kind, key: &str) -> Option<&'static str> {
+    included(kind).find(|art| art.like == Some(key)).map(|art| art.text)
 }

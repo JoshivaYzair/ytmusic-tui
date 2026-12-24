@@ -1,0 +1,5 @@
+# Todo en una línea: la canción a la izquierda y la barra a la derecha.
+borders = "none"
+colors = { artista = "dim" }
+===
+ {simbolo} {titulo} · {artista}{>} {tiempo} {progreso:40%} {total} 

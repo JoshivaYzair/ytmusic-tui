@@ -20,8 +20,8 @@ struct Asked {
 
 #[derive(Debug, Default)]
 pub struct Pictures {
-    /// Celdas que hay para la portada y para el fondo; las fija el dibujo.
-    pub cover_room: Cell<(u16, u16)>,
+    /// Los tamaños en los que se ve la portada, en celdas, y las que hay para el fondo; los fija el dibujo.
+    pub cover_sizes: RefCell<Vec<(u16, u16)>>,
     pub screen: Cell<(u16, u16)>,
     /// Las que hay para la muestra de la galería.
     pub sample_room: Cell<(u16, u16)>,
@@ -29,7 +29,8 @@ pub struct Pictures {
     pub cell: Option<CellSize>,
     /// Las que hay que pintar encima del último dibujo.
     pub placed: RefCell<Vec<Placed>>,
-    cover: Asked,
+    /// Una por tamaño.
+    covers: Vec<Asked>,
     /// Por qué no hay portada.
     pub no_cover: Option<String>,
     background: Asked,
@@ -57,13 +58,19 @@ const LIGHT: ([u8; 3], [u8; 3]) = ([0xf4; 3], [0x20; 3]);
 impl App {
     /// Las imágenes que hay que pedir desde la última vez.
     pub fn ask_pictures(&mut self) -> Vec<Wanted> {
-        let (cover, background, sample) = (self.wanted_cover(), self.wanted_background(), self.wanted_sample());
+        let (covers, background, sample) = (self.wanted_covers(), self.wanted_background(), self.wanted_sample());
         let mut new = Vec::new();
-        if cover != self.pictures.cover.wanted {
-            self.pictures.no_cover = None;
-            // La anterior no es de esta canción.
-            self.pictures.cover = Asked { wanted: cover.clone(), film: None };
-            new.extend(cover);
+        if !covers.iter().eq(self.pictures.covers.iter().filter_map(|asked| asked.wanted.as_ref())) {
+            let mut old = std::mem::take(&mut self.pictures.covers);
+            for cover in covers {
+                // Las de otra canción o de otro tamaño ya no valen.
+                let kept = old.iter_mut().find(|asked| asked.wanted.as_ref() == Some(&cover)).map(std::mem::take);
+                if kept.is_none() {
+                    self.pictures.no_cover = None;
+                    new.push(cover.clone());
+                }
+                self.pictures.covers.push(kept.unwrap_or(Asked { wanted: Some(cover), film: None }));
+            }
         }
         if background != self.pictures.background.wanted {
             if background.is_none() {
@@ -131,11 +138,13 @@ impl App {
         }
     }
 
-    fn wanted_cover(&self) -> Option<Wanted> {
-        let track = self.player.track()?;
-        let (width, height) = self.cover_size(track, self.pictures.cover_room.get());
-        let source = Source::Cover(track.id.clone());
-        (width > 0 && height > 0).then(|| Wanted { source, width, height, cell: self.sharp() })
+    fn wanted_covers(&self) -> Vec<Wanted> {
+        let Some(track) = self.player.track() else { return Vec::new() };
+        let one = |(width, height)| {
+            let source = Source::Cover(track.id.clone());
+            Wanted { source, width, height, cell: self.sharp() }
+        };
+        self.pictures.cover_sizes.borrow().iter().copied().map(one).collect()
     }
 
     fn wanted_sample(&self) -> Option<Wanted> {
@@ -220,11 +229,10 @@ impl App {
             return true;
         }
         let cover = matches!(reply.wanted.source, Source::Cover(_));
-        let asked = if cover { &mut self.pictures.cover } else { &mut self.pictures.background };
+        let Pictures { covers, background, .. } = &mut self.pictures;
+        let mut all = if cover { covers.iter_mut() } else { std::slice::from_mut(background).iter_mut() };
         // Puede llegar tarde: la canción ya es otra, o la ventana ha cambiado de tamaño.
-        if asked.wanted.as_ref() != Some(&reply.wanted) {
-            return false;
-        }
+        let Some(asked) = all.find(|asked| asked.wanted.as_ref() == Some(&reply.wanted)) else { return false };
         match reply.film {
             Ok(film) => asked.film = Some(film),
             Err(why) if cover => self.pictures.no_cover = Some(why),
@@ -239,14 +247,19 @@ impl App {
         true
     }
 
-    /// La portada de lo que suena, no la de la canción anterior.
-    pub fn cover(&self) -> Option<&Picture> {
-        let Asked { wanted: Some(Wanted { source: Source::Cover(id), .. }), film: Some(film) } = &self.pictures.cover
-        else {
-            return None;
-        };
-        let (picture, _) = film.0.first().filter(|_| self.player.track().is_some_and(|t| t.id == *id))?;
-        Some(picture)
+    /// La portada de lo que suena con ese tamaño, si ha llegado; si no, la apunta.
+    pub fn cover(&self, size: (u16, u16)) -> Option<&Picture> {
+        let track = self.player.track().filter(|_| size.0 > 0 && size.1 > 0)?;
+        let mut sizes = self.pictures.cover_sizes.borrow_mut();
+        if !sizes.contains(&size) {
+            sizes.push(size);
+        }
+        self.pictures.covers.iter().find_map(|asked| {
+            let wanted = asked.wanted.as_ref().filter(|wanted| (wanted.width, wanted.height) == size)?;
+            // No la de la canción anterior.
+            let same = matches!(&wanted.source, Source::Cover(id) if *id == track.id);
+            asked.film.as_ref().filter(|_| same)?.0.first().map(|(picture, _)| picture)
+        })
     }
 
     /// El fotograma del fondo que toca, y los colores con los que se lee encima.

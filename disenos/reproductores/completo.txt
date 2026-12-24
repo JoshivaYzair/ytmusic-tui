@@ -1,0 +1,6 @@
+# El reproductor de siempre: tres filas, con el estado y el volumen en el marco.
+title = " {simbolo} {estado} │ Shuffle: {modo-aleatorio} │ Repeat: {modo-repetir} {>} {volumen} "
+===
+ {titulo}{>}
+ {detalle}{>}
+ {tiempo} {progreso} {total} 

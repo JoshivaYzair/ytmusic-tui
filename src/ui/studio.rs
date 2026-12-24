@@ -1,4 +1,6 @@
-//! El taller de las animaciones: la lista y, al lado, la elegida en marcha.
+//! El taller: la lista de diseños o de animaciones y, al lado, el elegido en marcha.
+
+use std::time::Instant;
 
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
@@ -8,9 +10,11 @@ use unicode_width::UnicodeWidthStr;
 use super::content::wrap;
 use super::dialog::{list, popup, tabs};
 use super::stage::{self, Effect};
-use super::{fill, framed, loader, put, scene, spectrum, split_x, split_y};
+use super::{deck, fill, framed, loader, put, scene, spectrum, split_x, split_y};
 use crate::app::{App, ArtRow, Look, Sample, Studio};
 use crate::art::Kind;
+use crate::design::Map;
+use crate::design::map::{Slot, What};
 use crate::keys::Action;
 use crate::layout::{Bars, Listed, Loader, Transition};
 use crate::scene::{Scene, hash};
@@ -32,7 +36,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
         key(Action::Back)
     );
     let size = (area.width.saturating_sub(6).min(112), area.height.saturating_sub(4).min(28));
-    let inner = popup(area, buf, app, size, "Taller de animaciones", &hint);
+    let inner = popup(area, buf, app, size, "Taller", &hint);
     let at = Kind::ALL.iter().position(|kind| *kind == studio.kind).unwrap_or(0);
     let (top, rest) = split_y(inner, 2.min(inner.height));
     tabs(top, buf, app, at, Kind::ALL.iter().map(|kind| kind.title()));
@@ -46,6 +50,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
         let row = &studio.rows[i];
         let mark = match (app.uses_art(studio.kind, studio.moment, row), row) {
             (true, _) => "✓",
+            (_, ArtRow::Own(_)) if studio.kind == Kind::Player => "tuyo",
             (_, ArtRow::Own(_)) => "tuya",
             (_, ArtRow::Example(_)) => "ejemplo",
             _ => "",
@@ -66,7 +71,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
     // La muestra va sobre el mismo fondo que tendrá.
     fill(room, buf, Style::new().fg(theme.text).bg(theme.background));
     match &studio.sample {
-        Sample::Words => say(room, buf, app, words(studio.row())),
+        Sample::Words => say(room, buf, app, words(studio.kind, studio.row())),
         Sample::Bad(why) => {
             let why = format!("Tiene un error. {why}. Arréglalo en su archivo y guárdalo: se vuelve a probar solo.");
             say(room, buf, app, &why);
@@ -85,9 +90,27 @@ fn say(area: Rect, buf: &mut Buffer, app: &App, text: &str) {
     }
 }
 
-/// Lo que hacen las filas que no son una animación.
-fn words(row: &ArtRow) -> &'static str {
+/// Lo que hacen las filas que no son un diseño ni una animación.
+fn words(kind: Kind, row: &ArtRow) -> &'static str {
     match row {
+        ArtRow::New if kind == Kind::Screen => {
+            "Escribe un nombre y se abre un archivo de texto con un plano de la pantalla: cada letra es una pieza, \
+             como l la lista o r el reproductor, y ocupa lo que ocupe en tu dibujo. Muévelas, quítalas o hazlas más \
+             grandes y guárdalo: el resultado se ve aquí al momento."
+        }
+        ArtRow::New if kind == Kind::Player => {
+            "Escribe un nombre y se abre un archivo de texto con un reproductor dibujado: lo que va entre llaves, \
+             como {titulo} o {play}, cambia con la música o es un botón. Cambia el dibujo, los colores o la forma de \
+             los botones y guárdalo: el resultado se ve aquí al momento."
+        }
+        ArtRow::Guide if kind.is_design() => {
+            "Abre una guía con todo lo que se puede poner: las piezas de la pantalla, los datos y los botones del \
+             reproductor, los marcos, los colores y las medidas, con ejemplos para copiar."
+        }
+        ArtRow::Folder if kind.is_design() => {
+            "Tus diseños son los archivos de esa carpeta. Puedes pasárselos a quien quieras, o poner ahí los que te \
+             pasen."
+        }
         ArtRow::New => {
             "Escribe un nombre y se abre un archivo de texto con una animación sencilla que ya funciona. Cambia el \
              dibujo, los colores o la velocidad y guárdalo: el resultado se ve aquí al momento."
@@ -109,13 +132,19 @@ fn about(app: &App, studio: &Studio) -> String {
     let key = |action| app.config.keys.label(action);
     let edit = key(Action::Rename);
     let text = match studio.row() {
-        ArtRow::Own(file) => format!("{file} · {edit}: editarla · {}: borrarla", key(Action::QueueRemove)),
+        ArtRow::Own(file) => format!("{file} · {edit}: editar · {}: borrar", key(Action::QueueRemove)),
+        ArtRow::Known("classic") => {
+            return format!("La del menú: dónde va cada panel se elige en Pantalla. {edit}: hacer la tuya");
+        }
         ArtRow::Known("" | "none" | "random" | "skeleton") => return String::new(),
+        ArtRow::Known(_) if studio.kind == Kind::Player => {
+            format!("Viene incluido. {edit}: hacer el tuyo a partir de él")
+        }
         ArtRow::Known(_) => format!("Viene incluida. {edit}: hacer la tuya a partir de ella"),
         ArtRow::Example(_) => format!("Un ejemplo. {edit}: hacer la tuya a partir de él"),
         _ => return String::new(),
     };
-    let listens = matches!(&studio.sample, Sample::Own(art) if art.listens()) || studio.kind == Kind::Bars;
+    let listens = matches!(&studio.sample, Sample::Own(art) if art.listens()) || studio.listens();
     match listens && !app.player.is_playing() {
         true => format!("{text}. Sin música, aquí se mueve con un ritmo inventado"),
         false => text,
@@ -129,6 +158,16 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
     let key = if let Sample::Known(key) = studio.sample { key } else { "" };
     let own = if let Sample::Own(art) = &studio.sample { Some(art) } else { None };
     match studio.kind {
+        Kind::Player => {
+            let Sample::Deck(deck) = &studio.sample else { return };
+            let height = deck.height().min(area.height);
+            let now = app.clock.get().unwrap_or_else(Instant::now);
+            deck::draw(Rect { y: area.y + (area.height - height) / 2, height, ..area }, buf, app, now, deck, true);
+        }
+        Kind::Screen => {
+            let Sample::Map(map) = &studio.sample else { return };
+            draw_map(area, buf, app, map);
+        }
         Kind::Transition => {
             let turn = |effect: &Option<Effect>| {
                 effect.as_ref().map_or(0.0, |effect| effect.duration(app).as_secs_f32()) + STILL[0] + STILL[1]
@@ -192,12 +231,55 @@ fn show(area: Rect, buf: &mut Buffer, app: &App, studio: &Studio) {
     }
 }
 
+/// El plano de una pantalla, en pequeño: cada pieza, un cuadro con su nombre.
+fn draw_map(area: Rect, buf: &mut Buffer, app: &App, map: &Map) {
+    let theme = &app.config.theme;
+    // Como se vería en la pantalla que hay, encogido.
+    let screen = Rect { x: 0, y: 0, width: buf.area.width, height: buf.area.height };
+    let places = map.place(screen, |slot: &Slot| match slot.what {
+        // A escala, una fila no se vería.
+        What::Player => Some(6),
+        What::Visualizer | What::Search | What::Keys | What::Words | What::Now => Some(4),
+        _ => None,
+    });
+    let Some(places) = places else {
+        return say(area, buf, app, "No cabe en una ventana de este tamaño: aquí se verá la de siempre.");
+    };
+    let scale = |at: u16, from: u16, to: u16| (u32::from(at) * u32::from(to) / u32::from(from.max(1))) as u16;
+    for (slot, place) in map.slots.iter().zip(places) {
+        let (x, right) = (scale(place.x, screen.width, area.width), scale(place.right(), screen.width, area.width));
+        let (y, end) = (scale(place.y, screen.height, area.height), scale(place.bottom(), screen.height, area.height));
+        let place = Rect { x: area.x + x, y: area.y + y, width: right - x, height: end - y };
+        if place.width < 2 || place.height == 0 {
+            continue;
+        }
+        if let Some(back) = slot.background {
+            fill(place, buf, Style::new().fg(theme.text).bg(back.color(theme)));
+        }
+        let inner = if place.height < 3 {
+            place
+        } else {
+            // Las que van sin marco también se distinguen aquí.
+            let own = slot.borders.as_ref().unwrap_or(&app.config.layout.borders);
+            let set = if own.name == "none" { ratatui::symbols::border::PLAIN } else { own.set() };
+            framed(place, buf, app, set, "", slot.what == What::List)
+        };
+        let name = slot.what.name();
+        let (width, style) = (
+            (name.width() as u16).min(inner.width),
+            if slot.what == What::List { theme.accent() } else { theme.dim() },
+        );
+        let at = (inner.x + (inner.width - width) / 2, inner.y + inner.height.saturating_sub(1) / 2);
+        put(buf, at.0, at.1, width, name, style);
+    }
+}
+
 fn find<T: Listed>(key: &str) -> Option<T> {
     T::ALL.iter().find(|(_, name, _)| *name == key).map(|(option, ..)| *option)
 }
 
 /// Las barras de lo que suena o, si no suena nada, unas inventadas.
-fn heard(app: &App, count: usize, time: f32) -> Vec<f32> {
+pub fn heard(app: &App, count: usize, time: f32) -> Vec<f32> {
     let real = app.bars();
     if app.player.is_playing() && !real.is_empty() {
         return (0..count).map(|i| real[i * real.len() / count]).collect();

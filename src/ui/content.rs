@@ -3,12 +3,12 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use unicode_width::UnicodeWidthStr;
 
-use super::{animated, cover_at, fill, keys, loader, loading, panel, put, row_style, scroll_by};
+use super::skin::Skin;
+use super::{Hit, animated, cover_at, fill, keys, loader, loading, put, row_style, scroll_by};
 use crate::app::{App, Content, Focus, List, Load, Section, TABS};
 use crate::keys::Action;
 use crate::layout::Column;
 use crate::model::{Item, Track, clock};
-use crate::theme::Theme;
 
 /// Ancho desde el que cabe la columna de álbum.
 const WITH_ALBUM: u16 = 62;
@@ -62,7 +62,8 @@ impl Columns {
     }
 }
 
-pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
+/// La lista que se está viendo. Con `hints` se recuerdan en su borde las teclas para empezar.
+pub fn draw(area: Rect, buf: &mut Buffer, app: &App, skin: Skin, hints: bool) {
     let theme = &app.config.theme;
     let view = app.view();
     let active = app.focus == Focus::Content;
@@ -71,14 +72,17 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         Content::Queue => format!("{} ({})", view.title, app.player.queue.len()),
         _ => view.title.to_string(),
     };
-    let mut inner = panel(area, buf, app, &title, active);
-    if !app.config.search.bar {
-        keys(area, buf, app, title.width() as u16);
+    let mut inner = skin.panel(area, buf, app, &title, active);
+    app.touch(area, Hit::Panel(Focus::Content));
+    let title = skin.title(&title).width() as u16;
+    // Sin marco ni título no hay dónde.
+    if hints && inner.y > area.y {
+        keys(area, buf, app, title);
     }
     if let Content::Search { query, tab, lists } = &view.content
         && !query.is_empty()
     {
-        tabs(inner, buf, theme, *tab, lists);
+        tabs(inner, buf, app, *tab, lists);
         inner.y += 1;
         inner.height -= 1;
     }
@@ -101,6 +105,8 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     if app.notice.is_none()
         && let Some(status) = status
     {
+        // Sin marco, se lleva una fila.
+        inner.height -= u16::from(skin.is_bare());
         put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {status} "), theme.notice);
     }
 
@@ -147,6 +153,9 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
         // Los textos, a media altura de la portada.
         let y = (place.y + (tall(i) - 1) / 2).min(place.bottom() - 1);
         let selected = i == view.selected;
+        if !matches!(items.and_then(|items| items.get(i)), Some(Item::Heading(_))) {
+            app.touch(place, Hit::Row(i));
+        }
         let mut line = |number: usize, playing: bool, cells: [&str; 4]| {
             let style = row_style(theme, selected, active, playing);
             if selected && active {
@@ -250,7 +259,8 @@ fn row(buf: &mut Buffer, y: u16, cols: &Columns, number: &str, cells: [&str; 4],
     }
 }
 
-fn tabs(area: Rect, buf: &mut Buffer, theme: &Theme, current: usize, lists: &[List; 4]) {
+fn tabs(area: Rect, buf: &mut Buffer, app: &App, current: usize, lists: &[List; 4]) {
+    let theme = &app.config.theme;
     let mut x = area.x + 1;
     for (i, (name, list)) in TABS.iter().zip(lists).enumerate() {
         let style = if i == current { theme.title(true).add_modifier(Modifier::UNDERLINED) } else { theme.dim() };
@@ -261,7 +271,9 @@ fn tabs(area: Rect, buf: &mut Buffer, theme: &Theme, current: usize, lists: &[Li
             _ => format!("{name} ({}{})", list.items.len(), if list.has_more() { "+" } else { "" }),
         };
         let left = area.right().saturating_sub(x) as usize;
-        x = buf.set_stringn(x, area.y, text, left, style).0 + 2;
+        let end = buf.set_stringn(x, area.y, text, left, style).0;
+        app.touch(Rect { x, y: area.y, width: end - x, height: 1 }, Hit::Tab(i));
+        x = end + 2;
     }
 }
 

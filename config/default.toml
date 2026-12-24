@@ -37,7 +37,13 @@ rows = ["search", "panels", "visualizer", "player"]
 # De izquierda a derecha. Sin "sidebar", la barra lateral se abre con Tab.
 panels = ["sidebar", "content"]
 sidebar_width = 0           # en celdas (12-80); con 0 depende del ancho de la ventana
-player = "full"             # "full" o "compact", que ocupa una sola línea
+# El plano de la pantalla: "classic" es el de rows y panels; los demás, "columns" (dos columnas), "wide" (tres),
+# "cover" (portada grande) y "minimal" (mínima), llevan sus piezas en su sitio. O un archivo tuyo, como
+# pantallas/la-mia.txt. Se hacen y se prueban en el taller: tecla o, Pantalla.
+screen = "classic"
+# El reproductor: "full" (completo), "compact" (una línea), "card" (tarjeta), "buttons" (con botones), "center"
+# (centrado), "slim" (fino), "cassette" (casete) o un archivo tuyo, como reproductores/el-mio.txt.
+player = "full"
 # "rounded", "plain", "thick", "double", "ascii", "none" o tus ocho caracteres, desde arriba a la
 # izquierda en el sentido de las agujas del reloj: "╭─╮│╯─╰│"
 borders = "rounded"
@@ -60,6 +66,21 @@ order = "›"
 progress = "━"
 progress_rest = "─"
 progress_head = ""          # el punto por el que va la canción, por ejemplo "●"
+play = "▶"                  # estos, en los botones del reproductor
+pause = "▮▮"
+previous = "│◀"
+next = "▶│"
+back = "◀◀"
+forward = "▶▶"
+shuffle = "⇄"
+repeat = "↻"
+repeat_one = "↻1"
+unlike = "♡"                # me gusta, sin marcar
+quieter = "-"
+louder = "+"
+queue = "≡"
+save = "+♪"
+menu = "☼"
 
 [animations]
 enabled = false             # solo hay movimiento mientras algo suena, carga o cambia; en pausa no gasta nada
@@ -94,22 +115,25 @@ fps = 30                    # fotogramas por segundo (5-120)
 characters = ""             # las letras de "wipe", "decode", "rain"…; vacío, las de cada uno
 
 [ui]
-show_covers = true          # la portada de lo que suena, debajo de la barra lateral
+show_covers = true          # la portada de lo que suena, debajo de la barra lateral si no está ya en otro sitio
 list_covers = 3             # la portada de cada canción, en las listas: las filas que ocupa (2-6); 0, ninguna.
                             # Va donde estaría el número
 sharp_images = true         # las portadas y la imagen de fondo, con todos sus puntos en las terminales que saben
                             # pintarlas, como Windows Terminal desde la versión 1.22; en las demás, o con false,
                             # se hacen con caracteres
+mouse = true                # los botones, las listas y la barra de progreso se pulsan con el ratón. Para seleccionar
+                            # texto con él, como siempre en la terminal, mantén pulsada Mayús
 for_you = true              # el inicio empieza con canciones parecidas a las que escuchas en este PC
 
 [search]
-# El buscador se abre en el centro con la tecla de buscar. Si lo que escribes empieza por "/" es una orden, como
-# "/play rock r 2"; con "/" salen todas.
+# Si lo que escribes al buscar empieza por "/" es una orden, como "/play rock r 2"; con "/" salen todas.
+center = true               # el buscador se abre en un cuadro en el centro, con sugerencias; con false, se escribe
+                            # en la barra de arriba, como antes
 width = 76                  # celdas del cuadro (40-160)
 rows = 10                   # sugerencias que se ven a la vez (3-20)
 online = true               # también las de YouTube Music, cada vez que dejas de escribir un momento
 dim = true                  # apaga lo que queda detrás mientras está abierto
-bar = false                 # además, una barra fija en la pantalla, donde diga "search" en layout.rows
+bar = false                 # la barra se ve siempre, donde diga "search" en layout.rows; con center = false, también
 
 [player]
 similar = true              # detrás de una canción suelta puesta desde el buscador, otras parecidas

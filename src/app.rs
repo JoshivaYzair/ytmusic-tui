@@ -4,6 +4,7 @@ mod account;
 mod arts;
 mod gallery;
 mod look;
+mod mouse;
 mod orders;
 mod palette;
 mod pictures;
@@ -23,6 +24,7 @@ use ratatui::layout::Rect;
 
 use crate::account::{Change, Job as AccountJob, LIKES};
 use crate::config::{Config, Setting};
+use crate::design::map::What;
 use crate::keys::{Action, typed};
 use crate::layout::Row;
 use crate::library::Library;
@@ -38,6 +40,7 @@ use arts::Arts;
 pub use arts::HEARD;
 pub use gallery::Choose;
 pub use look::{Look, Moment};
+pub use mouse::Hit;
 use orders::Asked;
 pub use palette::{Icon, Offer, Palette, Target};
 pub use pictures::Pictures;
@@ -394,6 +397,10 @@ pub struct App {
     pub dialog_area: Cell<Rect>,
     backdrop: Backdrop,
     pub arts: Arts,
+    /// Lo que se puede pulsar con el ratón; lo apunta el dibujo.
+    pub hits: RefCell<Vec<(Rect, Hit)>>,
+    /// El volumen, mientras se arrastra.
+    held: Option<Rect>,
     /// El momento que se está dibujando; lo dice el dibujo.
     pub clock: Cell<Option<Instant>>,
     /// Hasta cuándo se ve el volumen en grande.
@@ -442,6 +449,8 @@ impl App {
             dialog_area: Cell::default(),
             backdrop: Backdrop::default(),
             arts: Arts::default(),
+            hits: RefCell::default(),
+            held: None,
             clock: Cell::default(),
             volume_until: None,
             config,
@@ -475,6 +484,7 @@ impl App {
         };
         app.set_scene(false);
         app.set_arts(false);
+        app.set_designs(false);
         app.set_ears();
         app.open_section(Section::Home, Instant::now());
         app
@@ -738,7 +748,7 @@ impl App {
         self.configure(&Setting::new("visualizer", "enabled", on.to_string()));
         let state = match (on, self.room.get()) {
             (false, _) => "no",
-            (true, 0) if !self.config.layout.rows.contains(&Row::Visualizer) => {
+            (true, 0) if !self.has_piece(What::Visualizer, Row::Visualizer) => {
                 "sí, pero tu disposición de la pantalla no lo incluye"
             }
             (true, 0) => "sí, pero hace falta una ventana más alta para verlo",
@@ -1149,18 +1159,25 @@ impl App {
         if let Content::Search { tab, query, .. } = &mut view.content
             && !query.is_empty()
         {
-            *tab = (*tab + 1) % TABS.len();
-            let more = *tab != 0;
-            view.selected = 0;
-            view.offset.set(0);
-            if more {
-                if matches!(self.view().list(), Some(List { load: Load::Waiting, .. })) {
-                    self.load();
-                }
+            let next = (*tab + 1) % TABS.len();
+            self.open_tab(next);
+            if next != 0 {
                 return;
             }
         }
         self.focus = Focus::Sidebar;
+    }
+
+    /// Enseña una categoría de los resultados, y la pide si todavía no se había visto.
+    fn open_tab(&mut self, to: usize) {
+        let view = self.view_mut();
+        let Content::Search { tab, .. } = &mut view.content else { return };
+        *tab = to;
+        view.selected = 0;
+        view.offset.set(0);
+        if matches!(self.view().list(), Some(List { load: Load::Waiting, .. })) {
+            self.load();
+        }
     }
 
     fn back(&mut self) {

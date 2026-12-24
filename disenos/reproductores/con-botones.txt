@@ -1,0 +1,5 @@
+# Lo que suena a la izquierda, los botones en el centro y el volumen a la derecha.
+colors = { artista = "dim", tiempo = "dim", total = "dim" }
+===
+ {titulo:28%}{>}{aleatorio} {anterior} {play} {siguiente} {repetir}{>}{gusta:4>}{volumen:24%>} 
+ {artista:28%}{>}{tiempo} {progreso:36%} {total}{>}{puesto:28%>} 

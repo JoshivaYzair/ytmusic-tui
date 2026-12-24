@@ -1,0 +1,27 @@
+# Tu pantalla: un plano en el que cada letra es una pieza. Cuanto más la repitas, más sitio ocupa.
+#
+# Guarda el archivo para ver el cambio. Todo lo que se puede poner está en guia-disenos.txt.
+# Las líneas que empiezan por # son notas: quítale la # a una opción para usarla.
+#
+#   l  la lista de canciones (tiene que estar)
+#   s  las secciones            p  tus playlists        m  las dos, con la portada
+#   r  el reproductor           n  el nombre de lo que suena
+#   i  la imagen de la portada  c  la cola              v  las barras de sonido
+#   b  el buscador              a  la ayuda: las teclas
+#   x, y, z  textos tuyos       .  un hueco
+
+player = "card"           # el reproductor que se pone al elegirla
+# borders = "none"        # sin marcos; o "rounded", "double", "thick"…
+
+# De cada pieza se puede decir lo que mide, en letras o en parte de la pantalla, y cómo es:
+s = { width = 24 }
+i = { width = 30, height = 15 }
+# l = { title = "Mi música", background = "#1e1e2e" }
+# x = { text = "MI RADIO", color = "accent", align = "center" }
+===
+sslllliii
+sslllliii
+ppllllccc
+ppllllccc
+rrrrrrrrr
+aaaaaaaaa

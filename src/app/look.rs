@@ -6,7 +6,7 @@ use ratatui::style::Color;
 use super::*;
 use crate::art::Kind;
 use crate::config::{colors, quoted};
-use crate::layout::{Borders, Listed, Loader, Panel, Pick, PlayerSize, Row, Transition, Transitions, file_name};
+use crate::layout::{Borders, Decks, Listed, Loader, Panel, Pick, Row, Screens, Transition, Transitions, file_name};
 use crate::scene;
 use crate::theme::{BASIC, PARTS};
 use crate::window::{self, Place};
@@ -32,10 +32,13 @@ pub enum Look {
     Borders,
     Sidebar,
     SidebarWidth,
+    Center,
     Search,
     Suggestions,
+    Mouse,
+    Screen,
     Player,
-    PlayerSize,
+    Deck,
     Volume,
     VolumeWidth,
     VolumePercent,
@@ -127,16 +130,19 @@ impl Look {
         (
             "Pantalla",
             &[
+                (Self::Screen, "Diseño de la pantalla"),
+                (Self::Deck, "Diseño del reproductor"),
+                (Self::Player, "Sitio del reproductor"),
                 (Self::Cover, "Portada de lo que suena"),
                 (Self::ListCovers, "Portadas en las listas"),
                 (Self::Sharp, "Imágenes nítidas"),
                 (Self::Borders, "Bordes"),
                 (Self::Sidebar, "Barra lateral"),
                 (Self::SidebarWidth, "Ancho de la barra lateral"),
+                (Self::Center, "Buscador en el centro"),
                 (Self::Search, "Barra fija para buscar"),
                 (Self::Suggestions, "Sugerencias de YouTube Music"),
-                (Self::Player, "Reproductor"),
-                (Self::PlayerSize, "Tamaño del reproductor"),
+                (Self::Mouse, "Ratón"),
             ],
         ),
         (
@@ -208,6 +214,8 @@ impl Look {
     }
 }
 
+/// Lo que vale una fila que no hace nada con una pantalla dibujada.
+const MAPPED: &str = "lo dice el diseño";
 /// Los sitios de una pieza de la pantalla.
 const PLACES: [&str; 3] = ["arriba", "abajo", "no"];
 const SIDES: [&str; 3] = ["izquierda", "derecha", "no"];
@@ -264,6 +272,7 @@ impl App {
     pub fn look(&self, look: Look) -> String {
         let (layout, bars) = (&self.config.layout, &self.config.visualizer);
         match look {
+            Look::Search | Look::Player | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => MAPPED.into(),
             Look::Theme => self.config.theme.name.clone(),
             Look::Colors | Look::NewTheme | Look::Studio => String::new(),
             Look::File => self.file().and_then(|path| path.file_name()?.to_str()).unwrap_or("no hay").into(),
@@ -297,12 +306,14 @@ impl App {
             Look::Sidebar => SIDES[self.side_place()].into(),
             Look::SidebarWidth if layout.sidebar_width == 0 => "automático".into(),
             Look::SidebarWidth => format!("{} celdas", layout.sidebar_width),
-            Look::Search if !self.config.search.bar => "no".into(),
+            Look::Center => yes(self.config.search.center),
+            Look::Search if !self.config.search.bar && self.config.search.center => "no".into(),
             Look::Search => PLACES[self.place(Row::Search)].into(),
+            Look::Mouse => yes(self.config.ui.mouse),
+            Look::Screen => layout.screen.text().into(),
+            Look::Deck => layout.player.text().into(),
             Look::Suggestions => yes(self.config.search.online),
             Look::Player => PLACES[self.place(Row::Player)].into(),
-            Look::PlayerSize if layout.player == PlayerSize::Compact => "una línea".into(),
-            Look::PlayerSize => "completo".into(),
             Look::Visualizer if !bars.enabled => "no".into(),
             Look::Visualizer => PLACES[self.place(Row::Visualizer)].into(),
             Look::Bars => bars.style.text().into(),
@@ -435,6 +446,8 @@ impl App {
                 Look::Scene => self.open_studio(Kind::Scene, None, None),
                 Look::Loader => self.open_studio(Kind::Loader, None, None),
                 Look::Bars => self.open_studio(Kind::Bars, None, None),
+                Look::Screen => self.open_studio(Kind::Screen, None, None),
+                Look::Deck => self.open_studio(Kind::Player, None, None),
                 look if look.needs_window() && !self.has_window(look) => self.change(look, true),
                 Look::Strength
                 | Look::Frames
@@ -508,6 +521,10 @@ impl App {
             return;
         }
         let settings = match look {
+            Look::Search | Look::Player | Look::Sidebar | Look::SidebarWidth if self.map().is_some() => {
+                self.notice = Some("Con este diseño de la pantalla, su sitio lo dice el propio diseño".into());
+                return;
+            }
             Look::Theme => return self.change_theme(forward),
             Look::Colors | Look::NewTheme | Look::File | Look::Studio => return,
             Look::Ground => {
@@ -578,6 +595,14 @@ impl App {
                 };
                 set("layout", "sidebar_width", if WIDTHS.contains(&width) { width } else { 0 }.to_string())
             }
+            Look::Center => toggle("search", "center", self.config.search.center),
+            Look::Mouse => toggle("ui", "mouse", self.config.ui.mouse),
+            Look::Screen => self.with_player(next(&layout.screen, self.config.arts(Kind::Screen), forward)),
+            Look::Deck => set("layout", "player", next(&layout.player, self.config.arts(Kind::Player), forward)),
+            Look::Search if !self.config.search.center => {
+                // Es donde se escribe: siempre está en algún sitio.
+                set("layout", "rows", self.moved(Row::Search, usize::from(self.place(Row::Search) == 0)))
+            }
             Look::Search => {
                 let at = if self.config.search.bar { self.place(Row::Search) } else { 2 };
                 let to = turn(at, 3);
@@ -590,10 +615,6 @@ impl App {
             }
             Look::Suggestions => toggle("search", "online", self.config.search.online),
             Look::Player => set("layout", "rows", self.moved(Row::Player, turn(self.place(Row::Player), 3))),
-            Look::PlayerSize => {
-                let size = if layout.player == PlayerSize::Full { "compact" } else { "full" };
-                set("layout", "player", quoted(size))
-            }
             Look::Visualizer => {
                 let at = if self.config.visualizer.enabled { self.place(Row::Visualizer) } else { 2 };
                 let to = turn(at, 3);
@@ -698,6 +719,21 @@ impl App {
             settings.iter().for_each(|setting| self.configure(setting));
         }
         self.preview(look);
+    }
+
+    /// Lo que hay que cambiar para usar una pantalla: con ella va el reproductor que propone, salvo que la
+    /// persona ya use uno suyo. `screen` está entre comillas, como en el archivo.
+    pub(super) fn with_player(&self, screen: String) -> Vec<Setting> {
+        let own = self.config.layout.player.file().is_some();
+        let map = Pick::<Screens>::try_from(screen.trim_matches('"').to_owned()).and_then(|pick| self.read_map(&pick));
+        let player = map.ok().and_then(|map| map.player).filter(|_| !own);
+        // Puede nombrar uno que ya no está.
+        let there = |name: &String| match Pick::<Decks>::try_from(name.clone()) {
+            Ok(pick) => pick.file().is_none_or(|file| self.config.file_of(file).exists()),
+            Err(_) => false,
+        };
+        let player = player.filter(there).map(|name| Setting::new("layout", "player", quoted(&name)));
+        [Setting::new("layout", "screen", screen)].into_iter().chain(player).collect()
     }
 
     /// Enseña en el propio menú lo que se acaba de elegir.
@@ -820,6 +856,7 @@ impl App {
         self.player.configure(&self.config.player);
         self.set_scene(false);
         self.set_arts(false);
+        self.set_designs(false);
         self.set_ears();
         self.restyle = true;
     }
@@ -827,7 +864,7 @@ impl App {
     /// Aplica los cambios hechos en los archivos con otro programa. Devuelve si había alguno.
     pub fn reload(&mut self) -> bool {
         let done = self.config.reload();
-        let arts = self.set_scene(true) | self.set_arts(true);
+        let arts = self.set_scene(true) | self.set_arts(true) | self.set_designs(true);
         self.refresh_studio();
         self.set_ears();
         let Some(done) = done else { return arts || self.studio().is_some() };

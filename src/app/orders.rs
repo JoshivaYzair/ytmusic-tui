@@ -138,9 +138,9 @@ impl App {
             Kind::Studio => {
                 let (kind, name) = command::creating(rest);
                 if !rest.is_empty() && (kind.is_none() || !name.is_empty()) {
-                    return Err("Escribe transiciones, fondos, cargas o barras".into());
+                    return Err("Escribe pantallas, reproductores, transiciones, fondos, cargas o barras".into());
                 }
-                self.open_studio(kind.unwrap_or(art::Kind::Transition), None, None);
+                self.open_studio(kind.unwrap_or(art::Kind::Screen), None, None);
             }
             Kind::Create => match command::creating(rest) {
                 (Some(kind), "") => self.ask_name(Naming::Art(kind, None), None),

@@ -4,7 +4,8 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 use super::content::wrap;
-use super::{cover_at, popup, put};
+use super::dialog::boxed;
+use super::{Hit, cover_in, put};
 use crate::app::App;
 use crate::keys::Action;
 
@@ -18,26 +19,18 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App) {
     let next = format!("{}/{}: otra canción", key(Action::Previous), key(Action::Next));
     let hint = format!("{next} · {}: cerrar", key(Action::FullCover));
     let size = (area.width.saturating_sub(2), area.height.saturating_sub(2));
-    let inner = popup(area, buf, app, size, "Suena ahora", &hint);
+    // El reproductor sigue a la vista, y se puede pulsar.
+    app.touch(area, Hit::Close);
+    let inner = boxed(area, buf, app, size, "Suena ahora", &hint);
     let Some(track) = app.player.track() else {
         put(buf, inner.x + 1, inner.y, inner.width - 2, "Nada en reproducción", theme.dim());
         return;
     };
     let beside = inner.width >= WITH_TEXTS;
     let room = (inner.width - if beside { TEXTS } else { 0 }, inner.height);
-    app.pictures.cover_room.set(room);
-    // Mientras llega, los textos ya están en su sitio.
-    let (width, height) = app.cover_size(track, room);
-    let x = inner.x + if beside { 0 } else { (inner.width - width) / 2 };
-    let place = Rect { x, y: inner.y + (inner.height - height) / 2, width, height };
-    match (app.cover(), &app.pictures.no_cover) {
-        // La que había en la barra lateral mide otra cosa.
-        (Some(picture), _) if (picture.width, picture.height()) == (width, height) => {
-            cover_at(place, buf, app, picture)
-        }
-        (None, Some(_)) => put(buf, place.x + 1, place.y, width.saturating_sub(2), "Sin portada", theme.dim()),
-        _ => {}
-    }
+    // Con los textos al lado, pegada a la izquierda.
+    let width = if beside { app.cover_size(track, room).0 } else { room.0 };
+    let place = cover_in(Rect { width, ..inner }, buf, app);
     if !beside {
         return;
     }

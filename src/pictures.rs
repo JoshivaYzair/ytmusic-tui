@@ -50,19 +50,28 @@ pub struct Reply {
     pub film: Result<Arc<Film>, String>,
 }
 
+/// Tamaños en los que se puede ver a la vez una portada.
+const MAX_SIZES: usize = 4;
+
 /// Prepara lo que se le pide hasta que se cierra el canal. De cada clase solo importa lo último.
 pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> bool) {
-    let (mut cover, mut list, mut file, mut sample) = (None, VecDeque::new(), None, None);
+    let (mut covers, mut list, mut file, mut sample) = (VecDeque::<Wanted>::new(), VecDeque::new(), None, None);
     let mut last = Cover::default();
     loop {
-        let idle = cover.is_none() && list.is_empty() && file.is_none() && sample.is_none();
+        let idle = covers.is_empty() && list.is_empty() && file.is_none() && sample.is_none();
         let new = if idle { jobs.recv().ok() } else { None };
         let mut any = new.is_some();
         for job in new.into_iter().chain(jobs.try_iter()) {
             any = true;
             let (width, height, cell) = (job.width, job.height, job.cell);
             match job.source {
-                Source::Cover(_) => cover = Some(job),
+                Source::Cover(_) => {
+                    covers.retain(|old| old.source == job.source);
+                    covers.push_back(job);
+                    if covers.len() > MAX_SIZES {
+                        covers.pop_front();
+                    }
+                }
                 Source::List(songs) => {
                     let one = |song| Wanted { source: Source::List(vec![song]), width, height, cell };
                     list = songs.into_iter().map(one).collect();
@@ -71,7 +80,7 @@ pub fn serve(client: &Client, jobs: &Receiver<Wanted>, reply: impl Fn(Reply) -> 
                 Source::Sample(_) => sample = Some(job),
             }
         }
-        let next = sample.take().or_else(|| cover.take()).or_else(|| list.pop_front()).or_else(|| file.take());
+        let next = sample.take().or_else(|| covers.pop_front()).or_else(|| list.pop_front()).or_else(|| file.take());
         let Some(wanted) = next else { if any { continue } else { return } };
         let film = match &wanted.source {
             Source::Cover(video) => cover_of(client, video, &wanted, &mut last),

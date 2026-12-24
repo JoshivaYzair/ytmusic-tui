@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -6,7 +7,7 @@ use std::time::Instant;
 use std::{env, io, mem, thread};
 
 use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseEventKind};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::SetTitle;
 use ytmusic_tui::account::{self, Google, Service, browser};
@@ -104,7 +105,14 @@ fn start() -> Result<(), String> {
     // Restaura la terminal al salir y también si hay un pánico.
     ratatui::try_init()
         .and_then(|terminal| {
+            // También si hay un pánico: si no, cada clic escribiría letras en la terminal.
+            let hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let _ = watch_mouse(false);
+                hook(info);
+            }));
             let result = margin::set(background).and_then(|()| watch_focus(true)).and_then(|()| run(terminal, app));
+            let _ = watch_mouse(false);
             let _ = watch_focus(false);
             let _ = margin::reset();
             window::restore();
@@ -134,6 +142,23 @@ fn watch_focus(on: bool) -> io::Result<()> {
         hook(info);
     }));
     execute!(io::stdout(), EnableFocusChange)
+}
+
+/// Pide a la terminal los clics, la rueda y lo que se arrastra. Los movimientos sueltos no: despertarían a la
+/// aplicación para nada.
+fn watch_mouse(on: bool) -> io::Result<()> {
+    use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+    if cfg!(windows) {
+        // La consola los manda todos, y no hay otra forma.
+        return if on {
+            execute!(io::stdout(), EnableMouseCapture)
+        } else {
+            execute!(io::stdout(), DisableMouseCapture)
+        };
+    }
+    let mode = if on { 'h' } else { 'l' };
+    write!(io::stdout(), "\x1b[?1000{mode}\x1b[?1002{mode}\x1b[?1006{mode}")?;
+    io::stdout().flush()
 }
 
 enum Message {
@@ -188,6 +213,8 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         execute!(io::stdout(), SetTitle("YouTube Music"))?;
     }
     let mut background = app.config.theme.background;
+    // Antes ha tenido que contestar la terminal: las respuestas y los clics llegan por el mismo sitio.
+    let mut mouse = false;
     let mut timer = Timer::default();
     let mut redraw = true;
     loop {
@@ -242,6 +269,10 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
         if background != app.margin() {
             background = app.margin();
             margin::set(background)?;
+        }
+        if mouse != app.config.ui.mouse {
+            mouse = app.config.ui.mouse;
+            watch_mouse(mouse)?;
         }
         let now = Instant::now();
         redraw |= app.animate(now, |out| engine.listen(out));
@@ -299,6 +330,7 @@ fn run(mut terminal: DefaultTerminal, mut app: App) -> io::Result<()> {
                 // Windows también avisa al soltar la tecla.
                 Message::Terminal(ev) => match ev? {
                     Event::Key(key) if key.kind != KeyEventKind::Release => app.key(&key, Instant::now()),
+                    Event::Mouse(ev) if ev.kind != MouseEventKind::Moved => app.mouse(&ev, Instant::now()),
                     Event::Resize(..) => true,
                     // Quizá se vuelve de cambiar la configuración en otra ventana.
                     Event::FocusGained => app.reload(),

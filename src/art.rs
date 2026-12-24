@@ -17,7 +17,7 @@ use crate::formula::{Code, Compiler, SLOTS, Slots};
 use crate::layout::check_characters;
 use crate::scene::{self, Ink, Scene, unit};
 use crate::theme::Gradient;
-pub use library::{GUIDE, Included, blank, included};
+pub use library::{Included, blank, guide, included, known};
 
 /// La terminación de los archivos.
 pub const FILE: &str = "txt";
@@ -33,10 +33,20 @@ pub enum Kind {
     Loader,
     /// Las barras de sonido.
     Bars,
+    /// La pantalla entera. Este y el siguiente no son animaciones, sino diseños: los lee `design`.
+    Screen,
+    /// El reproductor.
+    Player,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Transition, Self::Scene, Self::Loader, Self::Bars];
+    pub const ALL: [Self; 6] = [Self::Screen, Self::Player, Self::Transition, Self::Scene, Self::Loader, Self::Bars];
+    /// Los que son animaciones.
+    pub const ARTS: [Self; 4] = [Self::Transition, Self::Scene, Self::Loader, Self::Bars];
+
+    pub fn is_design(self) -> bool {
+        matches!(self, Self::Screen | Self::Player)
+    }
 
     /// Su carpeta, junto al archivo de configuración.
     pub fn folder(self) -> &'static str {
@@ -45,6 +55,8 @@ impl Kind {
             Self::Scene => "fondos",
             Self::Loader => "cargas",
             Self::Bars => "barras",
+            Self::Screen => "pantallas",
+            Self::Player => "reproductores",
         }
     }
 
@@ -54,6 +66,8 @@ impl Kind {
             Self::Scene => "Fondos",
             Self::Loader => "Al cargar",
             Self::Bars => "Barras de sonido",
+            Self::Screen => "Pantalla",
+            Self::Player => "Reproductor",
         }
     }
 }
@@ -61,7 +75,7 @@ impl Kind {
 /// Las opciones que hay. Las que no son de todas dicen de cuáles son.
 const OPTIONS: [(&str, &[Kind]); 27] = {
     use Kind::{Loader, Scene, Transition};
-    const ALL: &[Kind] = &Kind::ALL;
+    const ALL: &[Kind] = &Kind::ARTS;
     const DRAWN: &[Kind] = &[Scene, Loader, Kind::Bars];
     const PASSING: &[Kind] = &[Transition];
     [
@@ -857,7 +871,7 @@ mod tests {
 
     #[test]
     fn everything_included_works_and_can_be_copied() {
-        for kind in Kind::ALL {
+        for kind in Kind::ARTS {
             let blank = Included { kind, name: "nueva", like: None, text: blank(kind) };
             for included in included(kind).copied().chain([blank]) {
                 let name = format!("{}/{}", kind.folder(), included.name);
@@ -899,7 +913,7 @@ mod tests {
 
     #[test]
     fn the_guide_tells_every_name_and_option() {
-        let words: Vec<&str> = GUIDE.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+        let words: Vec<&str> = guide(Kind::Scene).1.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
         for (name, _) in OPTIONS {
             assert!(words.contains(&name), "falta {name}");
         }

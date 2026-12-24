@@ -1,0 +1,11 @@
+# Todo en el centro, con unas barras que siguen a la música.
+buttons = "round"
+colors = { detalle = "dim" }
+===
+{>}{barras:40}{>}
+{>}{titulo}{>}
+{>}{detalle}{>}
+{>}
+{>}{atras} {anterior} {play} {siguiente} {adelante}{>}
+{>}
+ {tiempo} {progreso} {total} 

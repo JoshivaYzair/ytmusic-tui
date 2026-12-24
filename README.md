@@ -48,7 +48,7 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | f | Ver la portada de lo que suena en grande |
 | v | Mostrar u ocultar el visualizador |
 | t | Cambiar de tema |
-| o | Personalizar: colores, fondo, disposición, volumen, animaciones y ventana |
+| o | Personalizar: colores, fondo, pantalla, reproductor, volumen, animaciones y ventana |
 | ? / q | Ayuda / salir |
 
 Mientras el buscador está abierto, las letras son texto: Esc lo cierra y los atajos vuelven a funcionar. Cada atajo dice lo que ha hecho en el borde inferior del panel central, y con la ayuda
@@ -56,6 +56,11 @@ abierta también se pueden usar.
 
 `l` y `g` se refieren a la canción seleccionada en el panel central o, desde la barra lateral, a la
 que suena.
+
+También se puede usar el ratón: un clic abre una sección, elige una canción (y otro la pone), pulsa los botones
+del reproductor o va a un punto de la barra de progreso; el volumen se arrastra, y la rueda baja por la lista
+que tiene debajo. Nada lo necesita. Mientras está encendido, la terminal no selecciona texto si no mantienes
+`Mayús`, y se pega con `Ctrl+V`. Se apaga en el menú, en «Ratón».
 
 ### Buscar y dar órdenes
 
@@ -112,8 +117,8 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/dibujo matrix` | Cambia el dibujo que se mueve detrás |
 | `/visualizador espejo` | Enseña u oculta las barras de sonido |
 | `/animaciones sí` | Enciende o apaga las animaciones |
-| `/taller fondos` | Mira, copia, edita y prueba animaciones |
-| `/crear fondo mi lluvia` | Crea una animación tuya, o una playlist |
+| `/taller fondos` | Mira, copia, edita y prueba pantallas, reproductores y animaciones |
+| `/crear fondo mi lluvia` | Crea una pantalla, un reproductor o una animación tuya, o una playlist |
 | `/letra Consolas 14` | Cambia la letra y su tamaño, en la ventana propia |
 | `/portada` | Enseña en grande la portada de lo que suena |
 | `/personalizar volumen` | Abre el menú de colores, disposición y animaciones |
@@ -129,8 +134,11 @@ opción de `config.toml`, y las va enseñando con lo que admite cada una.
 
 En `[search]` se cambian el tamaño del cuadro y si se apaga lo de detrás. Con `online = false` lo que escribes
 no sale del PC hasta que pulsas `Enter`: las sugerencias de YouTube Music también son de su API interna, y para
-darlas recibe el texto cada vez que paras. La barra fija de antes vuelve con «Barra fija para buscar», en el
-menú de personalizar.
+darlas recibe el texto cada vez que paras.
+
+Si prefieres la barra de antes, apaga «Buscador en el centro» en el menú: `/` y `:` escriben entonces en la
+barra, sin nada en medio y sin sugerencias, y las órdenes se despliegan pegadas a ella. «Barra fija para buscar»
+elige si se ve siempre, arriba o abajo, o solo mientras escribes.
 
 ### Lo que recomienda
 
@@ -243,12 +251,62 @@ Los temas con fondo propio piden a la terminal que pinte también su margen (OSC
 al salir (OSC 111). Si tu terminal no recupera su color, usa uno de los suyos. Si tiene una imagen de
 fondo, el margen se queda con ella: elige el color de fondo de la terminal en el menú, o la ventana propia.
 
+### La pantalla y el reproductor
+
+![Elegir un reproductor y una pantalla, usar los botones y dibujar un reproductor propio](docs/disenos.gif)
+
+En el menú, en «Pantalla», se eligen por separado y se ven al momento. Además de los de siempre, vienen incluidos
+estos reproductores: tarjeta, con botones, centrado, casete y fino.
+
+![Los reproductores que vienen incluidos](docs/reproductores.png)
+
+Y estas pantallas: dos columnas, tres columnas, portada grande y mínima. Cada una propone un reproductor, que
+luego se puede cambiar por otro.
+
+![Las pantallas que vienen incluidas](docs/pantallas.png)
+
+Las dos cosas se pueden hacer enteras. `Enter` sobre ellas, o `/taller`, abre el taller, que las enseña a la
+derecha: «Crear uno nuevo…» abre un archivo de texto que ya funciona, `e` hace una copia de uno incluido, y cada
+vez que se guarda el archivo se ve el cambio. Una pantalla es un plano, donde cada letra es una pieza:
+
+```
+borders = "none"
+s = { width = 24, title = "Mi música" }
+===
+sslllcc
+pplllcc
+iilllcc
+rrrrrrr
+```
+
+`l` es la lista, `s` las secciones, `p` tus playlists, `i` la portada, `c` la cola y `r` el reproductor; hay
+también barras de sonido, barra para buscar, ayuda, el nombre de lo que suena y textos tuyos. Las letras de cada
+pieza forman un rectángulo, y cada una admite su tamaño, su marco, su título y su color de fondo.
+
+Un reproductor se escribe tal como se ve, con lo que cambia entre llaves:
+
+```
+buttons = "round"
+colors = { titulo = "#ffcc00", play = "accent" }
+===
+ ##########  {titulo}{>}
+ ##########  {artista}{>}
+ ##########
+ ##########  {anterior} {play} {siguiente}{>}{volumen}
+ ##########
+ {tiempo} {progreso} {total}
+```
+
+La [guía](disenos/guia.txt) cuenta todo lo que se puede poner, y se abre desde el taller. Los archivos están
+junto a `config.toml`, en `pantallas` y `reproductores`: se pueden pasar a otra persona sin más. Si uno tiene un
+error, dice en qué línea y se ve el de siempre hasta que se arregla; donde un plano no cabe, también.
+
 ### Disposición y símbolos
 
-En `[layout]`: `rows` es lo que hay de arriba abajo y `panels`, de izquierda a derecha; lo que se quita
-no se ve. También el ancho de la barra lateral, el reproductor en una línea, las columnas de las listas
-y su orden, y los bordes, que admiten ocho caracteres cualesquiera. En `[symbols]`, los de la barra de
-progreso, el corazón y los del reproductor.
+Sin hacer un plano, la pantalla de siempre también se ordena en `[layout]`: `rows` es lo que hay de arriba abajo
+y `panels`, de izquierda a derecha; lo que se quita no se ve. También el ancho de la barra lateral, las columnas
+de las listas y su orden, y los bordes, que admiten ocho caracteres cualesquiera. En `[symbols]`, los de los
+botones, la barra de progreso y el corazón.
 
 ### Volumen y visualizador
 
@@ -427,6 +485,9 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `art.rs`: las animaciones de la persona, leídas de sus archivos. `formula.rs` convierte cada fórmula en una
   lista corta de pasos una sola vez, sin saltos ni repeticiones: siempre termina. `app/studio.rs` y
   `ui/studio.rs`: el taller. Las incluidas están en `animaciones/`.
+- `design/`: las pantallas (`map.rs`) y los reproductores (`deck.rs`), leídos una sola vez de sus archivos.
+  `ui/deck.rs` y `ui/pieces.rs` los dibujan. Los incluidos están en `disenos/`.
+- `app/mouse.rs`: el ratón. Cada dibujo apunta qué se puede pulsar y dónde; un clic hace lo mismo que la tecla.
 - `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
   `app/orders.rs` hace lo que dice cada orden.
 - `window.rs`: la ventana propia, en Windows. `window/settings.rs` añade y quita su perfil en los ajustes de
@@ -441,17 +502,17 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 
 Linux x86-64, terminal de 120×34, 24-12-2026, con `scripts/medir.py`:
 
-| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | Objetivo |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 20-40 MB |
-| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | menos de 70 MB |
-| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
-| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | |
-| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | |
-| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | |
-| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | lo mínimo |
-| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | |
-| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | |
+| | Fase 1 | Fase 2 | Fase 3 | 0.5.0 | 0.6.0 | 0.7.0 | 0.8.0 | 0.9.0 | 0.10.0 | 0.11.0 | 0.12.0 | 0.13.0 | Objetivo |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| RAM en reposo (RSS) | 3,3 MB | 15,9 MB | 16,9 MB | 17,0 MB | 17,4 MB | 17,3 MB | 17,9 MB | 19,0 MB | 17,5 MB | 18,8 MB | 18,9 MB | 21,1 MB | 20-40 MB |
+| RAM durante la reproducción | | | 23,7 MB | | 24,2 MB | 24,2 MB | 25,2 MB | 24,5 MB | 25,1 MB | 25,3 MB | 24,4 MB | 25,7 MB | menos de 70 MB |
+| CPU en reposo o en pausa | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | 0,00 % | cerca de 0 % |
+| CPU durante la reproducción | | | 1,8 % de un núcleo | | 1,0 % | | 2,2 % | 1,8 % | 1,2 % | 1,5 % | 1,5 % | 1,5 % | |
+| … con todas las animaciones | | | | | 2,1 % | | | | 1,7 % | | | | |
+| … y el visualizador (30 fotogramas/s) | | | 3,2 % (sin animaciones) | | 2,4 % | 2,5 % (sin animaciones) | | | | | | | |
+| Hasta la primera pantalla | 3,4 ms | 4,3 ms | 4,8 ms | 4,5 ms | 3,0 ms | 4,5 ms | 5,8 ms | 4,8 ms | 4,6 ms | 3,1 ms | 3,7 ms | 3,4 ms | lo mínimo |
+| Búsqueda, de Enter a los resultados | | 413 ms | 413 ms | 454 ms | 419 ms | 416 ms | 426 ms | 406 ms | 385 ms | 468 ms | 445 ms | 426 ms | |
+| Ejecutable de Linux / Windows | 995 / 861 KB | 1551 / 1378 KB | 2039 / 1864 KB | 2309 / 2138 KB | 2491 / 2306 KB | 2524 / 2349 KB | 3084 / 2957 KB | 3163 / 3038 KB | 3351 / 3291 KB | 3557 / 3486 KB | 3738 / 3655 KB | 3926 / 3844 KB | |
 
 La CPU de la reproducción se mide en unos nueve segundos, con canciones distintas en cada fase: sirve
 para ver el orden de magnitud, no para comparar décimas.
@@ -507,6 +568,20 @@ En todos los casos la aplicación ocupa entre 24,4 y 25,0 MB.
 
 El taller abierto gasta entre un 0,6 % (un fondo) y un 3 % (unas barras a 60) mientras enseña una muestra, y un
 0,00 % cuando pasa un minuto sin tocar nada.
+
+Con la 0.13.0, lo que gasta cada diseño mientras suena algo, con portadas nítidas:
+
+| | CPU de un núcleo | RAM |
+|---|---:|---:|
+| Pantalla clásica, reproductor completo | 1,5 % | 25,7 MB |
+| … con botones | 1,5 % | 25,9 MB |
+| … tarjeta, con su portada | 1,5 % | 28,6 MB |
+| … centrado, con sus barras a 60 fotogramas/s | 2,5 % | 25,9 MB |
+| Dos columnas y fino | 1,5 % | 25,7 MB |
+| Portada grande y tarjeta | 1,8 % | 29,1 MB |
+| En pausa, con cualquiera de ellos | 0,00 % | |
+
+La RAM en reposo depende de lo que YouTube ponga en Home: el mismo día, la 0.12.0 ocupaba 22,2 MB.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

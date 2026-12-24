@@ -1,5 +1,5 @@
-//! El taller: ver todas las animaciones en marcha, hacer una a partir de otra, probarla mientras se edita y
-//! usarla.
+//! El taller: ver los diseños y las animaciones en marcha, hacer uno a partir de otro, probarlo mientras se
+//! edita y usarlo.
 
 use std::fs;
 use std::time::SystemTime;
@@ -7,7 +7,9 @@ use std::time::SystemTime;
 use super::*;
 use crate::art::{Art, Included, Kind, blank, included};
 use crate::config::quoted;
-use crate::layout::{Bars, Listed, Loader, Transition, file_name};
+use crate::design::deck::Field;
+use crate::design::{Deck, Map};
+use crate::layout::{Bars, Decks, Listed, Loader, Screens, Transition, file_name};
 use crate::{scene, ui};
 
 /// Lo que se mueve la muestra sin que nadie toque nada: un taller olvidado no gasta.
@@ -38,6 +40,8 @@ pub enum Sample {
     Words,
     Known(&'static str),
     Own(Arc<Art>),
+    Deck(Box<Deck>),
+    Map(Box<Map>),
     /// Por qué no se puede usar.
     Bad(String),
 }
@@ -67,10 +71,11 @@ impl Studio {
     }
 
     /// Si la muestra tiene que saber cómo suena la música.
-    pub(super) fn listens(&self) -> bool {
+    pub fn listens(&self) -> bool {
         match &self.sample {
             Sample::Own(art) => self.kind == Kind::Bars || art.listens(),
             Sample::Known(_) => self.kind == Kind::Bars,
+            Sample::Deck(deck) => deck.has(Field::Bars),
             _ => false,
         }
     }
@@ -80,7 +85,12 @@ impl Studio {
     }
 
     fn moves(&self, now: Instant) -> bool {
-        matches!(self.sample, Sample::Known(_) | Sample::Own(_)) && self.since(now) < AWAKE
+        let moves = match &self.sample {
+            Sample::Known(_) | Sample::Own(_) => true,
+            Sample::Deck(deck) => deck.has(Field::Bars),
+            _ => false,
+        };
+        moves && self.since(now) < AWAKE
     }
 
     /// Los fotogramas por segundo de la muestra.
@@ -91,6 +101,7 @@ impl Studio {
             Kind::Scene => own.unwrap_or(config.scene.fps),
             Kind::Loader => own.unwrap_or(config.animations.fps),
             Kind::Bars => config.visualizer.fps.min(60),
+            Kind::Screen | Kind::Player => config.animations.fps,
         }
     }
 }
@@ -113,6 +124,8 @@ fn known(kind: Kind, config: &Config) -> Vec<(&'static str, &'static str)> {
             all
         }
         Kind::Bars => names::<Bars>(),
+        Kind::Screen => names::<Screens>(),
+        Kind::Player => names::<Decks>(),
     }
 }
 
@@ -125,6 +138,7 @@ impl App {
     /// Cómo se llama una fila.
     pub fn art_name<'a>(&self, kind: Kind, row: &'a Row) -> &'a str {
         match row {
+            Row::New if kind == Kind::Player => "Crear uno nuevo…",
             Row::New => "Crear una nueva…",
             Row::Own(file) => file_name(file),
             Row::Known(key) => known(kind, &self.config).iter().find(|(name, _)| name == key).map_or("", |(_, t)| t),
@@ -150,6 +164,8 @@ impl App {
             Kind::Scene => self.config.scene.name == key,
             Kind::Loader => self.config.animations.loader.key() == key,
             Kind::Bars => self.config.visualizer.style.key() == key,
+            Kind::Screen => self.config.layout.screen.key() == key,
+            Kind::Player => self.config.layout.player.key() == key,
         }
     }
 
@@ -194,21 +210,28 @@ impl App {
     /// Prepara la muestra de la fila elegida, desde el principio.
     fn show_sample(&self, studio: &mut Studio) {
         studio.saved = None;
+        let parse = |text: &str| match studio.kind {
+            Kind::Screen => Map::parse(text).map(|map| Sample::Map(Box::new(map))),
+            Kind::Player => Deck::parse(text).map(|deck| Sample::Deck(Box::new(deck))),
+            kind => Art::parse(kind, text).map(|art| Sample::Own(Arc::new(art))),
+        };
         studio.sample = match studio.row() {
+            Row::Known(key) if studio.kind.is_design() => {
+                parse(art::known(studio.kind, key).unwrap_or_default()).unwrap_or_else(Sample::Bad)
+            }
             Row::Known("" | "none") | Row::New | Row::Guide | Row::Folder => Sample::Words,
             Row::Known(key) => Sample::Known(key),
-            Row::Example(art) => match Art::parse(studio.kind, art.text) {
-                Ok(art) => Sample::Own(Arc::new(art)),
-                Err(why) => Sample::Bad(why),
-            },
+            Row::Example(art) => parse(art.text).unwrap_or_else(Sample::Bad),
             Row::Own(file) => {
                 let file = self.config.file_of(file);
                 // Antes de leerlo: si cambia mientras tanto, se vuelve a leer.
                 studio.saved = stamp(&file);
-                match Art::open(studio.kind, &file) {
-                    Ok(art) => Sample::Own(Arc::new(art)),
-                    Err(why) => Sample::Bad(why),
-                }
+                let sample = match studio.kind {
+                    Kind::Screen => Map::open(&file).map(|map| Sample::Map(Box::new(map))),
+                    Kind::Player => Deck::open(&file).map(|deck| Sample::Deck(Box::new(deck))),
+                    kind => Art::open(kind, &file).map(|art| Sample::Own(Arc::new(art))),
+                };
+                sample.unwrap_or_else(Sample::Bad)
             }
         };
         studio.time = Duration::ZERO;
@@ -274,7 +297,7 @@ impl App {
         self.dialog = Some(Dialog::Studio(studio));
         if changed {
             // Si es la que se está usando, también cambia ahí.
-            let _ = self.set_scene(true) | self.set_arts(true);
+            let _ = self.set_scene(true) | self.set_arts(true) | self.set_designs(true);
             self.set_ears();
         }
         true
@@ -306,10 +329,12 @@ impl App {
                 (Kind::Scene, _) => Look::Scene,
                 (Kind::Loader, _) => Look::Loader,
                 (Kind::Bars, _) => Look::Bars,
+                (Kind::Screen, _) => Look::Screen,
+                (Kind::Player, _) => Look::Deck,
             }),
             (_, Some(Action::Select)) => match studio.row().clone() {
                 Row::New => self.ask_name(Naming::Art(kind, moment), None),
-                Row::Guide => match self.config.write_guide() {
+                Row::Guide => match self.config.write_guide(kind) {
                     Ok(file) => self.edit = Some(file),
                     Err(e) => self.notice = Some(e),
                 },
@@ -320,7 +345,7 @@ impl App {
                 row => match &studio.sample {
                     Sample::Bad(_) => {
                         let edit = self.config.keys.label(Action::Rename);
-                        self.notice = Some(format!("Antes hay que arreglar el error: pulsa {edit} para editarla"));
+                        self.notice = Some(format!("Antes hay que arreglar el error: pulsa {edit} para editarlo"));
                     }
                     _ => {
                         if let Err(e) = self.use_art(kind, moment, &row) {
@@ -337,13 +362,13 @@ impl App {
             (KeyCode::Delete | KeyCode::Backspace, _) | (_, Some(Action::QueueRemove)) => match studio.row() {
                 Row::Own(file) => {
                     self.dialog = Some(Dialog::Confirm {
-                        title: "Borrar la animación",
+                        title: if kind.is_design() { "Borrar el diseño" } else { "Borrar la animación" },
                         question: format!("¿Borrar «{}»? El archivo no se puede recuperar.", file_name(file)),
-                        accept: "borrarla",
+                        accept: "borrar",
                         what: Confirmed::Art { kind, moment, file: file.clone() },
                     });
                 }
-                _ => self.notice = Some("Solo se pueden borrar las tuyas".into()),
+                _ => self.notice = Some("Solo se puede borrar lo que has hecho tú".into()),
             },
             _ => {
                 let before = studio.selected;
@@ -356,7 +381,7 @@ impl App {
         self.dialog.is_none()
     }
 
-    /// Usa una animación donde toca.
+    /// Usa un diseño o una animación donde toca.
     fn use_art(&mut self, kind: Kind, moment: Option<Moment>, row: &Row) -> Result<(), String> {
         let key = match row {
             Row::Own(file) => file.clone(),
@@ -388,6 +413,14 @@ impl App {
                 }
                 "Barras de sonido"
             }
+            Kind::Screen => {
+                self.with_player(value).iter().for_each(|setting| self.configure(setting));
+                "Pantalla"
+            }
+            Kind::Player => {
+                self.configure(&Setting::new("layout", "player", value));
+                "Reproductor"
+            }
         };
         // Lo que se acaba de elegir es para verlo.
         let animated = matches!(kind, Kind::Transition | Kind::Loader) && key != "none";
@@ -414,10 +447,10 @@ impl App {
         let (name, text) = match row {
             Row::Own(file) => {
                 self.edit = Some(self.config.file_of(file));
-                self.notice = Some("Cada vez que guardes el archivo, la verás aquí".into());
+                self.notice = Some("Cada vez que guardes el archivo, lo verás aquí".into());
                 return Ok(());
             }
-            Row::New | Row::Guide | Row::Folder => return Err("Elige antes una animación".into()),
+            Row::New | Row::Guide | Row::Folder => return Err("Elige antes cuál".into()),
             Row::Example(art) => (art.name.to_owned(), art.text.to_owned()),
             Row::Known(key) => match included(kind).find(|art| art.like == Some(key)) {
                 Some(art) => (art.name.to_owned(), art.text.to_owned()),
@@ -435,15 +468,15 @@ impl App {
         let copy = names.find(free).unwrap_or_default();
         let file = self.config.create_art(kind, &copy, &text)?;
         self.edit_new(kind, moment, &file);
-        self.notice = Some(format!("Se ha hecho una copia, «{copy}». Cada vez que la guardes, la verás aquí"));
+        self.notice = Some(format!("Se ha hecho una copia, «{copy}». Cada vez que la guardes, lo verás aquí"));
         Ok(())
     }
 
-    /// Crea una animación que ya hace algo, para cambiarla.
+    /// Crea un diseño o una animación que ya hace algo, para cambiarlo.
     pub(super) fn create_art(&mut self, name: &str, kind: Kind, moment: Option<Moment>) -> Result<(), String> {
         let file = self.config.create_art(kind, name, blank(kind))?;
         self.edit_new(kind, moment, &file);
-        self.notice = Some("Se ha abierto su archivo. Cada vez que lo guardes, la verás aquí".into());
+        self.notice = Some("Se ha abierto su archivo. Cada vez que lo guardes, lo verás aquí".into());
         Ok(())
     }
 
@@ -464,6 +497,8 @@ impl App {
             Kind::Scene => vec![("scene", "name")],
             Kind::Loader => vec![("animations", "loader")],
             Kind::Bars => vec![("visualizer", "style")],
+            Kind::Screen => vec![("layout", "screen")],
+            Kind::Player => vec![("layout", "player")],
         };
         let done = fs::remove_file(self.config.file_of(file)).map_err(|e| format!("No se ha podido borrar: {e}"));
         if done.is_ok() {

@@ -1,0 +1,8 @@
+# La portada en grande a la izquierda, con el reproductor debajo, y la lista a la derecha.
+player = "center"
+===
+iiiiilllll
+iiiiilllll
+iiiiilllll
+nnnnnlllll
+rrrrrlllll

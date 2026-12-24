@@ -1,4 +1,4 @@
-//! El buscador del centro: la línea en la que se escribe y, debajo, lo que se propone.
+//! El buscador: la línea en la que se escribe, en el centro o en su barra, y lo que se propone.
 
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Rect};
@@ -8,7 +8,8 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{field, fill, framed, put, scene, scroll};
+use super::dialog::{modal, touch_hint};
+use super::{Hit, field, fill, framed, put, scene, scroll};
 use crate::app::{App, Palette};
 use crate::sixel::UNDER;
 
@@ -23,29 +24,18 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, palette: &Palette) -> Posit
     }
     let width = (options.width + 2).min(area.width.saturating_sub(4));
     let inside = width - 4;
-    // Lo que ha salido mal ocupa el sitio de la explicación.
-    let (help, ink) = match &app.notice {
-        Some(notice) => (notice, theme.notice),
-        None => (&palette.help, theme.dim()),
-    };
-    let help: Vec<&str> = wrap(help, inside.into()).take(MAX_HELP).collect();
+    let help = Help::new(app, palette, inside);
     // El sitio se calcula con todas las filas que caben: la línea en la que se escribe no salta.
     let most = options.rows.min(area.height.saturating_sub(6));
     let y = area.y + (area.height - most - 4) / 2;
     let below = area.bottom() - y;
     // Lo que se explica no le quita el sitio a todas las filas.
-    let helped = if help.is_empty() { 0 } else { help.len() as u16 + u16::from(!palette.rows.is_empty()) };
-    let helped = helped.min((below - 4).saturating_sub(3));
+    let helped = help.height(palette).min((below - 4).saturating_sub(3));
     let rows = (palette.rows.len() as u16).min(most).min(below - 4 - helped);
     let has_more = rows + helped > 0;
     let height = 3 + u16::from(has_more) + rows + helped;
     let area = Rect { x: area.x + (area.width - width) / 2, y, width, height };
-    app.dialog_area.set(area);
-    Clear.render(area, buf);
-    buf.set_style(area, Style::new().bg(theme.background));
-    let borders = &app.config.layout.borders;
-    let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
-    let inner = framed(area, buf, app, borders, "", true);
+    let (inner, borders) = open(area, buf, app);
 
     let icon = &app.config.symbols.search;
     put(buf, inner.x + 1, inner.y, 2, icon, theme.accent());
@@ -57,13 +47,87 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, palette: &Palette) -> Posit
     if has_more {
         rule(inner, inner.y + 1, buf, app, borders);
     }
+    offers(Rect { y: inner.y + 2, height: rows + helped, ..inner }, buf, app, palette, (rows, &help, borders));
+    hint(area, buf, app, palette, rows);
+    cursor
+}
 
-    let list = Rect { y: inner.y + 2, height: rows, ..inner };
+/// Lo que se propone cuando se escribe en `typed`, la parte de la barra `bar` que es para eso: un cuadro pegado a
+/// ella, si hay algo.
+pub fn below(bar: Rect, typed: Rect, buf: &mut Buffer, app: &App, palette: &Palette) {
+    let screen = buf.area;
+    let width = (app.config.search.width + 2).min(bar.width);
+    let help = Help::new(app, palette, width.saturating_sub(4));
+    // Con la barra abajo, se abre hacia arriba.
+    let under = screen.bottom() - bar.bottom();
+    let over = bar.y - screen.y;
+    let room = under.max(over);
+    let helped = help.height(palette).min(room.saturating_sub(5));
+    let rows = (palette.rows.len() as u16).min(app.config.search.rows).min(room.saturating_sub(2 + helped));
+    if rows + helped == 0 {
+        // Fuera de la barra, un clic la cierra.
+        modal(app, screen, typed);
+        return;
+    }
+    let height = rows + helped + 2;
+    let y = if under >= over { bar.bottom() } else { bar.y - height };
+    let area = Rect { x: bar.x, y, width, height };
+    let (inner, borders) = open(area, buf, app);
+    app.touch(typed, Hit::Nothing);
+    offers(inner, buf, app, palette, (rows, &help, borders));
+    hint(area, buf, app, palette, rows);
+}
+
+/// La explicación de lo que se escribe. Lo que ha salido mal ocupa su sitio.
+struct Help<'a> {
+    lines: Vec<&'a str>,
+    ink: Style,
+}
+
+impl<'a> Help<'a> {
+    fn new(app: &'a App, palette: &'a Palette, width: u16) -> Self {
+        let (text, ink) = match &app.notice {
+            Some(notice) => (notice, app.config.theme.notice),
+            None => (&palette.help, app.config.theme.dim()),
+        };
+        Self { lines: wrap(text, width.into()).take(MAX_HELP).collect(), ink }
+    }
+
+    /// Lo que ocupa, con la línea que lo separa de las filas.
+    fn height(&self, palette: &Palette) -> u16 {
+        let lines = self.lines.len() as u16;
+        if lines == 0 { 0 } else { lines + u16::from(!palette.rows.is_empty()) }
+    }
+}
+
+/// Un cuadro vacío, y sus bordes.
+fn open<'a>(area: Rect, buf: &mut Buffer, app: &'a App) -> (Rect, border::Set<'a>) {
+    app.dialog_area.set(area);
+    modal(app, buf.area, area);
+    Clear.render(area, buf);
+    buf.set_style(area, Style::new().bg(app.config.theme.background));
+    let borders = &app.config.layout.borders;
+    let borders = if borders.name == "none" { border::ROUNDED } else { borders.set() };
+    (framed(area, buf, app, borders, "", true), borders)
+}
+
+/// Las filas que se proponen y, debajo, la explicación.
+fn offers(
+    area: Rect,
+    buf: &mut Buffer,
+    app: &App,
+    palette: &Palette,
+    (rows, help, borders): (u16, &Help, border::Set),
+) {
+    let theme = &app.config.theme;
+    let list = Rect { height: rows, ..area };
     let first = scroll(&palette.offset, palette.selected, rows.into(), palette.rows.len());
     for (y, i) in (list.y..list.bottom()).zip(first..palette.rows.len()) {
         let (row, selected) = (&palette.rows[i], i == palette.selected);
         let (style, dim) = if selected { (theme.selected, theme.selected) } else { (theme.text(), theme.dim()) };
-        fill(Rect { y, height: 1, ..list }, buf, style);
+        let line = Rect { y, height: 1, ..list };
+        fill(line, buf, style);
+        app.touch(line, Hit::Item(i));
         let icon = row.icon.symbol(&app.config.symbols);
         put(buf, list.x + 1, y, 2, icon, if selected { style } else { theme.accent() });
         let right = if selected { format!("{} →", row.verb) } else { row.what.clone() };
@@ -79,22 +143,25 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, palette: &Palette) -> Posit
             put(buf, list.x + 4 + used, y, room - used, &format!(" — {}", row.detail), dim);
         }
     }
-
     let mut y = list.bottom();
-    if helped > 0 && rows > 0 {
-        rule(inner, y, buf, app, borders);
+    if y < area.bottom() && rows > 0 {
+        rule(area, y, buf, app, borders);
         y += 1;
     }
-    for (y, line) in (y..inner.bottom()).zip(help) {
-        put(buf, inner.x + 1, y, inner.width - 2, line, ink);
+    for (y, line) in (y..area.bottom()).zip(&help.lines) {
+        put(buf, area.x + 1, y, area.width - 2, line, help.ink);
     }
+}
 
+/// Las teclas, en el borde de abajo.
+fn hint(area: Rect, buf: &mut Buffer, app: &App, palette: &Palette, rows: u16) {
     let mut hint = String::from("Enter: elegir · Tab: completar · Esc: cerrar");
     if rows < palette.rows.len() as u16 {
         hint = format!("↑↓: {} · {hint}", palette.rows.len());
     }
-    put(buf, area.x + 2, area.bottom() - 1, area.width - 4, &format!(" {hint} "), theme.notice);
-    cursor
+    let (y, width) = (area.bottom() - 1, area.width - 4);
+    put(buf, area.x + 2, y, width, &format!(" {hint} "), app.config.theme.notice);
+    touch_hint(app, Rect { x: area.x + 3, y, width, height: 1 }, &hint);
 }
 
 /// Una línea de lado a lado del cuadro.

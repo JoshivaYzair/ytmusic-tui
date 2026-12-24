@@ -1,0 +1,14 @@
+# Un casete. Lo que no va entre llaves es un dibujo, y puede ser cualquiera.
+borders = "none"
+text = "border_active"
+buttons = "brackets"
+colors = { detalle = "dim" }
+===
+{>}╭────────────────────────────────────────────╮{>}
+{>}│ A  {titulo:38}  │{>}
+{>}│    {detalle:38}  │{>}
+{>}│   ╭────────────────────────────────────╮   │{>}
+{>}│   │ (●)══{progreso:24}══(●) │   │{>}
+{>}│   ╰────────────────────────────────────╯   │{>}
+{>}│  {tiempo:13}{anterior} {play} {siguiente}{total:13>}  │{>}
+{>}╰──────○────────□────────────□────────○──────╯{>}
