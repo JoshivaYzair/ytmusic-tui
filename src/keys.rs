@@ -50,6 +50,7 @@ actions! {
     QueueAdd "queue_add" "Añadir a la cola"
     QueueShow "queue_show" "Ver la cola"
     Save "save" "Guardar en una playlist o en la biblioteca"
+    Links "links" "Añadir canciones con enlaces de YouTube"
     QueueRemove "queue_remove" "Quitar de la cola, la playlist o la biblioteca"
     Rename "rename" "Cambiar el nombre de tu playlist"
     FullCover "full_cover" "Ver la portada en grande"

@@ -1,6 +1,6 @@
 use std::io::{self, Read};
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -9,7 +9,8 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 use ureq::{Agent, Body};
 
 use super::{Error, Filter, Page, Parts, Request, Stream, parse, playlist, stream};
-use crate::model::Item;
+use crate::link::Link;
+use crate::model::{Collection, CollectionKind, Item, Track};
 
 /// El servidor de Google para la misma API que usa music.youtube.com.
 const API: &str = "https://youtubei.googleapis.com/youtubei/v1/";
@@ -24,6 +25,8 @@ const ANSWER: Duration = Duration::from_secs(5);
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 /// Un trozo de audio son unos 100 KB.
 const MAX_PART: u64 = 2 * 1024 * 1024;
+/// Canciones que se piden de una vez por su identificador.
+const MANY: usize = 50;
 
 pub struct Client {
     agent: Agent,
@@ -54,6 +57,9 @@ impl Client {
     }
 
     pub fn fetch(&self, request: &Request) -> Result<Page, Error> {
+        if let Request::Links { links, at, token } = request {
+            return self.linked(links, *at, token.as_deref());
+        }
         let Request::ForYou { seeds, at } = request else { return self.ask(request, None) };
         for (i, seed) in seeds.iter().enumerate().skip(*at) {
             let mut items = match self.ask(request, Some(&seed.id)) {
@@ -70,17 +76,115 @@ impl Client {
 
     /// Una petición a la API; con `like`, las canciones parecidas a esa.
     fn ask(&self, request: &Request, like: Option<&str>) -> Result<Page, Error> {
-        let (endpoint, body) = body(request, like, &version(SystemTime::now()));
+        let (endpoint, body) = body(request, like);
         let limit = if matches!(request, Request::Suggest(_)) { HURRY } else { TIMEOUT };
+        parse::page(&self.web(endpoint, body, limit)?)
+    }
+
+    /// Una petición como las de la web de YouTube Music.
+    fn web(&self, endpoint: &str, mut body: Value, limit: Duration) -> Result<Value, Error> {
+        // `hl` decide el idioma de los textos que lee `parse`, y con qué palabras.
+        let version = version(SystemTime::now());
+        body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": version, "hl": "es" } });
         let value = self.post(endpoint, &body, &[("Origin", "https://music.youtube.com")], limit)?;
         if let Some(visitor) = value["responseContext"]["visitorData"].as_str() {
             let _ = self.visitor.set(visitor.into());
         }
-        parse::page(&value)
+        Ok(value)
+    }
+
+    /// Lo que hay en unos enlaces: las canciones seguidas, de una vez; una playlist, por páginas.
+    fn linked(&self, links: &[Link], at: usize, token: Option<&str>) -> Result<Page, Error> {
+        let next = |at: usize| (at < links.len()).then(|| Box::from(at.to_string()));
+        let id = match links.get(at) {
+            Some(Link::List(id)) => id,
+            Some(Link::Song(_)) => {
+                let song = |link: &Link| if let Link::Song(id) = link { Some(id.clone()) } else { None };
+                let ids: Vec<Box<str>> = links[at..].iter().map_while(song).take(MANY).collect();
+                let mut known = Vec::new();
+                self.known(&ids, &mut known)?;
+                let items = ids.iter().map(|id| match known.iter().find(|track| track.id == *id) {
+                    Some(track) => Ok(Item::Track(track.clone())),
+                    // Un vídeo que no es de música, o que ya no está.
+                    None => match self.described(id) {
+                        Ok(track) => Ok(Item::Track(track.into())),
+                        Err(e @ (Error::Connection(_) | Error::Timeout | Error::Status(_))) => Err(e),
+                        Err(e) => {
+                            let why = match e {
+                                Error::Refused(why) => why,
+                                Error::NotFound => "YouTube no lo encuentra".into(),
+                                e => e.to_string(),
+                            };
+                            Ok(Item::Heading(format!("youtu.be/{id}: {why}").into()))
+                        }
+                    },
+                });
+                return Ok(Page { items: items.collect::<Result<_, _>>()?, more: next(at + ids.len()) });
+            }
+            None => return Ok(Page::default()),
+        };
+        // Una mezcla, que hace YouTube al momento, no tiene página.
+        let mix = id.starts_with("RD") && !id.starts_with("RDCLAK");
+        let answer = match token {
+            Some(token) => self.web("browse", json!({ "continuation": token }), TIMEOUT),
+            None if mix => self.web("music/get_queue", json!({ "playlistId": id }), TIMEOUT),
+            None if id.starts_with("MPREb_") => self.web("browse", json!({ "browseId": id }), TIMEOUT),
+            None => self.web("browse", json!({ "browseId": format!("VL{id}") }), TIMEOUT),
+        };
+        let found = answer.and_then(|v| {
+            if mix {
+                let items = parse::tracks(&v).into_iter().map(Item::Track).collect();
+                return Ok((Page { items, more: None }, String::new()));
+            }
+            Ok((parse::page(&v)?, parse::title(&v)))
+        });
+        let (mut page, title) = match found {
+            Err(Error::NotFound | Error::Unexpected) => Default::default(),
+            found => found?,
+        };
+        // En la página de un álbum hay también otros.
+        page.items.retain(|item| matches!(item, Item::Track(_)));
+        if page.items.is_empty() && token.is_none() {
+            let why = "La playlist está vacía, es privada o no existe:";
+            page.items.push(Item::Heading(format!("{why} {id}").into()));
+        } else if !title.is_empty() {
+            let (id, title) = (id.clone(), title.into());
+            let list = Collection { kind: CollectionKind::Playlist, id, title, detail: "".into() };
+            page.items.insert(0, Item::Collection(list.into()));
+        }
+        page.more = page.more.map(|token| format!("{at} {token}").into()).or_else(|| next(at + 1));
+        Ok(page)
+    }
+
+    /// Las canciones que YouTube Music conoce de entre `ids`. Una que no existe hace que rechace todas: entonces
+    /// se piden por mitades.
+    fn known(&self, ids: &[Box<str>], out: &mut Vec<Arc<Track>>) -> Result<(), Error> {
+        match self.web("music/get_queue", json!({ "videoIds": ids }), TIMEOUT) {
+            Ok(value) => out.extend(parse::tracks(&value)),
+            Err(Error::NotFound) if ids.len() > 1 => {
+                let (first, second) = ids.split_at(ids.len() / 2);
+                self.known(first, out)?;
+                self.known(second, out)?;
+            }
+            // Si se pide sola, a una que no existe responde con el error 500.
+            Err(Error::NotFound | Error::Status(500)) if ids.len() == 1 => {}
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    }
+
+    /// Lo que dice de un vídeo la misma respuesta que lo haría sonar.
+    fn described(&self, video: &str) -> Result<Track, Error> {
+        stream::track(&self.player(video)?, video)
     }
 
     /// Pregunta de dónde se puede leer el audio de una canción.
     pub fn stream(&self, video: &str) -> Result<Stream, Error> {
+        let asked = Instant::now();
+        stream::parse(&self.player(video)?, asked)
+    }
+
+    fn player(&self, video: &str) -> Result<Value, Error> {
         let visitor = self.visitor.get().map_or("", String::as_str);
         let headers = [
             ("User-Agent", stream::USER_AGENT),
@@ -88,9 +192,7 @@ impl Client {
             ("X-Youtube-Client-Version", stream::CLIENT_VERSION),
             ("X-Goog-Visitor-Id", visitor),
         ];
-        let asked = Instant::now();
-        let value = self.post("player", &stream::body(video, visitor), &headers, TIMEOUT)?;
-        stream::parse(&value, asked)
+        self.post("player", &stream::body(video, visitor), &headers, TIMEOUT)
     }
 
     fn post(&self, endpoint: &str, body: &Value, headers: &[(&str, &str)], limit: Duration) -> Result<Value, Error> {
@@ -209,8 +311,8 @@ pub fn error(e: ureq::Error) -> Error {
     }
 }
 
-fn body(request: &Request, like: Option<&str>, version: &str) -> (&'static str, Value) {
-    let (endpoint, mut body) = match request {
+fn body(request: &Request, like: Option<&str>) -> (&'static str, Value) {
+    match request {
         // Lo que la web pone a continuación de una canción: la lista «RDAMVM» y su identificador.
         Request::ForYou { .. } => {
             let list = format!("RDAMVM{}", like.unwrap_or_default());
@@ -222,11 +324,9 @@ fn body(request: &Request, like: Option<&str>, version: &str) -> (&'static str, 
         Request::More { search, token } => {
             (if *search { "search" } else { "browse" }, json!({ "continuation": token }))
         }
+        Request::Links { .. } => unreachable!("lo atiende `linked`"),
         Request::Mine { .. } => unreachable!("lo atiende `account`"),
-    };
-    // `hl` decide el idioma de los textos que lee `parse`, y con qué palabras.
-    body["context"] = json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": version, "hl": "es" } });
-    (endpoint, body)
+    }
 }
 
 /// Filtros de búsqueda de la web, según los documenta ytmusicapi.
@@ -256,6 +356,11 @@ fn version(now: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+    use std::thread;
+
     use super::*;
 
     #[test]
@@ -268,9 +373,179 @@ mod tests {
     #[test]
     fn a_continuation_goes_to_the_endpoint_it_came_from() {
         let search = Request::Search { query: "a".into(), filter: Filter::Songs };
-        assert_eq!(body(&search.more("t".into()), None, "1").0, "search");
-        assert_eq!(body(&search.more("t".into()).more("u".into()), None, "1").0, "search");
-        assert_eq!(body(&Request::home().more("t".into()), None, "1").0, "browse");
+        assert_eq!(body(&search.more("t".into()), None).0, "search");
+        assert_eq!(body(&search.more("t".into()).more("u".into()), None).0, "search");
+        assert_eq!(body(&Request::home().more("t".into()), None).0, "browse");
+    }
+
+    /// Responde a cada petición con lo que diga `answer`, y lleva la cuenta de lo que se le pide.
+    fn server(answer: fn(&str, &Value) -> Option<Value>) -> (Client, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = Client::at(&format!("http://{}/", listener.local_addr().unwrap()));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0);
+                lines.read_line(&mut first).unwrap();
+                loop {
+                    let mut header = String::new();
+                    lines.read_line(&mut header).unwrap();
+                    if let Some(n) = header.to_lowercase().strip_prefix("content-length: ") {
+                        len = n.trim().parse().unwrap();
+                    }
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; len];
+                lines.read_exact(&mut body).unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap();
+                let endpoint =
+                    first.split(['/', '?']).skip(1).take_while(|part| *part != "prettyPrint=false&alt=json HTTP");
+                let endpoint = endpoint.collect::<Vec<_>>().join("/");
+                let alone = body["videoIds"].as_array().is_some_and(|ids| ids.len() == 1);
+                let (status, text) = match answer(&endpoint, &body) {
+                    Some(value) => ("200 OK", value.to_string()),
+                    None if alone => ("500 Internal Server Error", String::new()),
+                    None => ("404 Not Found", String::new()),
+                };
+                log.lock().unwrap().push(endpoint);
+                let head = format!("HTTP/1.1 {status}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", text.len());
+                stream.write_all((head + &text).as_bytes()).unwrap();
+            }
+        });
+        (client, asked)
+    }
+
+    fn runs(text: &str) -> Value {
+        json!({ "runs": [{ "text": text }] })
+    }
+
+    /// Conoce las canciones que empiezan por «c»; las que empiezan por «n» no existen y las demás son vídeos
+    /// que no son de música. De estos no deja reproducir los que empiezan por «x».
+    fn youtube(endpoint: &str, body: &Value) -> Option<Value> {
+        let row = |id: &str| {
+            let song =
+                json!({ "videoId": id, "title": runs(id), "longBylineText": runs("Ella"), "lengthText": runs("1:01") });
+            let video = json!({ "videoId": id, "unplayableText": runs("[Vídeo bloqueado en el país]") });
+            json!({ "content": { "playlistPanelVideoRenderer": if id.starts_with('c') { song } else { video } } })
+        };
+        let line = |id: &str| {
+            json!({ "musicResponsiveListItemRenderer": {
+                "playlistItemData": { "videoId": id },
+                "flexColumns": [{ "musicResponsiveListItemFlexColumnRenderer": { "text": runs(id) } }],
+            }})
+        };
+        let end = json!({ "continuationItemRenderer": { "continuationEndpoint": { "continuationCommand": { "token": "a b" } } } });
+        match endpoint {
+            "music/get_queue" if body["playlistId"] == "RDmezcla" => {
+                Some(json!({ "queueDatas": [row("cm1"), row("cm2")] }))
+            }
+            "music/get_queue" => {
+                let ids: Vec<&str> = body["videoIds"].as_array()?.iter().filter_map(Value::as_str).collect();
+                let all = !ids.iter().any(|id| id.starts_with('n'));
+                all.then(|| json!({ "queueDatas": ids.into_iter().map(row).collect::<Vec<_>>() }))
+            }
+            "browse" if body["browseId"] == "VLPLviaje" => {
+                let head = json!({ "musicResponsiveHeaderRenderer": { "title": runs("Viaje") } });
+                let head = json!({ "sectionListRenderer": { "contents": [head] } });
+                let shelf = json!({ "musicPlaylistShelfRenderer": { "contents": [line("p1"), line("p2"), end] } });
+                Some(json!({ "contents": { "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{ "tabRenderer": { "content": head } }],
+                    "secondaryContents": { "sectionListRenderer": { "contents": [shelf] } },
+                }}}))
+            }
+            "browse" if body["continuation"] == "a b" => Some(
+                json!({ "onResponseReceivedActions": [{ "appendContinuationItemsAction": { "continuationItems": [line("p3")] } }] }),
+            ),
+            // Una playlist privada.
+            "browse" => Some(json!({ "responseContext": {} })),
+            "player" => {
+                let id = body["videoId"].as_str()?;
+                if id.starts_with(['x', 'n']) {
+                    return Some(json!({ "playabilityStatus": { "status": "ERROR", "reason": "Vídeo privado" } }));
+                }
+                let format = json!({
+                    "itag": 140, "url": "https://a/aac", "contentLength": "3456789",
+                    "initRange": { "start": "0", "end": "721" }, "indexRange": { "start": "722", "end": "1021" },
+                });
+                Some(json!({
+                    "playabilityStatus": { "status": "OK" },
+                    "videoDetails": { "title": "Charla", "author": "Alguien", "lengthSeconds": "600" },
+                    "streamingData": { "adaptiveFormats": [format] },
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Todo lo que hay en unos enlaces, una fila por línea.
+    fn all_of(client: &Client, links: &[Link]) -> Vec<String> {
+        let mut request = Request::Links { links: links.into(), at: 0, token: None };
+        let mut out = Vec::new();
+        loop {
+            let page = client.fetch(&request).unwrap();
+            out.extend(page.items.iter().map(|item| match item {
+                Item::Track(t) => format!("{} {} {:?}", t.title, t.artist, t.duration.map(|d| d.as_secs())),
+                Item::Collection(c) => format!("# {}", c.title),
+                Item::Heading(why) => format!("✗ {why}"),
+                Item::Menu(_) => unreachable!(),
+            }));
+            let Some(more) = page.more else { return out };
+            request = request.more(more);
+        }
+    }
+
+    #[test]
+    fn links_become_songs_in_their_order() {
+        let (client, asked) = server(youtube);
+        let song = |id: &str| Link::Song(id.into());
+        let list = |id: &str| Link::List(id.into());
+        let links = [
+            song("c1"),
+            song("video"),
+            song("n1"),
+            song("c2"),
+            list("PLviaje"),
+            song("x1"),
+            list("LL"),
+            list("RDmezcla"),
+        ];
+        assert_eq!(
+            all_of(&client, &links),
+            [
+                "c1 Ella Some(61)",
+                "Charla Alguien Some(600)",
+                "✗ youtu.be/n1: Vídeo privado",
+                "c2 Ella Some(61)",
+                "# Viaje",
+                "p1  None",
+                "p2  None",
+                "p3  None",
+                "✗ youtu.be/x1: Vídeo privado",
+                "✗ La playlist está vacía, es privada o no existe: LL",
+                "cm1 Ella Some(61)",
+                "cm2 Ella Some(61)",
+            ]
+        );
+        // Solo se pregunta una a una por lo que YouTube Music no conoce.
+        assert_eq!(asked.lock().unwrap().iter().filter(|endpoint| *endpoint == "player").count(), 3);
+    }
+
+    #[test]
+    fn many_links_are_asked_together() {
+        let (client, asked) = server(youtube);
+        let links: Vec<Link> = (0..120).map(|n| Link::Song(format!("c{n}").into())).collect();
+        assert_eq!(all_of(&client, &links).len(), 120);
+        assert_eq!(asked.lock().unwrap().len(), 3);
+        // Con una que no existe entre cincuenta, unas pocas más.
+        let links: Vec<Link> =
+            (0..50).map(|n| Link::Song(format!("{}{n}", if n == 17 { "n" } else { "c" }).into())).collect();
+        assert_eq!(all_of(&client, &links).iter().filter(|row| row.starts_with('✗')).count(), 1);
+        assert!(asked.lock().unwrap().len() < 20, "{:?}", asked.lock().unwrap());
     }
 
     /// Contra el servicio real: `cargo test -- --ignored --nocapture`.
@@ -278,8 +553,6 @@ mod tests {
     #[ignore = "necesita Internet"]
     fn live() {
         use crate::model::{CollectionKind, Item};
-        use std::sync::Arc;
-        use std::time::Instant;
         let client = Client::default();
         let get = |r: Request| {
             let t = Instant::now();
@@ -311,6 +584,17 @@ mod tests {
             assert_eq!(first.kind, kind);
             get(Request::Browse(first.id.clone()));
         }
+        // Dos canciones y una playlist larga, por sus enlaces.
+        let links = "https://youtu.be/fJ9rUzIMcZQ https://music.youtube.com/watch?v=dQw4w9WgXcQ \
+                     https://www.youtube.com/playlist?list=PLcb1ZAWRDY7XtwMJ-Dw82WC0VgTDsRtBH";
+        let links = crate::link::find(links).0.into_iter().map(|found| found.link).collect();
+        let request = Request::Links { links, at: 0, token: None };
+        let two = get(request.clone());
+        assert!(two.items.len() == 2 && two.items.iter().all(|i| matches!(i, Item::Track(_))), "{two:?}");
+        let list = get(request.more(two.more.expect("falta la playlist")));
+        assert!(matches!(&list.items[0], Item::Collection(c) if !c.title.is_empty()));
+        let rest = get(request.more(list.more.expect("es larga")));
+        assert!(rest.items.len() > 50 && rest.items[0] != list.items[1]);
         get(Request::Suggest("rosal".into()));
         get(Request::home());
         get(Request::explore());

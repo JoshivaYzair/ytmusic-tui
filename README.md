@@ -44,6 +44,7 @@ En Windows 11, abre `ytmusic-tui.exe` desde Windows Terminal. Opciones: `--confi
 | s, r, l | Aleatorio, repetir, me gusta |
 | a, c | Añadir a la cola, verla |
 | g | Guardar una canción en una playlist, o un álbum, artista o playlist en la biblioteca |
+| i | Crear una playlist [con enlaces de YouTube](#playlists-con-enlaces-de-youtube), o añadirlos a la tuya |
 | d | Quitar lo seleccionado de la cola, de tu playlist o de la biblioteca; borrar una playlist |
 | e | Cambiar el nombre de una playlist |
 | f | Ver la portada de lo que suena en grande |
@@ -115,6 +116,7 @@ Detrás de una canción suelta siguen otras parecidas; con `similar = false` en 
 | `/megusta` | Marca con ♥ la canción elegida, o la que suena |
 | `/guardar playlist` | Guarda la canción en una playlist tuya |
 | `/nueva nombre` | Crea una playlist en este PC |
+| `/enlaces nombre https://…` | Crea una playlist con enlaces de YouTube, o los añade a la que se llama así |
 | `/buscar texto` | Busca en YouTube Music |
 | `/ir sección` | Abre una sección, una playlist o lo que tengas guardado |
 | `/tema nord` | Cambia de tema |
@@ -219,6 +221,23 @@ son: para escucharlas hace falta Internet.
 Todo está en la carpeta `library`, junto al archivo de configuración: un archivo de texto por
 lista, con una línea JSON por elemento. Para hacer una copia de seguridad, copia la carpeta. Cada
 lista admite 5000 canciones, y el historial muestra las 200 últimas.
+
+### Playlists con enlaces de YouTube
+
+En Playlists, elige «+ Playlist con enlaces», o pulsa `i` en cualquier sitio. Se abre un cuadro: pega ahí los
+enlaces, uno o muchos, en la misma línea o cada uno en la suya, y pulsa `Enter`. Van saliendo las canciones con su
+artista y su duración; con `Supr` quitas la que no quieras. Cuando estén todas, `Enter` otra vez y el nombre.
+
+Con una playlist tuya abierta o elegida, `i` las añade a esa, sin repetir las que ya tiene. También se puede pegar
+un enlace en el buscador, o escribirlo todo de una vez: `/enlaces Viaje https://youtu.be/…`.
+
+- Valen los enlaces de canciones, vídeos, Shorts, álbumes, playlists y mixes, de youtube.com, youtu.be y
+  music.youtube.com.
+- Un enlace a una canción que se copió desde una playlist añade solo esa canción. `Tab` añade la playlist entera.
+- De un mix, que YouTube cambia cada vez, se guardan las canciones que da en ese momento.
+- Las playlists privadas no se pueden leer: ponlas como «No listada» o «Pública» en YouTube. Lo que no se puede
+  añadir sale marcado con ✗ y el motivo.
+- La playlist se queda en este PC, no en tu cuenta de YouTube. Se guarda qué canciones son, no el audio.
 
 ### Seguir donde lo dejaste
 
@@ -635,6 +654,8 @@ El resultado es un único ejecutable, sin instalador ni bibliotecas que acompañ
 - `app/mouse.rs`: el ratón. Cada dibujo apunta qué se puede pulsar y dónde; un clic hace lo mismo que la tecla.
 - `command.rs`: las órdenes, sus nombres y sus opciones. `app/palette.rs` elige las filas del buscador y
   `app/orders.rs` hace lo que dice cada orden.
+- `link.rs`: encuentra los enlaces de YouTube que hay en un texto. `app/links.rs` y `ui/links.rs`: el cuadro en el que
+  se pegan. Las canciones se preguntan de 50 en 50, y las playlists, por páginas.
 - `lyrics.rs`: las letras. Pregunta a LRCLIB en un hilo que solo existe si se ve alguna, elige la que es de esa
   grabación y lee sus tiempos. `app/lyrics.rs` sabe por qué línea va, y solo despierta cuando cambia;
   `ui/lyrics.rs` la dibuja.
@@ -785,6 +806,10 @@ segundos, en vez del 1,2 % de siempre, y 0,4 MB más de RAM. El silencio entre l
 abierta con la canción de la última vez, 0,00 % y ningún despertar. La primera pantalla tarda 6,6 ms sin nada guardado,
 6,5 ms con 50 canciones en la cola y 9,9 ms con 5000; cerrar, de 3 a 4 ms. El ejecutable ocupa 4442 KB en Linux y
 4346 KB en Windows.
+
+Con la 0.19.0, el cuadro de los enlaces abierto gasta un 0,00 % y ningún despertar. Una playlist real de 1079 canciones
+tarda 3,9 segundos en llegar, con 0,1 segundos de CPU, y deja la aplicación en 30,7 MB. El ejecutable ocupa 4493 KB en
+Linux y 4395 KB en Windows.
 
 Con 5000 «me gusta» y 50 playlists, la primera pantalla tarda 7,4 ms y la aplicación ocupa 17,7 MB;
 abrir una lista de 5000 canciones, unos 4 ms (con la versión 0.4.0).

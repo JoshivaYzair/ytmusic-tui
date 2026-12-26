@@ -134,6 +134,7 @@ impl App {
                 let account = matches!(self.view().mine(), Some(Mine::Playlists));
                 self.ask_name(if account { Naming::NewInAccount } else { Naming::New }, None);
             }
+            Menu::Links => self.open_links(Links::default(), ""),
             Menu::Connect => {
                 let input = Input::default();
                 self.dialog = Some(Dialog::Connect(Connect { step: Step::Project, input, client: None }));

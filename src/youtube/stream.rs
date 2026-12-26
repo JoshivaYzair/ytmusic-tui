@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::Error;
 use super::parse::clean;
+use crate::model::Track;
 
 pub const CLIENT_ID: &str = "101";
 pub const CLIENT_VERSION: &str = "1.02";
@@ -91,6 +92,22 @@ pub fn parse(value: &Value, asked: Instant) -> Result<Stream, Error> {
     })
 }
 
+/// El título, el autor y la duración de un vídeo, si YouTube lo deja reproducir.
+pub fn track(value: &Value, video: &str) -> Result<Track, Error> {
+    let duration = parse(value, Instant::now())?.duration;
+    let details = &value["videoDetails"];
+    let text = |key: &str| clean(details[key].as_str().unwrap_or_default());
+    let title = Some(text("title")).filter(|title| !title.is_empty());
+    let secs = details["lengthSeconds"].as_str().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+    Ok(Track {
+        id: video.into(),
+        title: title.unwrap_or_else(|| format!("youtu.be/{video}")).into(),
+        artist: text("author").into(),
+        album: "".into(),
+        duration: secs.map(Duration::from_secs).or(duration),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +138,16 @@ mod tests {
         assert_eq!(s.duration, Some(Duration::from_millis(213_600)));
         assert_eq!(s.parts.as_deref(), Some("https://a/lista"));
         assert_eq!(s.expires, now + Duration::from_secs(21_480));
+    }
+
+    #[test]
+    fn a_video_says_what_it_is() {
+        let mut v = answer();
+        let bare = track(&v, "x").unwrap();
+        assert_eq!((&*bare.title, bare.duration), ("youtu.be/x", Some(Duration::from_millis(213_600))));
+        v["videoDetails"] = json!({ "title": "Mi\u{202e} vídeo", "author": "Yo", "lengthSeconds": "61" });
+        let video = track(&v, "x").unwrap();
+        assert_eq!((&*video.title, &*video.artist, video.duration), ("Mi vídeo", "Yo", Some(Duration::from_secs(61))));
     }
 
     #[test]

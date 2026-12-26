@@ -18,7 +18,7 @@ use crate::model::{Collection, CollectionKind, Track};
 use crate::player::Repeat;
 
 /// Canciones que admite una lista.
-const MAX_SONGS: usize = 5000;
+pub const MAX_SONGS: usize = 5000;
 /// Canciones que muestra el historial.
 const MAX_HISTORY: usize = 200;
 /// El historial solo crece: al arrancar se recorta si pasa de este tamaño, unas 2500 líneas.
@@ -269,6 +269,21 @@ impl Library {
         append(&self.file(id)?, track).map(|()| true)
     }
 
+    /// Añade varias al final, sin repetir las que ya estén ni pasar de las que caben. Devuelve cuántas.
+    pub fn add_all(&self, id: u32, tracks: &[Arc<Track>]) -> io::Result<usize> {
+        let mut songs = self.songs(id)?;
+        let before = songs.len();
+        let mut seen: HashSet<Box<str>> = songs.iter().map(|t| t.id.clone()).collect();
+        let new = tracks.iter().filter(|t| seen.insert(t.id.clone()));
+        songs.extend(new.take(MAX_SONGS.saturating_sub(before)).cloned());
+        let added = songs.len() - before;
+        if added > 0 {
+            let name = self.playlist(id).map_or("", |p| &p.name);
+            self.write_playlist(id, name, &songs)?;
+        }
+        Ok(added)
+    }
+
     pub fn remove(&self, id: u32, track: &Track) -> io::Result<()> {
         let mut songs = self.songs(id)?;
         songs.retain(|t| t.id != track.id);
@@ -403,6 +418,21 @@ mod tests {
 
     fn ids<'a>(songs: impl IntoIterator<Item = &'a Arc<Track>>) -> String {
         songs.into_iter().map(|t| &*t.id).collect()
+    }
+
+    #[test]
+    fn many_songs_at_once_do_not_repeat_or_overflow() {
+        let dir = Dir::new("many");
+        let mut l = dir.open();
+        let id = l.create("a \"b\"").unwrap();
+        l.add(id, &song("b")).unwrap();
+        assert_eq!(l.add_all(id, &["a", "b", "c", "a"].map(song)).unwrap(), 2);
+        assert_eq!(l.add_all(id, &["a", "b"].map(song)).unwrap(), 0);
+        let l = dir.open();
+        assert_eq!((ids(&l.songs(id).unwrap()), &*l.playlists()[0].name), ("bac".into(), "a \"b\""));
+        let many: Vec<_> = (0..MAX_SONGS + 5).map(|n| song(&n.to_string())).collect();
+        assert_eq!(l.add_all(id, &many).unwrap(), MAX_SONGS - 3);
+        assert_eq!(l.songs(id).unwrap().len(), MAX_SONGS);
     }
 
     #[test]

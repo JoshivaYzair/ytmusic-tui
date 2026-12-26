@@ -11,7 +11,9 @@ use ratatui::widgets::{Clear, Widget};
 use unicode_width::UnicodeWidthStr;
 
 use super::content::wrap;
-use super::{Hit, cover_at, field, fill, framed, keyboard, palette, put, row_style, scene, scroll, studio, tailor};
+use super::{
+    Hit, cover_at, field, fill, framed, keyboard, links, palette, put, row_style, scene, scroll, studio, tailor,
+};
 use crate::app::{App, Choice, Choose, Dialog, Look, Naming, Playlist, Step};
 use crate::art::Kind;
 use crate::keys::Action;
@@ -28,7 +30,7 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
         Dialog::Name { input, what, .. } => {
             let own;
             let title = match what {
-                Naming::New => "Nueva playlist",
+                Naming::New | Naming::Links => "Nueva playlist",
                 Naming::NewInAccount => "Nueva playlist en tu cuenta",
                 Naming::Rename(_) => "Cambiar el nombre",
                 Naming::Theme => "Nombre del tema",
@@ -69,11 +71,13 @@ pub fn draw(area: Rect, buf: &mut Buffer, app: &App, dialog: &Dialog) -> Option<
                 Naming::Shortcut(_) => "Por ejemplo, /play rock r · Vacío, ninguna",
                 Naming::Icon(_) => "Un símbolo o un emoji (Win + .); vacío, el de siempre",
                 Naming::Value(_) => "Puntos, entre 6 y 72; 0, el de la terminal",
+                Naming::Links => "Enter: guardar · Esc: volver a los enlaces",
                 _ => "Enter: guardar · Esc: cancelar",
             };
             let inner = popup(area, buf, app, (50, 1), title, hint);
             return Some(field(Rect { x: inner.x + 1, width: inner.width - 2, ..inner }, buf, theme, input));
         }
+        Dialog::Links(open) => return Some(links::draw(area, buf, app, open)),
         Dialog::Pick { track, selected, offset } => {
             let choices = app.choices();
             let rows = choices.len();

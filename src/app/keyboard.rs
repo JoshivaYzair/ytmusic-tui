@@ -45,6 +45,7 @@ pub const GROUPS: [(&str, &[Action]); 5] = [
             Action::QueueShow,
             Action::QueueRemove,
             Action::Save,
+            Action::Links,
             Action::Rename,
         ],
     ),

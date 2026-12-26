@@ -10,6 +10,7 @@ mod deck;
 mod dialog;
 mod glow;
 mod keyboard;
+mod links;
 pub mod loader;
 mod lyrics;
 pub mod margin;

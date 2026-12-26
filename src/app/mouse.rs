@@ -146,7 +146,9 @@ impl App {
                 true
             }
             // Lo que se está escribiendo no se pierde por pulsar fuera.
-            Hit::Close if matches!(self.dialog, Some(Dialog::Name { .. } | Dialog::Connect(_))) => false,
+            Hit::Close if matches!(self.dialog, Some(Dialog::Name { .. } | Dialog::Links(_) | Dialog::Connect(_))) => {
+                false
+            }
             Hit::Close => self.press(Action::Back, now),
         }
     }
@@ -170,6 +172,11 @@ impl App {
             Some(Dialog::Palette(palette)) => {
                 palette.selected = row;
                 row
+            }
+            // Elegir una no hace nada: Enter es para todas.
+            Some(Dialog::Links(links)) => {
+                links.selected = row;
+                return true;
             }
             Some(Dialog::Look { look, .. }) => look.place().1,
             Some(Dialog::Studio(studio)) => studio.selected,

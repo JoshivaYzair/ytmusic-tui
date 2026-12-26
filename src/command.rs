@@ -20,6 +20,8 @@ pub enum Kind {
     Add,
     Save,
     New,
+    /// Canciones por su enlace.
+    Links,
     Search,
     Go,
     Theme,
@@ -113,6 +115,10 @@ orders! {
         "Guarda la canción en una playlist tuya", "Si no hay ninguna que se llame así, la crea.";
     Kind::New, "nueva" ["new"], Something "nombre",
         "Crea una playlist en este PC", "";
+    Kind::Links, "enlaces" ["links", "enlace", "importar"], Maybe "Viaje https://youtu.be/…",
+        "Crea una playlist con enlaces de YouTube, o añádelos a una tuya",
+        "Pueden ser de canciones, vídeos, álbumes o playlists, y tantos como quieras. Delante, si quieres, el nombre \
+         de la playlist.";
     Kind::Search, "buscar" ["search", "b"], Something "texto",
         "Busca en YouTube Music", "Con album, artista o playlist delante, abre esa pestaña de los resultados.";
     Kind::Go, "ir" ["go", "abrir", "open"], Something "sección",

@@ -29,6 +29,8 @@ use ytmusic_tui::youtube::{Error, Filter, Page, Reply, Request};
 mod designs;
 #[path = "ui/keyboard.rs"]
 mod keyboard;
+#[path = "ui/links.rs"]
+mod links;
 #[path = "ui/lyrics.rs"]
 mod lyrics;
 #[path = "ui/sections.rs"]
@@ -585,7 +587,7 @@ fn a_playlist_from_beginning_to_end() {
     // Otra, desde la sección, que no puede llamarse igual.
     s.press(KeyCode::Enter).write("quédate noche").press(KeyCode::Enter).shows(&["Ya tienes una playlist"]);
     s.write(" 2").press(KeyCode::Enter).shows(&["Playlist creada: quédate noche 2"]);
-    s.press(KeyCode::Down).write("d").shows(&["¿Borrar «quédate noche»?", "Tiene 1 canción."]);
+    s.press(KeyCode::Down).press(KeyCode::Down).write("d").shows(&["¿Borrar «quédate noche»?", "Tiene 1 canción."]);
     s.press(KeyCode::Esc).write("d").press(KeyCode::Enter).shows(&["Playlist borrada: quédate noche"]);
     assert_eq!(s.app.library.playlists().iter().map(|p| &*p.name).collect::<Vec<_>>(), ["quédate noche 2"]);
     // Desde la barra lateral también, aunque sea la que está abierta.

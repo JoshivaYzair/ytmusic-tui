@@ -328,7 +328,10 @@ fn empty_text(app: &App) -> String {
         }
         Content::Search { .. } => "Sin resultados en esta categoría.".into(),
         Content::Own(..) => {
-            format!("Esta playlist está vacía. Elige una canción y guárdala aquí con {}.", keys.label(Action::Save))
+            let (save, links) = (keys.label(Action::Save), keys.label(Action::Links));
+            format!(
+                "Esta playlist está vacía. Elige una canción y guárdala aquí con {save}, o pega enlaces con {links}."
+            )
         }
         Content::Library(section, _) => {
             let what = if *section == Section::Artists { "artistas" } else { "álbumes" };

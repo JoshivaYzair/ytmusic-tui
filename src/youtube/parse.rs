@@ -128,6 +128,23 @@ fn queued(row: &Value) -> Option<Item> {
     })))
 }
 
+/// Las canciones que se piden por su identificador. Las que YouTube Music no conoce llegan sin nombre y no
+/// salen aquí.
+pub fn tracks(v: &Value) -> Vec<Arc<Track>> {
+    let rows = v["queueDatas"].as_array().into_iter().flatten();
+    let track = |row: &Value| match queued(&row["content"])? {
+        Item::Track(track) => Some(track),
+        _ => None,
+    };
+    rows.filter_map(track).collect()
+}
+
+/// Cómo se llama una playlist, si su página lo dice.
+pub fn title(v: &Value) -> String {
+    let head = &v["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"];
+    text(&head["sectionListRenderer"]["contents"][0]["musicResponsiveHeaderRenderer"]["title"])
+}
+
 /// Las dos formas en que llegan las filas siguientes.
 fn continuation(v: &Value) -> Option<Page> {
     let old = &v["continuationContents"];

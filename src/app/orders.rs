@@ -7,6 +7,7 @@ use super::*;
 use crate::command::{self, Kind, Options, fold, likeness};
 use crate::config::{entries, quoted};
 use crate::layout::{Bars, Highlight, Listed, file_name};
+use crate::link;
 use crate::player::{Repeat, any};
 use crate::theme::PARTS;
 use crate::{art, scene, window};
@@ -117,6 +118,8 @@ impl App {
                 }
             }
             Kind::Save => self.save_in(rest)?,
+            Kind::Links => self.links_from(rest),
+            Kind::New if !link::find(rest).0.is_empty() => self.links_from(rest),
             Kind::New => self.name(rest, &Naming::New, None)?,
             Kind::Theme => {
                 let name = closest(self.config.themes(), rest).ok_or("No hay ningún tema que se llame así")?;
@@ -147,6 +150,7 @@ impl App {
             Kind::Create => match command::creating(rest) {
                 (Some(kind), "") => self.ask_name(Naming::Art(kind, None), None),
                 (Some(kind), name) => self.create_art(name, kind, None)?,
+                (None, name) if !link::find(name).0.is_empty() => self.links_from(name),
                 (None, name) => self.name(name, &Naming::New, None)?,
             },
             Kind::Font => self.font(rest)?,

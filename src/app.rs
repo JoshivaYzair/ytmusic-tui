@@ -5,6 +5,7 @@ mod arts;
 mod beat;
 mod gallery;
 mod keyboard;
+mod links;
 mod look;
 mod lyrics;
 mod mouse;
@@ -48,6 +49,7 @@ pub use arts::HEARD;
 use beat::Beat;
 pub use gallery::Choose;
 pub use keyboard::{GROUPS as KEY_GROUPS, KeyRow, Keyboard, Wait, Wanted};
+pub use links::Links;
 pub use look::{Look, Moment};
 pub use lyrics::{Karaoke, Verses, shift};
 pub use mouse::Hit;
@@ -259,6 +261,8 @@ pub enum Dialog {
     Palette(Box<Palette>),
     /// Pide el nombre de una playlist. Una nueva puede empezar con una canción.
     Name { input: Input, what: Naming, track: Option<Arc<Track>> },
+    /// Pegar enlaces de YouTube para una playlist.
+    Links(Box<Links>),
     /// En qué playlist guardar una canción: las filas son las de `App::choices`.
     Pick { track: Arc<Track>, selected: usize, offset: Cell<usize> },
     /// Pregunta antes de algo que no se puede deshacer.
@@ -299,6 +303,8 @@ pub enum Playlist {
 #[derive(Debug, Clone)]
 pub enum Naming {
     New,
+    /// Una playlist nueva con las canciones de `App::linked`.
+    Links,
     NewInAccount,
     Rename(Playlist),
     /// Un tema propio.
@@ -482,6 +488,8 @@ pub struct App {
     pub downloads: Option<PathBuf>,
     /// Las playlists de la cuenta entre las que se elige al guardar una canción.
     mine: Option<List>,
+    /// Los enlaces, mientras se pregunta cómo se llama su playlist.
+    linked: Option<Box<Links>>,
     last_id: u32,
     /// Lo que se guardó por última vez para seguir ahí; `None` si no hay nada guardado.
     kept: Option<Kept>,
@@ -542,6 +550,7 @@ impl App {
             links: Vec::new(),
             downloads: std::env::home_dir().map(|home| home.join("Downloads")),
             mine: None,
+            linked: None,
             last_id: 0,
             kept: Some(Kept::default()),
         };
@@ -612,7 +621,7 @@ impl App {
         }
         // Si las letras son texto, solo mandan las teclas que no escriben nada.
         let writing = match &dialog {
-            Dialog::Name { .. } | Dialog::Palette(_) => true,
+            Dialog::Name { .. } | Dialog::Palette(_) | Dialog::Links(_) => true,
             Dialog::Connect(connect) => connect.step == Step::File,
             _ => false,
         };
@@ -647,6 +656,7 @@ impl App {
                         Naming::Trait(what, part) => self.open_section_look(*what, *part),
                         Naming::Entry(entry) | Naming::Icon(entry) => self.open_entries(*entry),
                         Naming::Shortcut(_) => self.open_keyboard(None),
+                        Naming::Links => self.back_to_links(),
                         Naming::Art(kind, moment) => self.open_studio(*kind, *moment, None),
                         _ => {}
                     }
@@ -785,6 +795,11 @@ impl App {
                 self.palette_key(palette, ev, now);
                 return true;
             }
+            Dialog::Links(_) => {
+                let Dialog::Links(links) = dialog else { return true };
+                self.links_key(links, ev, now);
+                return true;
+            }
             Dialog::Connect(_) => {
                 let Dialog::Connect(connect) = dialog else { return true };
                 self.connect_key(connect, ev);
@@ -861,6 +876,7 @@ impl App {
             Action::QueueRemove => self.remove(),
             Action::QueueShow => self.show_queue(),
             Action::Save => self.save(),
+            Action::Links => self.add_links(),
             Action::Rename => self.rename(),
             Action::FullCover => self.dialog = Some(Dialog::Cover),
             Action::Lyrics => self.open_lyrics(),
@@ -1032,7 +1048,7 @@ impl App {
 
     /// Entrega una respuesta a la lista que la pidió, si sigue abierta. Devuelve si se ve.
     pub fn receive(&mut self, mut reply: Reply) -> bool {
-        if self.answered(&mut reply) {
+        if self.answered(&mut reply) || self.links_arrived(&mut reply) {
             return true;
         }
         let wanted = |l: &&mut List| matches!(l.load, Load::Loading(id) if id == reply.id);
@@ -1192,7 +1208,11 @@ impl App {
         let saved = |kind| self.library.saved_of(kind).into_iter().map(Item::Collection);
         let playlists = || {
             let own = self.own_playlists().into_iter().map(Item::Collection);
-            std::iter::once(Item::Menu(Menu::NewPlaylist)).chain(own).chain(saved(CollectionKind::Playlist))
+            [Menu::NewPlaylist, Menu::Links]
+                .map(Item::Menu)
+                .into_iter()
+                .chain(own)
+                .chain(saved(CollectionKind::Playlist))
         };
         let group = |title: &str, rows: Vec<Item>| {
             let title = (!rows.is_empty()).then(|| Item::Heading(title.into()));
@@ -1597,6 +1617,10 @@ impl App {
         let fail = |e: io::Error| format!("No se ha podido guardar: {e}");
         let Some(id) = rename else {
             let id = self.library.create(name).map_err(fail)?;
+            if let Some(links) = self.linked.take_if(|_| matches!(what, Naming::Links)) {
+                self.fill(id, &links, true);
+                return Ok(());
+            }
             match track {
                 Some(track) => self.add_to(&Playlist::Pc(id), track),
                 None => {

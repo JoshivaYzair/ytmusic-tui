@@ -7,7 +7,7 @@ use super::*;
 use crate::command::{Kind, Line, Options, Order, Takes, find, fold, likeness, starting, ways};
 use crate::config::entries;
 use crate::layout::{Bars, Highlight, Listed, Symbols, file_name};
-use crate::{art, scene, window};
+use crate::{art, link, scene, window};
 
 /// Lo que se espera sin escribir antes de preguntar a YouTube Music.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -49,6 +49,8 @@ pub(super) enum Run {
     Search(Box<str>, usize),
     Section(Section),
     Open(Arc<Collection>),
+    /// Una playlist con los enlaces de un texto.
+    Links(Box<str>),
     Play(Target, Options),
     Do(Action),
 }
@@ -239,6 +241,7 @@ impl App {
             Run::Search(query, tab) => self.search(&query, tab),
             Run::Section(section) => self.open_section(section, now),
             Run::Open(list) => self.open(&list),
+            Run::Links(text) => self.links_from(&text),
             Run::Play(target, options) => return self.put_on(target, options),
             Run::Do(action) => {
                 self.act(action, now);
@@ -306,6 +309,15 @@ impl App {
         palette.offset.set(0);
         let text = palette.input.text.clone();
         let words = match Line::read(&text) {
+            Line::Text(text) if !link::find(text).0.is_empty() => {
+                let text = match link::find(text).0.len() {
+                    1 => ("Crear una playlist con este enlace".into(), text),
+                    n => (format!("Crear una playlist con estos {n} enlaces"), text),
+                };
+                let run = Run::Links(text.1.into());
+                palette.rows = vec![Offer::new(Icon::List, text.0, "enlaces", "Seguir", run)];
+                None
+            }
             Line::Text(_) if !self.config.search.center => None,
             Line::Text("") => {
                 self.offer_recent(palette);

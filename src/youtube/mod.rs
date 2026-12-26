@@ -13,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
+use crate::link::Link;
 use crate::model::{Item, Track};
 pub use client::Client;
 pub(crate) use client::{agent, error};
@@ -48,6 +49,14 @@ pub enum Request {
     /// Lo que se podría estar buscando con lo que se lleva escrito: primero frases, como títulos, y
     /// después canciones, artistas y álbumes.
     Suggest(Box<str>),
+    /// Las canciones de unos enlaces, desde la posición `at`. Las de cada playlist llegan detrás de su
+    /// nombre, y lo que no se puede usar es un título que dice por qué.
+    Links {
+        links: Arc<[Link]>,
+        at: usize,
+        /// Lo que sigue de una playlist a medias.
+        token: Option<Box<str>>,
+    },
     /// Las filas que siguen; `token` lo da la página anterior.
     More {
         search: bool,
@@ -94,6 +103,15 @@ impl Request {
             // Con un número siguen las recomendaciones; con otra cosa, el inicio de YouTube Music.
             Self::ForYou { seeds, .. } if is_group(&token) => {
                 Self::ForYou { seeds: seeds.clone(), at: token.parse().unwrap_or(seeds.len()) }
+            }
+            // El puesto del enlace y, si queda algo de su playlist, por dónde sigue.
+            Self::Links { links, .. } => {
+                let (at, token) = token.split_once(' ').map_or((&*token, None), |(at, token)| (at, Some(token)));
+                Self::Links {
+                    links: links.clone(),
+                    at: at.parse().unwrap_or(links.len()),
+                    token: token.map(Into::into),
+                }
             }
             _ => Self::More { search: matches!(self, Self::Search { .. } | Self::More { search: true, .. }), token },
         }
@@ -167,14 +185,15 @@ pub fn serve(client: &Client, jobs: &Receiver<Job>, cache_size: usize, reply: im
         pending.extend(jobs.try_iter());
         let Some(Job { id, request }) = pending.pop() else { continue };
         let writing = |request: &Request| matches!(request, Request::Suggest(_));
+        let once = |request: &Request| matches!(request, Request::Suggest(_) | Request::Links { .. });
         if writing(&request) {
             // Ya se ha escrito algo más: las sugerencias de antes no le sirven a nadie.
             pending.retain(|job| !writing(&job.request));
         }
         let result = match cache.get(&request) {
             Some(page) => Ok(page),
-            // Las sugerencias echarían a las páginas que se han visto.
-            None if writing(&request) => client.fetch(&request),
+            // Lo que solo se pide una vez echaría a las páginas que se han visto.
+            None if once(&request) => client.fetch(&request),
             None => client.fetch(&request).inspect(|page| cache.put(request, page)),
         };
         if !reply(Reply { id, result }) {

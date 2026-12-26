@@ -72,6 +72,8 @@ pub enum Item {
 pub enum Menu {
     /// Donde está la lista en la que aparece: en este PC o en la cuenta.
     NewPlaylist,
+    /// Una playlist con lo que haya en unos enlaces.
+    Links,
     Connect,
     Disconnect,
     MyPlaylists,
@@ -82,6 +84,7 @@ impl Menu {
     pub fn label(self) -> &'static str {
         match self {
             Self::NewPlaylist => "+ Nueva playlist",
+            Self::Links => "+ Playlist con enlaces",
             Self::Connect => "+ Conectar tu cuenta de YouTube",
             Self::Disconnect => "Desconectar la cuenta",
             Self::MyPlaylists => "Playlists de tu cuenta",

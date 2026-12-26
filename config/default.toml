@@ -340,6 +340,7 @@ queue_add = "a"
 queue_remove = "d"          # también quita de tus playlists y de la biblioteca
 queue_show = "c"
 save = "g"
+links = "i"                   # pegar enlaces de YouTube: a tu playlist abierta o a una nueva
 rename = "e"
 full_cover = "f"
 lyrics = "k"                # la letra; con estas dos, si no va a la par, se adelanta o se atrasa
